@@ -10,6 +10,7 @@ import { nextQueryFor, safeNext } from "@/lib/safe-next";
 import { useHydrated } from "@/lib/use-hydrated";
 import { AuthFallback, AuthField, AuthShell, AuthTabs } from "@/components/auth/shared";
 import { GoogleSignIn } from "@/components/auth/google-signin";
+import { WhatsappSignIn } from "@/components/auth/whatsapp-signin";
 
 // Creator sign-in: POST /v1/creator/auth/login through useAuth().login (tokens under the
 // creator* keys), "Continue with Google", and the forgot-password modal → POST
@@ -29,6 +30,7 @@ function LoginForm() {
   const [error, setError] = useState("");
   const [state, setState] = useState<"idle" | "loading" | "success">("idle");
   const [forgotOpen, setForgotOpen] = useState(false);
+  const [waStep, setWaStep] = useState(false);
 
   // Already signed in (Back, or a refresh after signing in): go on, not back to the form.
   useEffect(() => {
@@ -72,8 +74,9 @@ function LoginForm() {
           <p>Welcome back to Digital Sukoon Creators.</p>
         </div>
 
-        <AuthTabs active="signin" signInHref={signInHref} signUpHref={signUpHref} />
+        {!waStep && <AuthTabs active="signin" signInHref={signInHref} signUpHref={signUpHref} />}
 
+        {!waStep && (
         <form onSubmit={handleSubmit} noValidate className="auth-form">
           <AuthField
             id="lemail" label="Email" type="email" inputMode="email" autoComplete="email" placeholder="you@example.com"
@@ -96,8 +99,10 @@ function LoginForm() {
             {state === "success" && (<><Check size={18} strokeWidth={3} /><span>Opening…</span></>)}
           </button>
         </form>
+        )}
 
-        <GoogleSignIn mode="signin" onSession={adoptSession} />
+        {!waStep && <GoogleSignIn mode="signin" onSession={adoptSession} />}
+        <WhatsappSignIn mode="signin" onActive={setWaStep} onSession={adoptSession} />
       </div>
 
       {forgotOpen && <ForgotPasswordModal initialEmail={email} onClose={() => setForgotOpen(false)} />}

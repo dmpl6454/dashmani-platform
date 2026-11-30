@@ -67,6 +67,20 @@ export const creatorGoogleSchema = z.object({
   confirmAdult: z.literal(true).optional(),
 });
 
+const pollToken = z.string().min(20).max(200);
+
+export const creatorWhatsappStatusSchema = z.object({ pollToken });
+
+export const creatorWhatsappCompleteSchema = z.object({
+  pollToken,
+  name,
+  email,
+  country,
+  acceptTerms: z.literal(true, { errorMap: () => ({ message: "Please accept the creator terms" }) }),
+  confirmAdult: z.literal(true, { errorMap: () => ({ message: "You must be 18 or older" }) }),
+  bookingRequests: z.boolean().default(true),
+});
+
 export const creatorProfileSchema = z.object({
   name: name.optional(),
   country,

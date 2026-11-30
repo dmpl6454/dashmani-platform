@@ -103,7 +103,10 @@ router.post(
 router.delete(
   "/creator/me/whatsapp",
   ...signedIn,
-  asyncHandler(async (req: Request, res: Response) => success(res, await disconnectWhatsapp(creatorOf(req).id))),
+  // Stops requests and keeps the number for "Continue with WhatsApp"; ?forget=1 removes it too.
+  asyncHandler(async (req: Request, res: Response) =>
+    success(res, await disconnectWhatsapp(creatorOf(req).id, { forget: req.query.forget === "1" })),
+  ),
 );
 
 // ── Pages added by link (Instagram / YouTube / X without Facebook login; ownership = bio code) ──

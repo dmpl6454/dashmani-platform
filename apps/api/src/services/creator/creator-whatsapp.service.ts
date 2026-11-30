@@ -13,6 +13,7 @@ import { boxTooBusy, renderTools } from "../campaign/render.service";
 import { creatorLink } from "./creator-email";
 import * as offers from "./creator-offers.service";
 import { normaliseWhatsappNumber, whatsappConfig, whatsappSummary } from "./creator-whatsapp-config";
+import { handleSignInMessage } from "./creator-whatsapp-signin";
 
 // WhatsApp booking requests for creators (owner, 2026-11-30): when our team approves a campaign,
 // each creator who connected WhatsApp gets the request there — a low-resolution copy of the video
@@ -136,8 +137,16 @@ export async function startWhatsappLink(creatorId: string) {
   return { code, text, expiresAt, url: `https://wa.me/${whatsappConfig.displayNumber()}?text=${encodeURIComponent(text)}` };
 }
 
-export async function disconnectWhatsapp(creatorId: string) {
-  const c = await prisma.creator.update({ where: { id: creatorId }, data: { whatsappNumber: null, whatsappOptInAt: null } });
+/**
+ * Stop booking requests on WhatsApp. The verified number is KEPT, so the creator can still use
+ * "Continue with WhatsApp" to sign in (an account made on WhatsApp may have no other way in);
+ * `forget` removes the number too. STOP on WhatsApp is the plain stop.
+ */
+export async function disconnectWhatsapp(creatorId: string, opts: { forget?: boolean } = {}) {
+  const c = await prisma.creator.update({
+    where: { id: creatorId },
+    data: opts.forget ? { whatsappNumber: null, whatsappOptInAt: null } : { whatsappOptInAt: null },
+  });
   await prisma.creatorWhatsappMessage.updateMany({ where: { creatorId, direction: "out", status: "queued" }, data: { status: "skipped", error: "WhatsApp was disconnected" } });
   return whatsappSummary(c);
 }
@@ -460,6 +469,10 @@ async function onMessage(m: any) {
     m.type === "button" && typeof m.button?.payload === "string" ? m.button.payload
     : m.type === "interactive" && typeof m.interactive?.button_reply?.id === "string" ? m.interactive.button_reply.id
     : null;
+
+  // "LOGIN <code>" and the Yes / No on its confirmation belong to "Continue with WhatsApp" on the
+  // sign-in pages (creator-whatsapp-signin.ts); they may come from a number we have never seen.
+  if (await handleSignInMessage({ from, wamid, text, payload }, (to, body) => wa.sendJson({ to, ...body }))) return;
 
   // "LINK <code>" may come from a number we have never seen: it is how a number becomes known.
   const link = text?.trim().match(/^LINK[\s:-]*([A-Za-z0-9]{8})$/i);

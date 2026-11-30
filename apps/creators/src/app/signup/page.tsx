@@ -14,10 +14,12 @@ import {
   AuthCheck, AuthCountry, AuthFallback, AuthField, AuthShell, AuthTabs, PasswordMeter,
 } from "@/components/auth/shared";
 import { GoogleSignIn } from "@/components/auth/google-signin";
+import { WhatsappSignIn } from "@/components/auth/whatsapp-signin";
 
 // Creator sign-up: POST /v1/creator/auth/signup with the shared creatorSignupSchema (the API
 // validates the same schema), then straight into the account — the verification email is sent
-// by the API and the dashboard's checklist asks for it. Google sign-up runs its own profile step.
+// by the API and the dashboard's checklist asks for it. Google and WhatsApp sign-up run their own
+// profile steps (the page hides its form meanwhile).
 
 type Field = "name" | "email" | "password" | "country" | "acceptTerms" | "confirmAdult";
 
@@ -38,13 +40,15 @@ function SignupForm() {
   const [error, setError] = useState("");
   const [state, setState] = useState<"idle" | "loading" | "success">("idle");
   const [googleStep, setGoogleStep] = useState(false);
+  const [waStep, setWaStep] = useState(false);
+  const otherStep = googleStep || waStep;
 
   // Leaving Google's profile step re-mounts the form: put focus back on its first field.
   const prevGoogleStep = useRef(false);
   useEffect(() => {
-    if (prevGoogleStep.current && !googleStep) document.getElementById("sname")?.focus();
-    prevGoogleStep.current = googleStep;
-  }, [googleStep]);
+    if (prevGoogleStep.current && !otherStep) document.getElementById("sname")?.focus();
+    prevGoogleStep.current = otherStep;
+  }, [otherStep]);
 
   useEffect(() => {
     if (hasSession()) router.replace(safeNext() ?? "/dashboard");
@@ -131,10 +135,10 @@ function SignupForm() {
           <p>Takes a minute. Next you&apos;ll connect your Facebook Page or Instagram professional account.</p>
         </div>
 
-        {!googleStep && <AuthTabs active="signup" signInHref={signInHref} signUpHref={signUpHref} />}
+        {!otherStep && <AuthTabs active="signup" signInHref={signInHref} signUpHref={signUpHref} />}
 
         {/* Not the hidden attribute: .auth-form's display:flex would override it. */}
-        {!googleStep && (
+        {!otherStep && (
           <form onSubmit={handleSubmit} noValidate className="auth-form">
             <AuthField id="sname" label="Your name" autoComplete="name" placeholder="Full name"
               value={name} onChange={(v) => { setName(v); clear("name"); }} error={errors.name ?? null} />
@@ -169,7 +173,8 @@ function SignupForm() {
           </form>
         )}
 
-        <GoogleSignIn mode="signup" initialCountry={country} onProfileStep={setGoogleStep} onSession={adoptSession} />
+        {!waStep && <GoogleSignIn mode="signup" initialCountry={country} onProfileStep={setGoogleStep} onSession={adoptSession} />}
+        <WhatsappSignIn mode="signup" initialCountry={country} hidden={googleStep} onActive={setWaStep} onSession={adoptSession} />
       </div>
     </AuthShell>
   );

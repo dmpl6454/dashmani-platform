@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { validate } from "../middleware/validate";
+import { AppError } from "../middleware/error-handler";
 import { requireCreatorsEnabled, authenticateCreator, creatorOf } from "../middleware/creator-auth";
 import {
   creatorSignupSchema,
@@ -9,9 +10,12 @@ import {
   creatorResetSchema,
   creatorVerifyEmailSchema,
   creatorGoogleSchema,
+  creatorWhatsappStatusSchema,
+  creatorWhatsappCompleteSchema,
 } from "@dashmani/shared/src/validators/creator";
 import * as creatorAuth from "../services/creator/creator-auth.service";
 import { googleClientId } from "../services/google-id-token";
+import * as waSignIn from "../services/creator/creator-whatsapp-signin";
 import { asyncHandler } from "../utils/async-handler";
 import { success } from "../utils/response";
 
@@ -122,6 +126,53 @@ router.post(
     const r = await creatorAuth.creatorGoogleSignIn(req.body);
     if (r.kind === "needsProfile") return success(res, { needsProfile: true, email: r.email, name: r.name });
     return success(res, r.session, undefined, r.created ? 201 : 200);
+  }),
+);
+
+// ── Continue with WhatsApp (services/creator/creator-whatsapp-signin.ts) ─────────────────────
+
+router.get("/creator/auth/whatsapp/config", requireCreatorsEnabled, (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  return success(res, { enabled: waSignIn.whatsappSignInAvailable() });
+});
+
+// POST /v1/creator/auth/whatsapp/start — a code for WhatsApp and the browser's poll token.
+router.post(
+  "/creator/auth/whatsapp/start",
+  requireCreatorsEnabled,
+  asyncHandler(async (_req: Request, res: Response) => success(res, waSignIn.startWhatsappSignIn(), undefined, 201)),
+);
+
+// POST /v1/creator/auth/whatsapp/status — polled every few seconds by the browser that started it.
+// waiting | confirm_on_phone | needs_profile → the same; ready → a session (the sign-in is used up).
+router.post(
+  "/creator/auth/whatsapp/status",
+  requireCreatorsEnabled,
+  validate(creatorWhatsappStatusSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const s = waSignIn.readWhatsappSignIn(req.body.pollToken);
+    if (s.status === "ready") {
+      return success(res, { status: "signed_in", session: await creatorAuth.creatorWhatsappSession(s.creatorId, s.number) });
+    }
+    if (s.status === "needs_profile") return success(res, { status: s.status, numberHint: s.numberHint });
+    return success(res, s);
+  }),
+);
+
+// POST /v1/creator/auth/whatsapp/complete — a verified NEW number: create the account. 201 + session.
+router.post(
+  "/creator/auth/whatsapp/complete",
+  requireCreatorsEnabled,
+  validate(creatorWhatsappCompleteSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const s = waSignIn.readWhatsappSignIn(req.body.pollToken);
+    if (s.status !== "needs_profile") {
+      throw new AppError(409, "WA_NOT_READY", "Send the message on WhatsApp first, then come back here.");
+    }
+    const { name, email, country, bookingRequests } = req.body;
+    const session = await creatorAuth.creatorWhatsappSignup({ number: s.number, name, email, country, bookingRequests });
+    waSignIn.finishWhatsappSignIn(req.body.pollToken);
+    return success(res, session, undefined, 201);
   }),
 );
 

@@ -590,6 +590,29 @@ describe("creator Meta connect", () => {
       expect(bConn?.lastError).toMatch(/4 pages are already connected to another creator account/);
     });
 
+    it("a NETWORK page held by another creator moves to the next creator who manages it — unless it has prices or bookings", async () => {
+      const admin = await createTestUser();
+      const mc = await prisma.metaConnection.create({ data: { metaUserId: "staff-net", connectedById: admin.id, status: "ACTIVE" } });
+      await prisma.metaAsset.create({ data: { connectionId: mc.id, kind: "FACEBOOK_PAGE", metaId: PAGE_PUBLISH, name: "Ours" } });
+      await prisma.metaAsset.create({ data: { connectionId: mc.id, kind: "FACEBOOK_PAGE", metaId: PAGE_READONLY, name: "Ours too" } });
+
+      const a = await connectedCreator("net-holder@example.com");
+      await discoverCreatorAssets(a.conn.id);
+      // A's copy of PAGE_READONLY carries a price: that row stays with A.
+      const priced = await prisma.creatorAsset.findFirstOrThrow({ where: { metaId: PAGE_READONLY } });
+      await prisma.creatorPagePrice.create({ data: { assetId: priced.id, format: "reel", creatorPricePaise: 100_00 } });
+
+      const b = await connectedCreator("net-taker@example.com");
+      const out = await discoverCreatorAssets(b.conn.id);
+      // The two non-network pages (IG) stay with A as before; the free network page moves.
+      const moved = await prisma.creatorAsset.findFirstOrThrow({ where: { metaId: PAGE_PUBLISH } });
+      expect(moved.creatorId).toBe(b.c.id);
+      expect(moved.networkDuplicateOf).not.toBeNull();
+      expect(moved.enabled).toBe(false);
+      expect((await prisma.creatorAsset.findFirstOrThrow({ where: { metaId: PAGE_READONLY } })).creatorId).toBe(a.c.id);
+      expect(out.claimedElsewhere).toBe(3);
+    });
+
     it("marks pages that stop coming back as disconnected — only after a complete pass", async () => {
       const { c, conn } = await connectedCreator("gone@example.com");
       await discoverCreatorAssets(conn.id);

@@ -241,12 +241,13 @@ function WhatsappCard({ me, onChanged }: { me: CreatorMe; onChanged: () => void 
     }
   }
 
-  async function disconnect() {
+  async function disconnect(forget = false) {
     if (busy) return;
+    if (forget && !window.confirm("Remove this number? You won't be able to sign in with WhatsApp until you connect it again. Sign in with your email or Google instead.")) return;
     setBusy(true);
     setErr(null);
     try {
-      await apiFetch("/creator/me/whatsapp", { method: "DELETE" });
+      await apiFetch(`/creator/me/whatsapp${forget ? "?forget=1" : ""}`, { method: "DELETE" });
       onChanged();
     } catch (e) {
       setErr(errorSentence(e));
@@ -259,12 +260,12 @@ function WhatsappCard({ me, onChanged }: { me: CreatorMe; onChanged: () => void 
     <Section
       id="whatsapp"
       title="Booking requests on WhatsApp"
-      intro={<>Get each booking request on WhatsApp too: a small preview of the video or image, the page, the brand, the caption and your payout, with <strong>Approve</strong> and <strong>Decline</strong> buttons. Approving there is the same as accepting here. Requests still arrive by email and under Bookings.</>}
+      intro={<>Get each booking request on WhatsApp too: a small preview of the video or image, the page, the brand, the caption and your payout, with <strong>Approve</strong> and <strong>Decline</strong> buttons. Approving there is the same as accepting here. Requests still arrive by email and under Bookings. A connected number also lets you sign in with <strong>Continue with WhatsApp</strong>.</>}
     >
       {wa.connected ? (
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-sm">Connected to the WhatsApp number ending <strong>{wa.numberHint?.replace(/•/g, "")}</strong>.</p>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={disconnect} disabled={busy}>{busy ? "Turning off…" : "Turn off"}</button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => disconnect()} disabled={busy}>{busy ? "Turning off…" : "Turn off"}</button>
         </div>
       ) : link ? (
         <div className="flex flex-col gap-3">
@@ -278,7 +279,16 @@ function WhatsappCard({ me, onChanged }: { me: CreatorMe; onChanged: () => void 
           </div>
         </div>
       ) : (
-        <button type="button" className="btn btn-sm" onClick={start} disabled={busy}>{busy ? <><span className="spinner" aria-hidden /> One moment…</> : "Connect WhatsApp"}</button>
+        <div className="flex flex-col gap-3">
+          <button type="button" className="btn btn-sm w-fit" onClick={start} disabled={busy}>{busy ? <><span className="spinner" aria-hidden /> One moment…</> : "Connect WhatsApp"}</button>
+          {wa.signInHint && (
+            // Requests are off, but the verified number still signs in with "Continue with WhatsApp".
+            <div className="flex flex-wrap items-center gap-3 text-sm text-ink-3">
+              <span>You can still sign in with WhatsApp on the number ending <strong>{wa.signInHint.replace(/•/g, "")}</strong>.</span>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => disconnect(true)} disabled={busy}>Remove number</button>
+            </div>
+          )}
+        </div>
       )}
       {err && <p className="text-sm text-danger mt-3" role="alert">{err}</p>}
     </Section>
@@ -320,7 +330,7 @@ function PasswordForm() {
   }
 
   return (
-    <Section title="Password" intro="Signed up with Google? Use “Forgot password” on the sign-in page to set one first.">
+    <Section title="Password" intro="Signed up with Google or WhatsApp? Use “Forgot password” on the sign-in page to set one first.">
       <form onSubmit={save} noValidate className="grid gap-4 sm:grid-cols-2">
         <label className="field" htmlFor="cur">
           <span className="field-label">Current password</span>

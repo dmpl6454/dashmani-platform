@@ -206,6 +206,11 @@ const creatorSignupIpLimiter = rateLimit({
   message: { success: false, error: { code: "RATE_LIMIT", message: "Too many sign-ups from this network, please try again later" } },
 });
 app.post("/v1/creator/auth/signup", creatorSignupIpLimiter);
+// Continue with WhatsApp: starting one and creating the account count like a login / sign-up
+// (complete mails a verification link). /status is polled every few seconds by the one browser
+// holding the poll token, so it stays under the global limit only.
+app.post("/v1/creator/auth/whatsapp/start", authLimiter);
+app.post("/v1/creator/auth/whatsapp/complete", authLimiter, creatorSignupIpLimiter);
 // The creator Meta OAuth callback is public (Facebook redirects the browser to it with no
 // session). It only reads one row and redirects, but a per-IP ceiling still bounds it. Over the
 // limit it REDIRECTS (?error=busy) like every other outcome of that route — a raw JSON 429 on

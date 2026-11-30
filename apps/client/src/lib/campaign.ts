@@ -60,6 +60,9 @@ export interface Campaign {
   objective: string | null;
   launchFrom: string | null;
   launchTo: string | null;
+  /** now | schedule | window (see postingWhen in the shared validator). */
+  postTiming: "now" | "schedule" | "window";
+  postAt: string | null;
   format: string | null;
   campaignType: "brand" | "entertainment" | "event";
   audioIntegration: boolean;
@@ -113,6 +116,8 @@ export interface CampaignListRow {
   totalPaise: number | null;
   launchFrom: string | null;
   launchTo: string | null;
+  postTiming: "now" | "schedule" | "window";
+  postAt: string | null;
   updatedAt: string;
   itemCount: number;
   liveCount: number;

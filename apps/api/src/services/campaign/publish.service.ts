@@ -253,6 +253,16 @@ export function launchAt(launchFrom: Date | null, now = new Date()): Date {
 }
 
 /**
+ * When a booking's posts become due (2026-11-30): "now" → at approval; "schedule" → the exact time
+ * the client picked (or at once if approval came later); the window (null) → launchAt.
+ */
+export function dueAtFor(b: { launchFrom: Date | null; postTiming?: string | null; postAt?: Date | null }, now = new Date()): Date {
+  if (b.postTiming === "now") return now;
+  if (b.postTiming === "schedule" && b.postAt) return b.postAt > now ? b.postAt : now;
+  return launchAt(b.launchFrom, now);
+}
+
+/**
  * Decide, for every pending item of a booking being approved, whether it is auto-published
  * (queued) or posted by staff (manual_pending). Pure apart from the eligibility reads.
  */
@@ -261,13 +271,15 @@ export async function planPublishing(bookingId: string) {
     where: { id: bookingId },
     select: {
       launchFrom: true,
+      postTiming: true,
+      postAt: true,
       audioIntegration: true,
       media: { where: { purgedAt: null }, select: { kind: true, role: true } },
       items: { where: { status: "pending" }, select: { id: true, targetType: true, targetId: true, platform: true, format: true, accountName: true } },
     },
   });
   if (!b) return [];
-  const at = launchAt(b.launchFrom);
+  const at = dueAtFor(b);
   const plan: Array<{ itemId: string; accountName: string; auto: boolean; reason?: string; at?: Date }> = [];
   for (const item of b.items) {
     // Creator pages are offered to their creator on approval (creator-offers.service); the

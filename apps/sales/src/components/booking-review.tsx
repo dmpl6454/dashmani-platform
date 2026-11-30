@@ -8,7 +8,8 @@ import { useState } from "react";
 import { mutate as mutateGlobal } from "swr";
 import { apiFetch } from "@/lib/api";
 import { errorSentence } from "@/lib/messages";
-import { fmtDate, fmtInr } from "@/lib/format";
+import { fmtInr } from "@/lib/format";
+import { postingWhen } from "@dashmani/shared/src/validators/campaign";
 import type { BookingDetail } from "@/lib/sales-types";
 import { Confirm, Field } from "@/components/sales-ui";
 
@@ -106,7 +107,7 @@ export function BookingReview({ b, onToast }: { b: BookingDetail; onToast: (t: T
           body={
             <>
               {accounts.length} account{accounts.length === 1 ? "" : "s"} ({accounts.map((i) => i.accountName).join(", ")})
-              {b.launchFrom ? <>, posting between {fmtDate(b.launchFrom)} and {fmtDate(b.launchTo)}</> : null}. {afterApprove.charAt(0).toUpperCase()}{afterApprove.slice(1)}. We email the client that it&apos;s approved.
+              {b.postTiming === "now" ? <>, posting as soon as you approve</> : postingWhen(b) ? <>, going live {postingWhen(b)}</> : null}. {afterApprove.charAt(0).toUpperCase()}{afterApprove.slice(1)}. We email the client that it&apos;s approved.
             </>
           }
           confirmLabel="Approve"

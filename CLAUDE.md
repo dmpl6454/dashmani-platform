@@ -940,6 +940,9 @@ A review that drove the client portal, the creator portal and the staff side as 
 - `creator-meta-oauth` covers the review fixes: wrong account, staff refusal, identity release, page take-over, inconclusive probe, the daily duplicate re-check, 190 → NEEDS_REAUTH, idempotent reminders and the purge.
 - `creator-auth` covers Google pre-account hijack and the email cap.
 
+## Staff can approve a creator still "Setting up" (2026-11-30, owner ask, no DDL)
+
+`reviewCreator` approve now runs from `draft` (Setting up, never submitted) as well as `in_review`; reject still needs `in_review`. Both staff screens show Approve for a draft creator (internal `/creators/[id]`, sales `/creators/view?id=`), with a line naming what they still have to do. The approval email of a draft creator adds "Two minutes to finish setting up" (confirm email / connect a page — only the items still missing). Safe because approval switches nothing on: each page is still enabled by hand and only when connected and publishable. Test: `creator-admin.test.ts` "approves a creator still setting up…" (red-green checked).
 ## Creator portal: "Continue with WhatsApp" sign-up and sign-in (2026-11-30, no DDL)
 
 Beside email and Google on `/login` and `/signup`. Same WhatsApp number and webhook as the booking requests (`WHATSAPP_*`); shown only while `GET /v1/creator/auth/whatsapp/config` says `enabled` (= `WHATSAPP_ENABLED=1` + credentials + `WHATSAPP_DISPLAY_NUMBER`).

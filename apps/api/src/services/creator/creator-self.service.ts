@@ -34,9 +34,13 @@ async function loadCreator(id: string) {
 /** CreatorMe plus the onboarding checklist the creators app renders. */
 export async function getCreatorMe(creatorId: string) {
   const c = await loadCreator(creatorId);
-  const [connections, publishablePages, enabledPages, pricedPages] = await Promise.all([
+  const [connections, publishablePages, connectedPages, networkPages, enabledPages, pricedPages] = await Promise.all([
     prisma.creatorConnection.count({ where: { creatorId, revokedAt: null, status: { not: "REVOKED" } } }),
     prisma.creatorAsset.count({ where: publishableWhere(creatorId) }),
+    // Why none can publish: the dashboard names "already on our network" when that is the reason
+    // (an employee who manages our pages, say), instead of blaming Facebook's permissions.
+    prisma.creatorAsset.count({ where: { creatorId, disconnectedAt: null } }),
+    prisma.creatorAsset.count({ where: { creatorId, disconnectedAt: null, networkDuplicateOf: { not: null } } }),
     // Pages our team switched on, and how many of those carry at least one price of the
     // creator's own: a switched-on page with no price is never offered to brands.
     prisma.creatorAsset.count({ where: { creatorId, enabled: true, disconnectedAt: null } }),
@@ -48,6 +52,8 @@ export async function getCreatorMe(creatorId: string) {
       emailVerified: c.emailVerifiedAt != null,
       connected: connections > 0,
       publishablePages,
+      connectedPages,
+      networkPages,
       // "Submitted" means waiting on, or past, our review — a rejected creator must resubmit.
       submitted: c.status === "in_review" || c.status === "approved" || c.status === "suspended",
       enabledPages,

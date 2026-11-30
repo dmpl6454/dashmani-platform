@@ -166,14 +166,17 @@ export type AdminCreatorDetail = Awaited<ReturnType<typeof getCreatorDetail>>;
 type ReviewAction = "approve" | "reject" | "suspend" | "reinstate";
 
 const TRANSITIONS: Record<ReviewAction, { from: string[]; to: string }> = {
-  approve: { from: ["in_review"], to: "approved" },
+  // "draft" (Setting up, never submitted) too: staff may approve a creator they already know before
+  // the creator presses Submit (owner, 2026-11-30). Safe because approval switches nothing on —
+  // each page is still turned on by hand and only when it is connected and publishable.
+  approve: { from: ["in_review", "draft"], to: "approved" },
   reject: { from: ["in_review"], to: "rejected" },
   suspend: { from: ["approved"], to: "suspended" },
   reinstate: { from: ["suspended"], to: "approved" },
 };
 
 const STATE_HINT: Record<ReviewAction, string> = {
-  approve: "Only a creator in review can be approved.",
+  approve: "Only a creator in review or still setting up can be approved.",
   reject: "Only a creator in review can be rejected.",
   suspend: "Only an approved creator can be suspended.",
   reinstate: "Only a suspended creator can be reinstated.",
@@ -184,7 +187,19 @@ function noteBlock(note: string | null | undefined, label: string) {
   return `<p style="margin:16px 0 4px;font-weight:700">${esc(label)}</p><p style="margin:0;white-space:pre-wrap;background:#f4f4f6;padding:12px 14px">${esc(note)}</p>`;
 }
 
-function reviewEmail(action: ReviewAction, name: string, note: string | null) {
+/** What a creator approved while still setting up must still do (named in their email). */
+type SetupGaps = { emailUnverified: boolean; noPublishablePage: boolean };
+
+function setupNextSteps(gaps: SetupGaps | null) {
+  if (!gaps || (!gaps.emailUnverified && !gaps.noPublishablePage)) return "";
+  const items = [
+    gaps.emailUnverified ? "Confirm your email address (use the link we sent you, or send a new one from your dashboard)." : null,
+    gaps.noPublishablePage ? "Connect your Facebook Page or Instagram professional account, so we can see the pages you manage." : null,
+  ].filter(Boolean);
+  return `<p style="margin:16px 0 4px;font-weight:700">Two minutes to finish setting up</p><ul style="margin:0;padding-left:20px">${items.map((i) => `<li style="margin:0 0 6px">${esc(i as string)}</li>`).join("")}</ul><p style="margin:8px 0 0">Once a page is connected, our team switches it on and brands can book it.</p>`;
+}
+
+function reviewEmail(action: ReviewAction, name: string, note: string | null, gaps: SetupGaps | null = null) {
   const hi = `<p style="margin:0 0 12px">Hi ${esc(name)},</p>`;
   const contact = `<p style="margin:16px 0 0">Questions? Reply to this email or write to creators@digitalsukoon.com.</p>`;
   switch (action) {
@@ -192,7 +207,7 @@ function reviewEmail(action: ReviewAction, name: string, note: string | null) {
       return {
         subject: "You're approved as a Digital Sukoon creator",
         title: "You're approved",
-        body: `${hi}<p style="margin:0 0 12px">Good news — our team reviewed your pages and approved your creator account.</p>${noteBlock(note, "A note from our team")}<p style="margin:18px 0">${button(creatorLink("/dashboard"), "Open your dashboard")}</p>`,
+        body: `${hi}<p style="margin:0 0 12px">Good news — our team reviewed your pages and approved your creator account.</p>${noteBlock(note, "A note from our team")}${setupNextSteps(gaps)}<p style="margin:18px 0">${button(creatorLink("/dashboard"), "Open your dashboard")}</p>`,
       };
     case "reject":
       return {
@@ -219,6 +234,21 @@ export async function reviewCreator(id: string, action: ReviewAction, staffId: s
   const { from, to } = TRANSITIONS[action];
   const now = new Date();
   const reviewNote = note?.trim() || null;
+
+  // Approving a creator who never submitted: their email names what is still left to do.
+  let gaps: SetupGaps | null = null;
+  if (action === "approve") {
+    const before = await prisma.creator.findUnique({
+      where: { id },
+      select: { status: true, emailVerifiedAt: true, assets: { where: { disconnectedAt: null }, select: { canPublish: true, networkDuplicateOf: true } } },
+    });
+    if (before?.status === "draft") {
+      gaps = {
+        emailUnverified: !before.emailVerifiedAt,
+        noPublishablePage: !before.assets.some((a) => a.canPublish && !a.networkDuplicateOf),
+      };
+    }
+  }
 
   const count = await prisma.$transaction(async (tx) => {
     const res = await tx.creator.updateMany({
@@ -247,7 +277,7 @@ export async function reviewCreator(id: string, action: ReviewAction, staffId: s
   const c = await prisma.creator.findUnique({ where: { id }, select: { email: true, name: true } });
   let emailSent = false;
   if (c) {
-    const mail = reviewEmail(action, c.name, reviewNote);
+    const mail = reviewEmail(action, c.name, reviewNote, gaps);
     // The status change stands even when the email cannot be sent (no SMTP, Gmail refusing).
     // sendEmail answers null for both; the staff screen says so instead of claiming delivery.
     try {

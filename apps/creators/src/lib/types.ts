@@ -29,6 +29,8 @@ export interface CreatorChecklist {
   emailVerified: boolean;
   connected: boolean;
   publishablePages: number;
+  /** Pages added by link (Instagram / YouTube / X). */
+  linkPages?: number;
   /** Pages that can publish and carry at least one price of the creator's (onboarding step 4). */
   pricedPublishablePages?: number;
   /** Connected pages, and how many of them are already Digital Sukoon network pages (never bookable). */
@@ -67,6 +69,12 @@ export interface CreatorAssetView {
   views28d: number | null;
   engagements28d: number | null;
   metricsFetchedAt: string | null;
+  /** "meta" (Facebook login) or "link" (profile link + a code in the bio). */
+  source?: "meta" | "link";
+  /** Link pages: verified, waiting for the bio code, or (X) waiting for our team. */
+  linkStatus?: "verified" | "needs_code" | "staff_check" | null;
+  verifyCode?: string | null;
+  verifyError?: string | null;
 }
 
 export interface ConnectionView {
@@ -131,7 +139,10 @@ export interface CreatorOfferList {
 /** GET /v1/creator/prices — the creator's own price per page and format (= their payout). */
 export interface CreatorPagePrices {
   assetId: string;
-  platform: "instagram" | "facebook";
+  kind?: string;
+  platform: "instagram" | "facebook" | "youtube" | "x";
+  /** False for X: priced, but brands can't book X yet. */
+  bookableKind?: boolean;
   name: string;
   username: string | null;
   enabled: boolean;

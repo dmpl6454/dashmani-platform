@@ -4,7 +4,9 @@ import { AppError } from "../../middleware/error-handler";
 import { resolveDuplicateAssetIds } from "../meta-oauth/meta-channels.service";
 import { createSingleFlightMemo } from "../../utils/single-flight-memo";
 import { LINK_DELIVERY_MINUTES, campaignConfig } from "./config";
-import { liveConnectionWhere, profileUrl as creatorProfileUrl } from "../creator/creator-view";
+import { profileUrl as creatorProfileUrl, usablePageWhere } from "../creator/creator-view";
+import { CREATOR_BOOKABLE_KINDS, CREATOR_KIND_PLATFORM } from "@dashmani/shared/src/validators/creator";
+type CreatorBookableKind = (typeof CREATOR_BOOKABLE_KINDS)[number];
 
 // Rate cards (our price per account per format) and the client-facing catalogue built from
 // them. A "target" is either a connected Meta asset (Facebook Page / Instagram account) or a
@@ -132,18 +134,19 @@ export async function listBookableTargets(): Promise<CatalogueTarget[]> {
 /** A creator page brands may book (it still needs an active price card to be listed). */
 export const creatorBookableWhere = {
   enabled: true,
-  canPublish: true,
   disconnectedAt: null,
   networkDuplicateOf: null,
   creator: { status: "approved" },
-  connection: liveConnectionWhere,
+  // X pages can be added, verified and priced, but campaigns can't book X yet.
+  kind: { in: [...CREATOR_BOOKABLE_KINDS] },
+  ...usablePageWhere,
 } satisfies Prisma.CreatorAssetWhereInput;
 
 export async function listCreatorTargets(): Promise<CatalogueTarget[]> {
   const rows = await prisma.creatorAsset.findMany({
     where: creatorBookableWhere,
     select: {
-      id: true, kind: true, metaId: true, name: true, username: true, pictureUrl: true,
+      id: true, kind: true, metaId: true, name: true, username: true, pictureUrl: true, profileUrl: true,
       followerCount: true, views28d: true, engagements28d: true,
     },
   });
@@ -154,7 +157,7 @@ export async function listCreatorTargets(): Promise<CatalogueTarget[]> {
       targetType: "creator_asset" as const,
       source: "creator" as const,
       targetId: a.id,
-      platform: a.kind === "facebook_page" ? ("facebook" as const) : ("instagram" as const),
+      platform: CREATOR_KIND_PLATFORM[a.kind as CreatorBookableKind] as "facebook" | "instagram" | "youtube",
       name: a.name,
       username: a.username,
       pictureUrl: a.pictureUrl,

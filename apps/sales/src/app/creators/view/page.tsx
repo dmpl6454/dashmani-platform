@@ -34,10 +34,18 @@ function sentence(err: unknown) {
   return errorSentence(err);
 }
 
+const KIND_LABEL: Record<string, string> = { facebook_page: "Facebook Page", instagram_account: "Instagram", youtube_channel: "YouTube", x_account: "X" };
+
 function pageBlock(a: CreatorAsset, creatorStatus: string): string | null {
   if (a.networkDuplicate) return `Already on our network${a.networkDuplicateOfName ? ` (${a.networkDuplicateOfName})` : ""} — it can never be offered as a creator page.`;
   if (a.disconnected) return "Disconnected — the creator must reconnect it.";
-  if (!a.canPublish) return `We can't publish to it through the API${a.publishProbeError ? `: ${a.publishProbeError}` : "."}`;
+  if (a.source === "link") {
+    if (a.linkStatus !== "verified") {
+      return a.linkStatus === "staff_check"
+        ? `Check the X bio for ${a.verifyCode ?? "the creator's code"}, then mark it verified.`
+        : `Waiting for the creator to put ${a.verifyCode ?? "their code"} in the bio.`;
+    }
+  } else if (!a.canPublish) return `We can't publish to it through the API${a.publishProbeError ? `: ${a.publishProbeError}` : "."}`;
   if (creatorStatus !== "approved") return "Approve the creator first.";
   return null;
 }
@@ -87,13 +95,26 @@ function CreatorView() {
     }
   }
 
+  async function setVerified(a: CreatorAsset, verified: boolean) {
+    setBusyAsset(a.id);
+    try {
+      await apiFetch(`/sales/creators/${id}/assets/${a.id}/verified`, { method: "PUT", body: JSON.stringify({ verified }) });
+      await mutate();
+      setToast({ message: verified ? `${a.name} marked verified.` : `${a.name} is no longer verified (and switched off).`, tone: "ok" });
+    } catch (err) {
+      setToast({ message: sentence(err), tone: "err" });
+    } finally {
+      setBusyAsset(null);
+    }
+  }
+
   const live = assets.filter((a) => !a.disconnected);
   const gone = assets.filter((a) => a.disconnected);
   const actions = AVAILABLE[c.status] ?? [];
   const setupGaps = [
     !c.emailVerified ? "confirm their email" : null,
-    !conn || conn.status === "REVOKED" ? "connect Facebook" : null,
-    !live.some((a) => a.canPublish && !a.networkDuplicate) ? "have a page we can post to" : null,
+    (!conn || conn.status === "REVOKED") && !live.some((a) => a.source === "link") ? "add their pages" : null,
+    !live.some((a) => (a.source === "link" ? a.linkStatus === "verified" : a.canPublish) && !a.networkDuplicate) ? "have a page brands can book" : null,
   ].filter((x): x is string => !!x);
 
   return (
@@ -165,7 +186,12 @@ function CreatorView() {
                         {a.name}
                         {a.profileUrl && <a href={a.profileUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open ${a.name}`} className="inline-flex ml-1.5 align-middle text-ink-4 hover:text-indigo-light"><ExternalLink size={12} aria-hidden /></a>}
                       </div>
-                      <div className="text-xs text-ink-4">{a.kind === "facebook_page" ? "Facebook Page" : "Instagram"}{a.username ? ` · @${a.username}` : ""}</div>
+                      <div className="text-xs text-ink-4">{KIND_LABEL[a.kind] ?? a.kind}{a.username ? ` · @${a.username}` : ""}{a.source === "link" ? " · added by link (creator posts)" : ""}</div>
+                      {a.source === "link" && !a.disconnected && (
+                        <button type="button" className="mt-1 text-xs text-indigo-light hover:underline disabled:opacity-50" disabled={busyAsset === a.id} onClick={() => setVerified(a, a.linkStatus !== "verified")}>
+                          {a.linkStatus === "verified" ? "Undo verification" : "Mark verified"}
+                        </button>
+                      )}
                     </td>
                     <td className="p-3 text-right tabular-nums">{compact(a.followerCount)}</td>
                     <td className="p-3 text-right tabular-nums">{compact(a.views28d)}</td>

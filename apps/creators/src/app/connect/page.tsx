@@ -9,6 +9,7 @@ import { daysUntil, fmtCompact, fmtDate, fmtUntil } from "@/lib/format";
 import type { ConnectionPayload, ConnectionView, CreatorAssetView, CreatorMeWithChecklist } from "@/lib/types";
 import { Banner, Loading, Modal, PageHead } from "@/components/ui";
 import { OpenBookingsWarning } from "@/components/open-bookings-warning";
+import { LinkPages } from "@/components/link-pages";
 
 // Facebook connection: what the permission lets us do, the Connect / Reconnect button, and every
 // Page / Instagram account we found (GET /v1/creator/meta/connection), with whether we can
@@ -134,10 +135,11 @@ function ConnectInner() {
   return (
     <div className="flex flex-col gap-8">
       <PageHead kicker="Pages" title="Pages">
-        Connect your Facebook Pages and Instagram accounts.{" "}
-        Sign in with Facebook to share the Facebook Pages and Instagram professional accounts you manage. Facebook&apos;s window
-        will show the name of our Meta app, <span className="text-white font-semibold">“Post Automation 2”</span> — that&apos;s us.
+        Add the pages brands can book: your <span className="text-white font-semibold">Instagram, YouTube or X</span> by link, and/or your
+        Facebook Pages by signing in with Facebook. You don&apos;t need Facebook — use whichever you have.
       </PageHead>
+
+      <LinkPages readOnly={me?.status === "suspended"} />
 
       {completion?.state === "working" && (
         <Banner tone="info" role="status" title="Finishing the connection…">
@@ -166,8 +168,12 @@ function ConnectInner() {
       ) : !conn ? (
         <section className="card p-6 sm:p-8 flex flex-col gap-4 items-start">
           <h2 className="text-2xl font-extrabold tracking-[-0.03em]">
-            {data?.connection?.status === "REVOKED" ? "Facebook is disconnected." : "Connect Facebook."}
+            {data?.connection?.status === "REVOKED" ? "Facebook is disconnected." : "Or connect Facebook."}
           </h2>
+          <p className="text-ink-3 text-sm leading-relaxed max-w-2xl">
+            Optional. Sign in with Facebook to bring the Facebook Pages you manage (and Instagram accounts linked to them) — then we can
+            post bookings for you where Facebook allows it. Facebook&apos;s window shows our Meta app, “Post Automation 2” — that&apos;s us.
+          </p>
           <p className="text-ink-3 text-sm leading-relaxed max-w-2xl">
             You&apos;ll need a Facebook Page you manage, or an Instagram professional (business or creator) account that is linked to a
             Facebook Page you manage. In the Facebook window, choose the Pages and Instagram accounts you want to bring.

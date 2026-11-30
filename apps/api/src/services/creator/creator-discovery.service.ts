@@ -123,14 +123,19 @@ async function claimOf(kind: string, metaId: string, creatorId: string, iCanPubl
       creatorId: true,
       disconnectedAt: true,
       canPublish: true,
+      source: true,
+      verifiedAt: true,
       creator: { select: { status: true } },
       connection: { select: { revokedAt: true, status: true } },
     },
   });
   if (!row) return "free";
   if (row.creatorId === creatorId) return "ours";
+  // A page added by link (2026-11-30): a proven one (bio code / staff check) is a live claim that a
+  // Facebook connect never takes over; one still waiting for its code is free.
+  if (row.source === "link") return !row.disconnectedAt && row.verifiedAt && row.creator.status !== "closed" ? "taken" : "free";
   const holderLive =
-    !row.disconnectedAt && !row.connection.revokedAt && LIVE.includes(row.connection.status) && row.creator.status !== "closed";
+    !row.disconnectedAt && !!row.connection && !row.connection.revokedAt && LIVE.includes(row.connection.status) && row.creator.status !== "closed";
   if (!holderLive) return "free";
   if (iCanPublish && (!row.canPublish || YIELDING_CREATOR_STATUSES.includes(row.creator.status))) return "free";
   return "taken";
@@ -151,7 +156,9 @@ async function upsertAsset(
   fields: Record<string, unknown>,
   iCanPublish: boolean,
 ): Promise<boolean> {
-  const data = { ...fields, creatorId, connectionId, disconnectedAt: null };
+  // source "meta": a creator's own page added by link becomes a Facebook-login page once their
+  // connect finds it (the token then publishes; the bio-code proof is no longer needed).
+  const data = { ...fields, creatorId, connectionId, source: "meta", disconnectedAt: null };
   // A page that is (now) on our network is never left switched on — also on our own row.
   const offIfDuplicate = fields.networkDuplicateOf ? { enabled: false, enabledById: null, enabledAt: null } : {};
   try {
@@ -164,11 +171,18 @@ async function upsertAsset(
         metaId,
         creatorId: { not: creatorId },
         OR: [
-          { disconnectedAt: { not: null } },
-          { connection: { revokedAt: { not: null } } },
-          { connection: { status: { notIn: LIVE } } },
-          { creator: { status: "closed" } },
-          ...(iCanPublish ? [{ canPublish: false }, { creator: { status: { in: YIELDING_CREATOR_STATUSES } } }] : []),
+          // Another creator's page added by link yields only while unproven, removed or closed (claimOf).
+          { source: "link", OR: [{ verifiedAt: null }, { disconnectedAt: { not: null } }, { creator: { status: "closed" } }] },
+          {
+            source: "meta",
+            OR: [
+              { disconnectedAt: { not: null } },
+              { connection: { is: { revokedAt: { not: null } } } },
+              { connection: { is: { status: { notIn: LIVE } } } },
+              { creator: { status: "closed" } },
+              ...(iCanPublish ? [{ canPublish: false }, { creator: { status: { in: YIELDING_CREATOR_STATUSES } } }] : []),
+            ],
+          },
         ],
       },
       data: { ...data, enabled: false, enabledById: null, enabledAt: null } as never,

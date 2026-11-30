@@ -549,6 +549,8 @@ export interface YtResolved {
   totalViews: number | null;
   videoCount: number | null;
   thumbnailUrl: string | null;
+  /** The channel's description (a creator proves the channel is theirs with a code in it). */
+  description: string;
 }
 
 /**
@@ -590,7 +592,7 @@ export async function resolveYouTubeChannel(input: string): Promise<YtResolved |
   let data: {
     items?: Array<{
       id: string;
-      snippet?: { title?: string; customUrl?: string; thumbnails?: { default?: { url?: string } } };
+      snippet?: { title?: string; description?: string; customUrl?: string; thumbnails?: { default?: { url?: string } } };
       statistics?: YtChannelStatistics;
     }>;
   };
@@ -614,5 +616,6 @@ export async function resolveYouTubeChannel(input: string): Promise<YtResolved |
     totalViews: intOrNull(stats.viewCount),
     videoCount: intOrNull(stats.videoCount),
     thumbnailUrl: item.snippet?.thumbnails?.default?.url ?? null,
+    description: item.snippet?.description ?? "",
   };
 }

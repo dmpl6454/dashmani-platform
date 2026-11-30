@@ -31,6 +31,7 @@ export const BLOCK_REASON: Record<string, string> = {
   connection_not_live: "The creator's Facebook connection has lapsed — they must reconnect it first.",
   network_duplicate: "This page is already on our network, so it can't be offered as a creator page.",
   cannot_publish: "We can't publish to this page through the API yet.",
+  not_verified: "Added by link and not verified yet — the code isn't in its bio (an X page: mark it verified once you've checked the bio).",
 };
 
 export interface CreatorRow {
@@ -54,7 +55,11 @@ export interface CreatorList {
 
 export interface CreatorAsset {
   id: string;
-  kind: "facebook_page" | "instagram_account";
+  kind: "facebook_page" | "instagram_account" | "youtube_channel" | "x_account";
+  /** "meta" (Facebook login) or "link" (profile link + a code in the bio). */
+  source?: "meta" | "link";
+  linkStatus?: "verified" | "needs_code" | "staff_check" | null;
+  verifyCode?: string | null;
   metaId: string;
   name: string;
   username: string | null;

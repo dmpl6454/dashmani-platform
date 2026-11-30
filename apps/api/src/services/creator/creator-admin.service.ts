@@ -5,7 +5,7 @@ import { AppError } from "../../middleware/error-handler";
 import { likeLiteral } from "../../utils/like-literal";
 import { scrubSecrets } from "../../utils/token-crypto";
 import { readCreatorTax } from "./creator-tax.service";
-import { toAssetView, toConnectionView, toCreatorMe, isPublishable, liveConnectionWhere, LIVE_CONNECTION_STATUSES } from "./creator-view";
+import { toAssetView, toConnectionView, toCreatorMe, isPublishable, usablePageWhere, LIVE_CONNECTION_STATUSES } from "./creator-view";
 import { syncNetworkDuplicates } from "./creator-discovery.service";
 import { sendCreatorEmail, esc, button, creatorLink } from "./creator-email";
 import { invalidateCatalogueCache } from "../campaign/rate-card.service";
@@ -22,6 +22,8 @@ const ASSET_LIST_SELECT = {
   kind: true,
   followerCount: true,
   canPublish: true,
+  source: true,
+  verifiedAt: true,
   networkDuplicateOf: true,
   disconnectedAt: true,
 } as const;
@@ -194,7 +196,7 @@ function setupNextSteps(gaps: SetupGaps | null) {
   if (!gaps || (!gaps.emailUnverified && !gaps.noPublishablePage)) return "";
   const items = [
     gaps.emailUnverified ? "Confirm your email address (use the link we sent you, or send a new one from your dashboard)." : null,
-    gaps.noPublishablePage ? "Connect your Facebook Page or Instagram professional account, so we can see the pages you manage." : null,
+    gaps.noPublishablePage ? "Add your pages: connect Facebook, or add your Instagram, YouTube or X by link on the Pages screen." : null,
   ].filter(Boolean);
   return `<p style="margin:16px 0 4px;font-weight:700">Two minutes to finish setting up</p><ul style="margin:0;padding-left:20px">${items.map((i) => `<li style="margin:0 0 6px">${esc(i as string)}</li>`).join("")}</ul><p style="margin:8px 0 0">Once a page is connected, our team switches it on and brands can book it.</p>`;
 }
@@ -240,12 +242,12 @@ export async function reviewCreator(id: string, action: ReviewAction, staffId: s
   if (action === "approve") {
     const before = await prisma.creator.findUnique({
       where: { id },
-      select: { status: true, emailVerifiedAt: true, assets: { where: { disconnectedAt: null }, select: { canPublish: true, networkDuplicateOf: true } } },
+      select: { status: true, emailVerifiedAt: true, assets: { where: { disconnectedAt: null }, select: { canPublish: true, networkDuplicateOf: true, disconnectedAt: true, source: true, verifiedAt: true } } },
     });
     if (before?.status === "draft") {
       gaps = {
         emailUnverified: !before.emailVerifiedAt,
-        noPublishablePage: !before.assets.some((a) => a.canPublish && !a.networkDuplicateOf),
+        noPublishablePage: !before.assets.some(isPublishable),
       };
     }
   }
@@ -293,7 +295,7 @@ export async function reviewCreator(id: string, action: ReviewAction, staffId: s
 
 // ── Page (asset) switch ───────────────────────────────────────────────────────
 
-type BlockReason = "creator_not_approved" | "disconnected" | "connection_not_live" | "network_duplicate" | "cannot_publish";
+type BlockReason = "creator_not_approved" | "disconnected" | "connection_not_live" | "network_duplicate" | "cannot_publish" | "not_verified";
 
 const BLOCK_MESSAGE: Record<BlockReason, string> = {
   creator_not_approved: "The creator must be approved before their pages can be turned on.",
@@ -301,16 +303,19 @@ const BLOCK_MESSAGE: Record<BlockReason, string> = {
   connection_not_live: "The creator's Facebook connection has lapsed — they must reconnect it first.",
   network_duplicate: "This page is already on our network, so it can't be offered as a creator page.",
   cannot_publish: "We can't publish to this page through the API yet (see the probe error).",
+  not_verified: "This page was added by link and isn't verified yet — the code isn't in its bio (an X page is verified by our team).",
 };
 
-type AssetGate = Pick<CreatorAsset, "disconnectedAt" | "networkDuplicateOf" | "canPublish"> & {
+type AssetGate = Pick<CreatorAsset, "disconnectedAt" | "networkDuplicateOf" | "canPublish" | "source" | "verifiedAt"> & {
   creator: { status: string };
-  connection: { status: string; revokedAt: Date | null };
+  connection: { status: string; revokedAt: Date | null } | null;
 };
 const GATE_SELECT = {
   disconnectedAt: true,
   networkDuplicateOf: true,
   canPublish: true,
+  source: true,
+  verifiedAt: true,
   creator: { select: { status: true } },
   connection: { select: { status: true, revokedAt: true } },
 } as const;
@@ -318,10 +323,13 @@ const GATE_SELECT = {
 function blockReason(a: AssetGate): BlockReason | null {
   if (a.creator.status !== "approved") return "creator_not_approved";
   if (a.disconnectedAt) return "disconnected";
-  if (a.connection.revokedAt || !(LIVE_CONNECTION_STATUSES as readonly string[]).includes(a.connection.status)) {
+  if (a.networkDuplicateOf) return "network_duplicate";
+  // A page added by link: proven ownership is what a live connection + publish probe are for
+  // a Facebook-login page. The creator posts bookings on it themselves.
+  if (a.source === "link") return a.verifiedAt ? null : "not_verified";
+  if (!a.connection || a.connection.revokedAt || !(LIVE_CONNECTION_STATUSES as readonly string[]).includes(a.connection.status)) {
     return "connection_not_live";
   }
-  if (a.networkDuplicateOf) return "network_duplicate";
   if (!a.canPublish) return "cannot_publish";
   return null;
 }
@@ -348,11 +356,10 @@ export async function setAssetEnabled(creatorId: string, assetId: string, enable
     const gate = {
       id: assetId,
       creatorId,
-      canPublish: true,
       networkDuplicateOf: null,
       disconnectedAt: null,
       creator: { status: "approved" },
-      connection: liveConnectionWhere,
+      ...usablePageWhere,
     } satisfies Prisma.CreatorAssetWhereInput;
     const data = { enabled: true, enabledById: staffId, enabledAt: new Date() };
     // OFF → ON first: only that change tells the creator. Saving an already-on page again (the

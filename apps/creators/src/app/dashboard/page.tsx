@@ -10,8 +10,9 @@ import { fmtDate } from "@/lib/format";
 import type { CreatorMe, CreatorMeWithChecklist, CreatorOfferList } from "@/lib/types";
 import { Banner, Loading, PageHead } from "@/components/ui";
 
-// Overview: the onboarding checklist from GET /v1/creator/me (verify email → connect Facebook →
-// at least one page that can publish → send for review) and a banner for every review outcome.
+// Overview: the onboarding checklist from GET /v1/creator/me — everything after sign-up happens
+// here (owner, 2026-11-30): verify email → connect Facebook → a page that can publish → prices →
+// WhatsApp booking requests (optional) → how you're paid (optional) → send for review.
 
 export default function DashboardPage() {
   const { updateCreator } = useAuth();
@@ -116,7 +117,7 @@ function StatusBanner({ me }: { me: CreatorMeWithChecklist }) {
   }
 }
 
-function Step({ n, done, title, children }: { n: number; done: boolean; title: string; children: React.ReactNode }) {
+function Step({ n, done, title, optional, children }: { n: number; done: boolean; title: string; optional?: boolean; children: React.ReactNode }) {
   return (
     <li className="card p-5 sm:p-6 flex gap-4">
       <span
@@ -129,7 +130,7 @@ function Step({ n, done, title, children }: { n: number; done: boolean; title: s
         <h2 className="font-extrabold text-lg tracking-[-0.02em] flex items-center gap-2 flex-wrap">
           {title}
           <span className={`text-[11px] uppercase tracking-[0.1em] font-bold ${done ? "text-success" : "text-ink-4"}`}>
-            {done ? "Done" : "To do"}
+            {done ? "Done" : optional ? "Recommended" : "To do"}
           </span>
         </h2>
         <div className="mt-2 text-sm text-ink-3 leading-relaxed">{children}</div>
@@ -181,7 +182,9 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
   }
 
   const canSend = me.status === "draft" || me.status === "rejected";
-  const ready = c.emailVerified && c.publishablePages > 0;
+  const priced = c.pricedPublishablePages ?? 0;
+  const pricesDone = c.publishablePages > 0 && priced === c.publishablePages;
+  const ready = c.emailVerified && c.publishablePages > 0 && priced > 0;
   const allOnNetwork = (c.connectedPages ?? 0) > 0 && c.networkPages === c.connectedPages;
 
   return (
@@ -243,7 +246,49 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
           )}
         </Step>
 
-        <Step n={4} done={c.submitted} title="Send your profile for review">
+        <Step n={4} done={pricesDone} title="Set your prices">
+          {c.publishablePages === 0 ? (
+            <p>Once a page of yours can publish, set what you want to be paid for one post on it — per reel, post and carousel, in rupees (₹).</p>
+          ) : pricesDone ? (
+            <p>
+              {c.publishablePages === 1 ? "Your page has" : `All ${c.publishablePages} of your pages have`} a price.{" "}
+              <Link href="/prices" className="text-indigo-light underline underline-offset-2">See or change your prices</Link>.
+            </p>
+          ) : (
+            <>
+              <p>
+                Set what you want to be paid for one post on each page, in rupees (₹). {priced > 0 ? `${priced} of ${c.publishablePages} pages have a price.` : "Our team reviews your pages together with your prices."}
+              </p>
+              <Link href="/prices" className="btn btn-sm mt-3">Set your prices <ArrowRight size={14} aria-hidden /></Link>
+            </>
+          )}
+        </Step>
+
+        {me.whatsapp?.available && (
+          <Step n={5} done={me.whatsapp.connected} title="Get booking requests on WhatsApp" optional>
+            {me.whatsapp.connected ? (
+              <p>Booking requests also come to your WhatsApp ending {me.whatsapp.numberHint?.replace(/•/g, "")}, with Approve and Decline buttons.</p>
+            ) : (
+              <>
+                <p>Recommended. See each booking request on WhatsApp — a preview, the brand, the caption and your payout — and approve it there. Requests still come by email too.</p>
+                <Link href="/settings#whatsapp" className="btn btn-ghost btn-sm mt-3">Connect WhatsApp <ArrowRight size={14} aria-hidden /></Link>
+              </>
+            )}
+          </Step>
+        )}
+
+        <Step n={me.whatsapp?.available ? 6 : 5} done={!!me.tax} title="How you're paid" optional>
+          {me.tax ? (
+            <p>Saved ({me.tax.hint}). <Link href="/settings#payout" className="text-indigo-light underline underline-offset-2">Change it</Link>.</p>
+          ) : (
+            <>
+              <p>Recommended. Add your GSTIN if you&apos;re GST registered (you invoice us and we pay your price plus GST), or your PAN if you&apos;re not (tax is deducted at source). We need it before your first payout.</p>
+              <Link href="/settings#payout" className="btn btn-ghost btn-sm mt-3">Add payout details <ArrowRight size={14} aria-hidden /></Link>
+            </>
+          )}
+        </Step>
+
+        <Step n={me.whatsapp?.available ? 7 : 6} done={c.submitted} title="Send your profile for review">
           {me.status === "in_review" && <p>Sent on {fmtDate(me.submittedAt)}. We&apos;ll email you with the outcome.</p>}
           {me.status === "approved" && <p>Approved — you&apos;re part of Digital Sukoon Creators.</p>}
           {me.status === "suspended" && <p>Not available while your account is suspended.</p>}
@@ -258,6 +303,7 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
                 <ul className="mt-2 list-none flex flex-col gap-1">
                   {!c.emailVerified && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> Confirm your email first.</li>}
                   {c.publishablePages === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> {allOnNetwork ? "Connect a page of your own that isn't on the Digital Sukoon network first." : "Connect at least one page that can publish first."}</li>}
+                  {c.publishablePages > 0 && priced === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> Set your price for at least one page first.</li>}
                 </ul>
               )}
               <div className="mt-3 flex flex-col gap-3">
@@ -271,24 +317,6 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
             </>
           )}
         </Step>
-
-        {me.status === "approved" && (
-          <Step n={5} done={!!c.pricesSet} title="Set your prices">
-            {c.pricesSet ? (
-              <p>Every page our team switched on has a price. <Link href="/prices" className="text-indigo-light underline underline-offset-2">See your prices</Link>.</p>
-            ) : (c.enabledPages ?? 0) === 0 ? (
-              <p>Our team switches on each of your pages for booking and emails you when it does. Then set a price for each type of post on it.</p>
-            ) : (
-              <>
-                <p>
-                  {(c.enabledPages ?? 0) - (c.pricedPages ?? 0)} of your {c.enabledPages} switched-on {c.enabledPages === 1 ? "page has" : "pages have"} no
-                  price yet. Brands can only book a page once it has a price.
-                </p>
-                <Link href="/prices" className="btn btn-sm mt-3">Set your prices <ArrowRight size={14} aria-hidden /></Link>
-              </>
-            )}
-          </Step>
-        )}
       </ol>
     </section>
   );

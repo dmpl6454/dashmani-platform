@@ -30,6 +30,8 @@ export interface CreatorChecklist {
   emailVerified: boolean;
   connected: boolean;
   publishablePages: number;
+  /** Pages that can publish and carry at least one price of the creator's (onboarding step 4). */
+  pricedPublishablePages?: number;
   /** Connected pages, and how many of them are already Digital Sukoon network pages (never bookable). */
   connectedPages?: number;
   networkPages?: number;

@@ -34,9 +34,11 @@ async function loadCreator(id: string) {
 /** CreatorMe plus the onboarding checklist the creators app renders. */
 export async function getCreatorMe(creatorId: string) {
   const c = await loadCreator(creatorId);
-  const [connections, publishablePages, connectedPages, networkPages, enabledPages, pricedPages] = await Promise.all([
+  const [connections, publishablePages, pricedPublishablePages, connectedPages, networkPages, enabledPages, pricedPages] = await Promise.all([
     prisma.creatorConnection.count({ where: { creatorId, revokedAt: null, status: { not: "REVOKED" } } }),
     prisma.creatorAsset.count({ where: publishableWhere(creatorId) }),
+    // Onboarding step "Set your prices": pages we could book that carry at least one price.
+    prisma.creatorAsset.count({ where: { ...publishableWhere(creatorId), prices: { some: { creatorPricePaise: { not: null } } } } }),
     // Why none can publish: the dashboard names "already on our network" when that is the reason
     // (an employee who manages our pages, say), instead of blaming Facebook's permissions.
     prisma.creatorAsset.count({ where: { creatorId, disconnectedAt: null } }),
@@ -52,6 +54,7 @@ export async function getCreatorMe(creatorId: string) {
       emailVerified: c.emailVerifiedAt != null,
       connected: connections > 0,
       publishablePages,
+      pricedPublishablePages,
       connectedPages,
       networkPages,
       // "Submitted" means waiting on, or past, our review — a rejected creator must resubmit.
@@ -123,6 +126,12 @@ export async function submitCreatorForReview(creatorId: string) {
   const publishable = await prisma.creatorAsset.count({ where: publishableWhere(creatorId) });
   if (publishable === 0) {
     throw new AppError(409, "NO_PUBLISHABLE_PAGE", "Connect at least one Facebook Page or Instagram account we can publish to.");
+  }
+  // Onboarding (owner, 2026-11-30): prices are set before review, so our team reviews a page
+  // together with what the creator wants for it.
+  const priced = await prisma.creatorAsset.count({ where: { ...publishableWhere(creatorId), prices: { some: { creatorPricePaise: { not: null } } } } });
+  if (priced === 0) {
+    throw new AppError(409, "NO_PRICES", "Set your price for at least one of your pages first (Prices).");
   }
 
   const moved = await prisma.creator.updateMany({

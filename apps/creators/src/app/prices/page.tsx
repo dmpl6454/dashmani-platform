@@ -47,7 +47,7 @@ export default function PricesPage() {
       {readOnly && <Banner tone="warn" title="Your account is suspended, so prices can't be changed." />}
       {data.length === 0 ? (
         <div className="card p-6 text-sm text-ink-3">
-          No pages connected yet. <Link href="/connect" className="underline">Connect your pages</Link> first.
+          No pages to price yet. <Link href="/connect" className="underline">Connect your pages</Link> first — pages that are already on the Digital Sukoon network aren&apos;t listed here, since they can&apos;t be booked as creator pages.
         </div>
       ) : (
         data.map((p) => <PageForm key={p.assetId} page={p} readOnly={readOnly} onSaved={(next) => mutate(next, { revalidate: false })} />)

@@ -20,7 +20,8 @@ const ACTIONS: Record<Action, { label: string; noteRequired: boolean; danger?: b
   suspend: { label: "Suspend", noteRequired: true, danger: true, done: "Creator suspended — their pages are switched off." },
   reinstate: { label: "Reinstate", noteRequired: false, done: "Creator reinstated. Their pages stay off until you turn them on." },
 };
-const AVAILABLE: Record<string, Action[]> = { in_review: ["approve", "reject"], approved: ["suspend"], suspended: ["reinstate"] };
+// "draft" = Setting up (never submitted): staff may approve a creator they already know.
+const AVAILABLE: Record<string, Action[]> = { in_review: ["approve", "reject"], draft: ["approve"], approved: ["suspend"], suspended: ["reinstate"] };
 
 const compact = (n: number | null) => (n == null ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(1)}m` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 
@@ -89,6 +90,11 @@ function CreatorView() {
   const live = assets.filter((a) => !a.disconnected);
   const gone = assets.filter((a) => a.disconnected);
   const actions = AVAILABLE[c.status] ?? [];
+  const setupGaps = [
+    !c.emailVerified ? "confirm their email" : null,
+    !conn || conn.status === "REVOKED" ? "connect Facebook" : null,
+    !live.some((a) => a.canPublish && !a.networkDuplicate) ? "have a page we can post to" : null,
+  ].filter((x): x is string => !!x);
 
   return (
     <>
@@ -105,6 +111,12 @@ function CreatorView() {
             <textarea className="input min-h-[90px]" required={ACTIONS[pending].noteRequired} minLength={ACTIONS[pending].noteRequired ? 3 : undefined} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />
           </Field>
           {pending === "suspend" && <p className="text-xs text-ink-4">Suspending switches all of their pages off.</p>}
+          {pending === "approve" && c.status === "draft" && (
+            <p className="text-xs text-ink-4">
+              {c.name} hasn&apos;t sent their profile for review yet. Approving now is fine; their email lists what they still have to do
+              {setupGaps.length ? <> ({setupGaps.join(", ")})</> : null}. Pages stay off until you switch each one on, and only a connected page we can post to can be switched on.
+            </p>
+          )}
           <div className="flex gap-2">
             <button type="submit" className="btn" disabled={busy}>{busy ? "Saving…" : ACTIONS[pending].label}</button>
             <button type="button" className="btn btn-ghost" onClick={() => setPending(null)}>Cancel</button>

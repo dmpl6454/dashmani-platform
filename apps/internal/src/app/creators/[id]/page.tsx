@@ -52,6 +52,8 @@ const DONE: Record<Action, string> = { approve: "Approved", reject: "Rejected", 
 
 const ACTIONS_FOR: Record<string, Action[]> = {
   in_review: ["approve", "reject"],
+  // Setting up (never submitted): staff may approve a creator they already know.
+  draft: ["approve"],
   approved: ["suspend"],
   suspended: ["reinstate"],
 };
@@ -288,6 +290,7 @@ export default function CreatorDetailPage() {
         <section className={`${CARD} p-5 mb-4 flex flex-wrap items-center gap-3`}>
           <div className="flex-1 min-w-[220px] text-[13px] text-ds-t2">
             {c.status === "in_review" && "This creator asked to be reviewed. Check their pages below, then approve or reject."}
+            {c.status === "draft" && "Still setting up — they haven't sent their profile for review. You can approve them now; their email lists what they still have to do, and their pages stay off until you switch each one on."}
             {c.status === "approved" && "Approved. Suspend to switch off all their pages at once."}
             {c.status === "suspended" && "Suspended. Reinstating makes them approved again; their pages stay off."}
           </div>

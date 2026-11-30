@@ -939,6 +939,10 @@ A review that drove the client portal, the creator portal and the staff side as 
 - `creator-meta-oauth` covers the review fixes: wrong account, staff refusal, identity release, page take-over, inconclusive probe, the daily duplicate re-check, 190 → NEEDS_REAUTH, idempotent reminders and the purge.
 - `creator-auth` covers Google pre-account hijack and the email cap.
 
+## Staff can approve a creator still "Setting up" (2026-11-30, owner ask, no DDL)
+
+`reviewCreator` approve now runs from `draft` (Setting up, never submitted) as well as `in_review`; reject still needs `in_review`. Both staff screens show Approve for a draft creator (internal `/creators/[id]`, sales `/creators/view?id=`), with a line naming what they still have to do. The approval email of a draft creator adds "Two minutes to finish setting up" (confirm email / connect a page — only the items still missing). Safe because approval switches nothing on: each page is still enabled by hand and only when connected and publishable. Test: `creator-admin.test.ts` "approves a creator still setting up…" (red-green checked).
+
 ## Creator portal: bookings waiting on the Overview, labels that match the nav, per-page titles (2026-11-06, `feat/creators-portal-ux`, no DDL)
 
 From the 2026-11-06 UX review (PR E). The Overview (`dashboard/page.tsx`) also reads `GET /creator/offers` and shows `WaitingOnYou` banners — "N bookings are waiting for your answer" / "N accepted posts to post yourself", each linking to Bookings — because before this the first screen was only the setup checklist and an offer could sit unanswered until the creator happened to open Bookings. Page headings now match the nav ("Bookings" for /offers, "Pages" for /connect; the old wording moved into the lede). The offer page's load-error banner has Try again beside Back. `lib/use-page-title.ts` (same as the sales portal's) is called by `PageHead`, so the tab reads "<Page> · Digital Sukoon Creators". Verified by typecheck and the static build; no creator account exists locally, so not driven in a browser.

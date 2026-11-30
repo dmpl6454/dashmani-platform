@@ -229,6 +229,23 @@ describe("Creator admin API", () => {
       expect(again.body.error.code).toBe("INVALID_STATE");
     });
 
+    it("approves a creator still setting up; their email lists what is left (connect a page)", async () => {
+      const c = await seedCreator({ status: "draft" });
+      const res = await request(app).post(`/v1/admin/creators/${c.id}/approve`).set("Authorization", admin).send({});
+      expect(res.status).toBe(200);
+      expect(res.body.data.creator.status).toBe("approved");
+      const mail = sendMock.mock.calls[0][0] as { html: string };
+      expect(mail.html).toContain("finish setting up");
+      expect(mail.html).toContain("Connect your Facebook Page");
+      expect(mail.html).not.toContain("Confirm your email address"); // this one's email is verified
+
+      // A creator who had submitted gets the plain approval email.
+      sendMock.mockClear();
+      const r = await seedCreator();
+      await request(app).post(`/v1/admin/creators/${r.id}/approve`).set("Authorization", admin).send({});
+      expect((sendMock.mock.calls[0][0] as { html: string }).html).not.toContain("finish setting up");
+    });
+
     it("rejects with a required note (escaped in the email); 409 from the wrong state", async () => {
       const c = await seedCreator();
       const noNote = await request(app).post(`/v1/admin/creators/${c.id}/reject`).set("Authorization", admin).send({});

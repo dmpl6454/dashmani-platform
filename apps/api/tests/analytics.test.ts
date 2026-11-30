@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import request from "supertest";
 import app from "../src/app";
 import { createTestUser, createTestRole, generateToken } from "./helpers";
@@ -7,9 +7,29 @@ import { todayIST, istMidnight } from "@dashmani/shared";
 import jwt from "jsonwebtoken";
 import "./setup";
 
+// "This month" / "today" in analytics.service are IST date-keys computed from
+// the wall clock at REQUEST time (startOfMonth() = istMidnight(<IST yyyy-mm-01>),
+// i.e. 00:00Z = 05:30 IST on the 1st). A fixture stamped with new Date() between
+// 00:00 and 05:30 IST on the 1st (18:30Z–24:00Z on the last UTC day) therefore
+// falls BEFORE that month start and the count reads 0 — CI run 46487040177 hit
+// this at 2026-11-30T19:34Z. Tests that assert a "this month"/"today" bucket pin
+// Date to a mid-month, mid-day IST instant so they never depend on the wall clock.
+// Only Date is faked: timers, Prisma and supertest keep running in real time.
+// The pinned instant is in the past, so tokens minted in beforeEach (real now,
+// exp = now + N h) remain valid under the fake clock.
+const MID_MONTH_IST = new Date("2026-11-15T06:30:00.000Z"); // 15 Nov 2026, 12:00 IST
+function pinClockMidMonth() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(MID_MONTH_IST); // explicit: also wins if Date is already faked
+}
+
 describe("Analytics API", () => {
   let adminToken: string;
   let adminId: string;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   beforeEach(async () => {
     await createTestRole("Admin", [
@@ -85,6 +105,7 @@ describe("Analytics API", () => {
     });
 
     it("counts tasks completed this month", async () => {
+      pinClockMidMonth();
       await prisma.task.create({
         data: {
           title: "Done task",
@@ -237,6 +258,7 @@ describe("Analytics API", () => {
       // service's "today" is the IST date-key (istMidnight(todayIST())) — a
       // local-midnight Date would land on the wrong DATE row between 12:00 AM
       // and 5:30 AM IST. Mirror both conventions exactly.
+      pinClockMidMonth();
       await createTestRole("Employee", []);
       const emp = await createTestUser({ name: "Attending Emp", email: "attend@test.com", roleNames: ["Employee"] });
 

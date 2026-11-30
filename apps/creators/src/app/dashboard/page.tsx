@@ -182,6 +182,7 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
 
   const canSend = me.status === "draft" || me.status === "rejected";
   const ready = c.emailVerified && c.publishablePages > 0;
+  const allOnNetwork = (c.connectedPages ?? 0) > 0 && c.networkPages === c.connectedPages;
 
   return (
     <section aria-labelledby="steps-title">
@@ -222,9 +223,19 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
         <Step n={3} done={c.publishablePages > 0} title="A page that can publish">
           {c.publishablePages > 0 ? (
             <p>{c.publishablePages} {c.publishablePages === 1 ? "page is" : "pages are"} ready to publish.</p>
+          ) : c.connected && allOnNetwork ? (
+            <>
+              <p>
+                {c.connectedPages === 1 ? "The page you connected is" : `All ${c.connectedPages} pages you connected are`} already part of the Digital Sukoon network, so {c.connectedPages === 1 ? "it can't" : "they can't"} also be booked as creator {c.connectedPages === 1 ? "page" : "pages"}.
+                {" "}To join as a creator, connect a Facebook Page or Instagram professional account of your own that isn&apos;t on our network.
+              </p>
+              <p className="mt-2 text-sm text-ink-3">Work with us and manage these pages for Digital Sukoon? You don&apos;t need a creator account for them. Questions: <a href="mailto:creators@digitalsukoon.com" className="underline underline-offset-2">creators@digitalsukoon.com</a>.</p>
+              <Link href="/connect" className="btn btn-ghost btn-sm mt-3">See your pages <ArrowRight size={14} aria-hidden /></Link>
+            </>
           ) : c.connected ? (
             <>
               <p>None of your connected pages can publish yet. Usually Facebook didn&apos;t grant the publishing permission, or the Instagram account isn&apos;t a professional account linked to a Page you manage.</p>
+              {(c.networkPages ?? 0) > 0 && <p className="mt-2 text-sm text-ink-3">{c.networkPages} of your pages {c.networkPages === 1 ? "is" : "are"} already on the Digital Sukoon network and can&apos;t be creator pages.</p>}
               <Link href="/connect" className="btn btn-ghost btn-sm mt-3">See what&apos;s missing <ArrowRight size={14} aria-hidden /></Link>
             </>
           ) : (
@@ -246,12 +257,12 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
               {!ready && (
                 <ul className="mt-2 list-none flex flex-col gap-1">
                   {!c.emailVerified && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> Confirm your email first.</li>}
-                  {c.publishablePages === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> Connect at least one page that can publish first.</li>}
+                  {c.publishablePages === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> {allOnNetwork ? "Connect a page of your own that isn't on the Digital Sukoon network first." : "Connect at least one page that can publish first."}</li>}
                 </ul>
               )}
               <div className="mt-3 flex flex-col gap-3">
                 <div>
-                  <button type="button" className="btn btn-sm" onClick={sendForReview} disabled={submit.busy}>
+                  <button type="button" className="btn btn-sm" onClick={sendForReview} disabled={submit.busy || !ready}>
                     {submit.busy ? <><span className="spinner" aria-hidden /> Sending…</> : <>Send for review <ArrowRight size={14} aria-hidden /></>}
                   </button>
                 </div>

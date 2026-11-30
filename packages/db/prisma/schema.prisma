@@ -2851,6 +2851,12 @@ model Creator {
   /// ISO 3166-1 alpha-2.
   country           String?   @db.Char(2)
   phone             String?   @db.VarChar(32)
+  /// WhatsApp number for booking requests, digits only with the country code (e.g. 919812345678 —
+  /// the form WhatsApp sends back as `from`). Unique: a reply must map to exactly one creator.
+  whatsappNumber    String?   @unique @map("whatsapp_number") @db.VarChar(16)
+  /// When the creator agreed to get booking requests on WhatsApp (WhatsApp requires an opt-in).
+  /// Null = no WhatsApp messages, whatever the number.
+  whatsappOptInAt   DateTime? @map("whatsapp_opt_in_at")
   /// draft | in_review | approved | rejected | suspended | closed
   status            String    @default("draft") @db.VarChar(16)
   emailVerifiedAt   DateTime? @map("email_verified_at")
@@ -2878,10 +2884,42 @@ model Creator {
   oauthStates   CreatorOauthState[]
   connections   CreatorConnection[]
   assets        CreatorAsset[]
+  whatsappMessages CreatorWhatsappMessage[]
 
   @@index([status])
   @@index([createdAt])
   @@map("creators")
+}
+
+/// WhatsApp booking requests (2026-11-30): every message we send a creator and every reply they
+/// send back. Outbound offers are queued here at staff approval and sent by a worker (durable
+/// across restarts); `wamid` (WhatsApp's message id) is unique, so a redelivered webhook is a no-op.
+/// A "decline_prompt" row in status awaiting_reason means the creator tapped Decline and their next
+/// text is the reason. item_id has no FK (campaign_booking_items is written on every publish tick).
+model CreatorWhatsappMessage {
+  id        String   @id @default(uuid())
+  creatorId String   @map("creator_id")
+  itemId    String?  @map("item_id") @db.VarChar(36)
+  /// out | in
+  direction String   @db.VarChar(8)
+  /// out: offer | reply | decline_prompt — in: button | text | other
+  kind      String   @db.VarChar(24)
+  /// out: queued | sending | sent | delivered | read | failed | skipped | awaiting_reason | done
+  /// in: handled | ignored
+  status    String   @db.VarChar(16)
+  wamid     String?  @unique @db.VarChar(160)
+  attempts  Int      @default(0)
+  body      String?  @db.VarChar(1000)
+  error     String?  @db.VarChar(500)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  creator Creator @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([creatorId, kind, status])
+  @@index([itemId])
+  @@map("creator_whatsapp_messages")
 }
 
 /// One row per issued refresh token (SHA-256), consumed once on refresh.

@@ -11,7 +11,8 @@ import { Banner, FieldError, Loading, Modal, PageHead } from "@/components/ui";
 import { OpenBookingsWarning } from "@/components/open-bookings-warning";
 
 // Settings: profile (PUT /v1/creator/me), password (PUT /v1/creator/me/password) and closing the
-// account (DELETE /v1/creator/me, behind a typed confirmation).
+// account (DELETE /v1/creator/me, behind a typed confirmation). Also WhatsApp booking requests
+// (POST /v1/creator/me/whatsapp/link, DELETE /v1/creator/me/whatsapp).
 
 export default function SettingsPage() {
   const { data: me, error, isLoading, mutate } = useSWR<CreatorMeWithChecklist>("/creator/me", fetcher, { revalidateOnFocus: false });
@@ -31,6 +32,7 @@ export default function SettingsPage() {
       <PageHead kicker="Settings" title="Your account." />
       <ProfileForm me={me} onSaved={(c) => mutate({ ...me, ...c }, { revalidate: false })} />
       <TaxForm me={me} onSaved={(tax) => mutate({ ...me, tax }, { revalidate: false })} />
+      {me.whatsapp?.available && <WhatsappCard me={me} onChanged={() => mutate()} />}
       <PasswordForm />
       <CloseAccount />
     </div>
@@ -194,6 +196,88 @@ function TaxForm({ me, onSaved }: { me: CreatorMe; onSaved: (tax: CreatorMe["tax
           <span aria-live="polite" className={`text-sm ${msg?.tone === "danger" ? "text-danger" : "text-success"}`}>{msg?.text}</span>
         </div>
       </form>
+    </Section>
+  );
+}
+
+/** POST /creator/me/whatsapp/link: a one-time code to send us from the creator's own WhatsApp. */
+type WhatsappLink = { code: string; text: string; url: string; expiresAt: string };
+
+/**
+ * Booking requests on WhatsApp. The number is never typed here: the creator sends us a code FROM
+ * their WhatsApp, which proves the number is theirs. While a code is open we re-check /creator/me
+ * every few seconds so the card turns to "Connected" by itself.
+ */
+function WhatsappCard({ me, onChanged }: { me: CreatorMe; onChanged: () => void }) {
+  const wa = me.whatsapp!;
+  const [link, setLink] = useState<WhatsappLink | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!link || wa.connected) return;
+    const t = setInterval(onChanged, 4000);
+    // The code lasts 30 minutes; stop asking after that.
+    const stop = setTimeout(() => setLink(null), Math.max(0, new Date(link.expiresAt).getTime() - Date.now()));
+    return () => { clearInterval(t); clearTimeout(stop); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [link, wa.connected]);
+
+  useEffect(() => { if (wa.connected) setLink(null); }, [wa.connected]);
+
+  async function start() {
+    if (busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await apiFetch<WhatsappLink>("/creator/me/whatsapp/link", { method: "POST" });
+      setLink(r.data);
+    } catch (e) {
+      setErr(errorSentence(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    if (busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await apiFetch("/creator/me/whatsapp", { method: "DELETE" });
+      onChanged();
+    } catch (e) {
+      setErr(errorSentence(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section
+      title="Booking requests on WhatsApp"
+      intro={<>Get each booking request on WhatsApp too: a small preview of the video or image, the page, the brand, the caption and your payout, with <strong>Approve</strong> and <strong>Decline</strong> buttons. Approving there is the same as accepting here. Requests still arrive by email and under Bookings.</>}
+    >
+      {wa.connected ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm">Connected to the WhatsApp number ending <strong>{wa.numberHint?.replace(/•/g, "")}</strong>.</p>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={disconnect} disabled={busy}>{busy ? "Turning off…" : "Turn off"}</button>
+        </div>
+      ) : link ? (
+        <div className="flex flex-col gap-3">
+          <ol className="list-decimal pl-5 text-sm space-y-1">
+            <li>Open WhatsApp on the phone you want requests on.</li>
+            <li>Send us this message exactly: <strong className="font-mono">{link.text}</strong></li>
+          </ol>
+          <div className="flex flex-wrap items-center gap-3">
+            <a className="btn btn-sm" href={link.url} target="_blank" rel="noreferrer">Open WhatsApp with the message</a>
+            <span className="text-sm text-ink-3" aria-live="polite">Waiting for your message… the code works for 30 minutes.</span>
+          </div>
+        </div>
+      ) : (
+        <button type="button" className="btn btn-sm" onClick={start} disabled={busy}>{busy ? <><span className="spinner" aria-hidden /> One moment…</> : "Connect WhatsApp"}</button>
+      )}
+      {err && <p className="text-sm text-danger mt-3" role="alert">{err}</p>}
     </Section>
   );
 }

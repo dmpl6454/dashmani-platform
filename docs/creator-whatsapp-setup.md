@@ -77,6 +77,10 @@ WHATSAPP_DISPLAY_NUMBER=<the WhatsApp number, digits with country code, e.g. 919
 
 Then `pm2 restart api`.
 
+Every call to WhatsApp carries `appsecret_proof` (made from the token and the app secret), so the
+app's **Require app secret** setting can stay on. A token or secret from the wrong app shows up as
+"API calls from the server require an appsecret_proof argument" or "Invalid appsecret_proof".
+
 ## 5. Webhook (after the restart)
 
 In the Meta app → WhatsApp → Configuration → Webhook:

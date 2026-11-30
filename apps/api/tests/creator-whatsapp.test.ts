@@ -38,7 +38,7 @@ const NUMBER = "919812345678";
 
 // ── Fake WhatsApp ────────────────────────────────────────────────────────────────────────────
 
-interface Sent { path: string; json: any; isUpload: boolean }
+interface Sent { path: string; json: any; isUpload: boolean; proof: string | null }
 let sent: Sent[] = [];
 let failNext: { status: number; body: unknown } | null = null;
 let wamidSeq = 0;
@@ -49,7 +49,7 @@ function installFetch() {
     const url = new URL(String(input));
     if (url.hostname !== "graph.facebook.com") return jsonRes({ error: { message: "unexpected host" } }, 500);
     const isUpload = url.pathname.endsWith("/media");
-    sent.push({ path: url.pathname, json: typeof init?.body === "string" ? JSON.parse(init.body) : null, isUpload });
+    sent.push({ path: url.pathname, json: typeof init?.body === "string" ? JSON.parse(init.body) : null, isUpload, proof: url.searchParams.get("appsecret_proof") });
     if (failNext && !isUpload) {
       const f = failNext;
       failNext = null;
@@ -298,6 +298,10 @@ describe("creator WhatsApp booking requests", () => {
       expect(params[5]).toBe("Glow up this Diwali New kit out now #diwali");
       expect(b0.parameters[0].payload).toBe(`accept:${itemId}`);
       expect(b1.parameters[0].payload).toBe(`decline:${itemId}`);
+      // The Meta app requires appsecret_proof: every call (upload and send) carries it.
+      const proof = crypto.createHmac("sha256", APP_SECRET).update("wa-token").digest("hex");
+      expect(sent.length).toBeGreaterThan(1);
+      expect(sent.every((s) => s.proof === proof)).toBe(true);
       // Never the client's identity or what the client paid.
       expect(JSON.stringify(t)).not.toMatch(/Secret Client|4,500|5,900/);
       // The small copy is removed once uploaded.

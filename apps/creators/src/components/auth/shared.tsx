@@ -389,6 +389,21 @@ export function AuthStyles() {
       .auth-google-profile { margin-top: 18px; }
       .auth-google-hello { font-size: 14px; line-height: 1.55; color: var(--text-2); margin: 0; }
       .auth-google-hello strong { color: #fff; overflow-wrap: anywhere; }
+      .auth-wa { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+      .auth-wa-btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 44px;
+        font: inherit; font-size: 15px; font-weight: 800; cursor: pointer;
+        color: #062a14; background: #25d366; border: 1px solid transparent; border-radius: 0; padding: 12px 20px;
+      }
+      .auth-wa-btn:hover:not(:disabled) { background: #1ebe5a; }
+      .auth-wa-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+      .auth-wa-btn:disabled { opacity: 0.6; cursor: progress; }
+      .auth-wa-panel { margin-top: 0; }
+      .auth-wa-head { font-size: 18px; font-weight: 800; color: #fff; margin: 0; }
+      .auth-wa-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.5; color: var(--text-2); }
+      .auth-wa-steps code { font-family: inherit; font-weight: 800; color: #fff; background: rgba(255,255,255,0.08); padding: 1px 6px; overflow-wrap: anywhere; }
+      .auth-wa-wait { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-2); margin: 0; }
+      .auth-wa a.auth-btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; text-decoration: none; }
 
       .auth-meter { display: flex; gap: 3px; height: 4px; }
       .auth-meter span { flex: 1; background: var(--dim); transition: background-color .3s; }

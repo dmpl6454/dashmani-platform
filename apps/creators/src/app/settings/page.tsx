@@ -39,9 +39,10 @@ export default function SettingsPage() {
   );
 }
 
-function Section({ title, children, intro }: { title: string; intro?: React.ReactNode; children: React.ReactNode }) {
+function Section({ id, title, children, intro }: { id?: string; title: string; intro?: React.ReactNode; children: React.ReactNode }) {
+  // `id`: the Overview's onboarding steps link straight to a card (/settings#whatsapp, #payout).
   return (
-    <section className="card p-5 sm:p-7">
+    <section id={id} className="card p-5 sm:p-7 scroll-mt-24">
       <h2 className="text-xl font-extrabold tracking-[-0.03em]">{title}</h2>
       {intro && <div className="mt-1 text-sm text-ink-3 leading-relaxed max-w-2xl">{intro}</div>}
       <div className="mt-5">{children}</div>
@@ -163,6 +164,7 @@ function TaxForm({ me, onSaved }: { me: CreatorMe; onSaved: (tax: CreatorMe["tax
 
   return (
     <Section
+      id="payout"
       title="How you're paid"
       intro={<>Digital Sukoon Private Limited pays you in Indian rupees after each post is live and checked. We need this before your first payment.
         <ul className="list-disc pl-5 mt-2 space-y-1">
@@ -255,6 +257,7 @@ function WhatsappCard({ me, onChanged }: { me: CreatorMe; onChanged: () => void 
 
   return (
     <Section
+      id="whatsapp"
       title="Booking requests on WhatsApp"
       intro={<>Get each booking request on WhatsApp too: a small preview of the video or image, the page, the brand, the caption and your payout, with <strong>Approve</strong> and <strong>Decline</strong> buttons. Approving there is the same as accepting here. Requests still arrive by email and under Bookings.</>}
     >

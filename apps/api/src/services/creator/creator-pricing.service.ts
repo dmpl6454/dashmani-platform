@@ -164,8 +164,10 @@ export async function setCreatorMargins(creatorId: string, input: CreatorMargins
 
 /** The creator's own prices. Explicit fields only: no margin, no client price. */
 export async function getOwnPrices(creatorId: string) {
+  // Our own network pages can never be booked as creator pages, so they have no price to set
+  // (and a price on one would pin it to this account — see networkRowMovable in discovery).
   const assets = await prisma.creatorAsset.findMany({
-    where: { creatorId, disconnectedAt: null },
+    where: { creatorId, disconnectedAt: null, networkDuplicateOf: null },
     orderBy: [{ kind: "asc" }, { name: "asc" }],
     select: { id: true, kind: true, name: true, username: true, enabled: true, prices: { select: { format: true, creatorPricePaise: true, creatorUpdatedAt: true } } },
   });
@@ -205,8 +207,11 @@ export async function getOwnPrices(creatorId: string) {
  */
 export async function setOwnPrices(creatorId: string, input: CreatorOwnPricesInput) {
   const ids = [...new Set(input.prices.map((p) => p.assetId))];
-  const owned = await prisma.creatorAsset.findMany({ where: { id: { in: ids }, creatorId, disconnectedAt: null }, select: { id: true } });
+  const owned = await prisma.creatorAsset.findMany({ where: { id: { in: ids }, creatorId, disconnectedAt: null }, select: { id: true, networkDuplicateOf: true } });
   if (owned.length !== ids.length) throw new AppError(404, "NOT_FOUND", "One of the pages isn't connected to your account.");
+  if (owned.some((a) => a.networkDuplicateOf)) {
+    throw new AppError(409, "NETWORK_PAGE", "That page is already on the Digital Sukoon network, so it can't have a creator price.");
+  }
   const now = new Date();
   await prisma.$transaction(async (tx) => {
     for (const p of input.prices) {

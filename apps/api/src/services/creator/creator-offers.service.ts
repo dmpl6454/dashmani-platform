@@ -222,6 +222,7 @@ function actionsFor(o: OfferRow, now: Date) {
 const RECONNECT = "We couldn't post through your Facebook connection, so you post this one yourself. Reconnect Facebook on the Pages screen so your pages stay offered to brands.";
 const CREATOR_NOTES: Array<[string, string]> = [
   ["Auto-posting on creator pages is switched off", "You post accepted bookings yourself for now."],
+  ["This creator page was added by link", "You added this page by link, so you post bookings on it yourself."],
   ["Song audio integration", "The brand chose a song, which can only be added in the Instagram app, so you post this one yourself."],
   ["Stories are posted by hand", "Stories can't be posted through our tools, so you post this one yourself."],
   ["Facebook carousels can only hold images", "Facebook only takes photo carousels through our tools, so you post this one yourself."],

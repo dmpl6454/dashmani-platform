@@ -1,4 +1,4 @@
-import type { Creator, CreatorAsset, CreatorConnection } from "@dashmani/db";
+import type { Creator, CreatorAsset, CreatorConnection, Prisma } from "@dashmani/db";
 import { campaignConfig } from "../campaign/config";
 import { taxSummary } from "./creator-tax.service";
 import { whatsappSummary } from "./creator-whatsapp-config";
@@ -22,6 +22,22 @@ export const CREATOR_REQUIRED_SCOPES = [
 export const LIVE_CONNECTION_STATUSES = ["ACTIVE", "PARTIAL_SCOPE", "NEEDS_REAUTH_SOON"] as const;
 /** Prisma filter for a CreatorAsset whose connection is live (see LIVE_CONNECTION_STATUSES). */
 export const liveConnectionWhere = { revokedAt: null, status: { in: [...LIVE_CONNECTION_STATUSES] } };
+
+/**
+ * ⚠️ The ONE rule for "a page we can book" as a Prisma filter (2026-11-30): a page from Facebook
+ * login that we can publish to, on a live connection — OR a page added by link whose ownership is
+ * proven (the code in its bio, or an X page checked by staff). Spread it into a where object that
+ * has no OR of its own (it carries one). `isPublishable` below is the same rule for a loaded row.
+ */
+export const usablePageWhere = {
+  OR: [
+    { source: "meta", canPublish: true, connection: { is: liveConnectionWhere } },
+    { source: "link", verifiedAt: { not: null } },
+  ],
+} satisfies Prisma.CreatorAssetWhereInput;
+
+/** Kinds a page can be; link pages are instagram_account / youtube_channel / x_account. */
+export const LINK_PAGE_KINDS = ["instagram_account", "youtube_channel", "x_account"] as const;
 
 /**
  * Discovery is fire-and-forget; an API restart mid-pass leaves discovery_state "running" for
@@ -58,15 +74,31 @@ export function toCreatorMe(c: Creator) {
 }
 export type CreatorMe = ReturnType<typeof toCreatorMe>;
 
-export function profileUrl(a: Pick<CreatorAsset, "kind" | "metaId" | "username">): string | null {
+export function profileUrl(a: Pick<CreatorAsset, "kind" | "metaId" | "username"> & { profileUrl?: string | null }): string | null {
   if (a.kind === "facebook_page") return `https://www.facebook.com/${a.metaId}`;
+  if (a.kind === "youtube_channel") return a.profileUrl ?? `https://www.youtube.com/channel/${encodeURIComponent(a.metaId)}`;
+  if (a.kind === "x_account") return `https://x.com/${encodeURIComponent(a.username ?? a.metaId)}`;
   return a.username ? `https://www.instagram.com/${encodeURIComponent(a.username)}/` : null;
+}
+
+/** Where a link page stands: proven, waiting for the bio code, or (X) waiting for our team. */
+export function linkStatus(a: Pick<CreatorAsset, "source" | "kind" | "verifiedAt" | "verifyCode">) {
+  if (a.source !== "link") return null;
+  if (a.verifiedAt) return "verified" as const;
+  return a.kind === "x_account" ? ("staff_check" as const) : ("needs_code" as const);
 }
 
 export function toAssetView(a: CreatorAsset) {
   return {
     id: a.id,
-    kind: a.kind as "facebook_page" | "instagram_account",
+    kind: a.kind as "facebook_page" | "instagram_account" | "youtube_channel" | "x_account",
+    /** "meta" (Facebook login) or "link" (profile link + bio code). */
+    source: a.source as "meta" | "link",
+    /** Link pages only: verified / needs_code / staff_check; null for Facebook-login pages. */
+    linkStatus: linkStatus(a),
+    /** The code to put in the bio — only while it is still needed. */
+    verifyCode: a.source === "link" && !a.verifiedAt ? a.verifyCode : null,
+    verifyError: a.source === "link" && !a.verifiedAt ? a.verifyError : null,
     metaId: a.metaId,
     name: a.name,
     username: a.username,
@@ -103,6 +135,6 @@ export function toConnectionView(c: CreatorConnection, now: Date = new Date()) {
 }
 export type ConnectionView = ReturnType<typeof toConnectionView>;
 
-/** A page that can be submitted for review / offered for booking. */
-export const isPublishable = (a: Pick<CreatorAsset, "canPublish" | "networkDuplicateOf" | "disconnectedAt">) =>
-  a.canPublish && a.networkDuplicateOf == null && a.disconnectedAt == null;
+/** A page that can be submitted for review / offered for booking (see usablePageWhere). */
+export const isPublishable = (a: Pick<CreatorAsset, "canPublish" | "networkDuplicateOf" | "disconnectedAt" | "source" | "verifiedAt">) =>
+  (a.source === "link" ? a.verifiedAt != null : a.canPublish) && a.networkDuplicateOf == null && a.disconnectedAt == null;

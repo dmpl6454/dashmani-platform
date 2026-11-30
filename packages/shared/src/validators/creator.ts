@@ -16,7 +16,7 @@ export const CREATOR_STATUS_LABELS: Record<CreatorStatus, string> = {
   closed: "Closed",
 };
 
-export const CREATOR_ASSET_KINDS = ["facebook_page", "instagram_account"] as const;
+export const CREATOR_ASSET_KINDS = ["facebook_page", "instagram_account", "youtube_channel", "x_account"] as const;
 export type CreatorAssetKind = (typeof CREATOR_ASSET_KINDS)[number];
 
 const password = z.string().min(8, "Use at least 8 characters").max(200, "That password is too long");
@@ -101,12 +101,45 @@ export const creatorReviewNoteRequiredSchema = z.object({
 });
 
 export const creatorAssetToggleSchema = z.object({ enabled: z.boolean() });
+/** Staff mark a page the creator added by link as verified (X) or undo it. */
+export const creatorLinkVerifySchema = z.object({ verified: z.boolean() });
 
 // ── Marketplace (Phase B/C): staff prices, the creator's decision on each booked post ────────
 
 /** Formats a creator page can be priced for (clients book reel, post and carousel only). */
 export const CREATOR_PRICED_FORMATS = ["reel", "post", "carousel"] as const;
 export type CreatorPricedFormat = (typeof CREATOR_PRICED_FORMATS)[number];
+
+/** The campaign platform of each kind of creator page. */
+export const CREATOR_KIND_PLATFORM: Record<CreatorAssetKind, "facebook" | "instagram" | "youtube" | "x"> = {
+  facebook_page: "facebook",
+  instagram_account: "instagram",
+  youtube_channel: "youtube",
+  x_account: "x",
+};
+
+/** Formats each kind of page can be priced for: YouTube reel = Short, post = video; X takes posts. */
+export const CREATOR_FORMATS_BY_KIND: Record<CreatorAssetKind, readonly CreatorPricedFormat[]> = {
+  facebook_page: CREATOR_PRICED_FORMATS,
+  instagram_account: CREATOR_PRICED_FORMATS,
+  youtube_channel: ["reel", "post"],
+  x_account: ["post"],
+};
+
+/** Kinds brands can book today. X pages are added, verified and priced, but campaigns can't book X yet. */
+export const CREATOR_BOOKABLE_KINDS = ["facebook_page", "instagram_account", "youtube_channel"] as const;
+
+// ── Pages added by link (2026-11-30): Instagram / YouTube / X without Facebook login ─────────
+
+/** Platforms a creator can add by profile link (proving it with a code in their bio). */
+export const CREATOR_LINK_PLATFORMS = ["instagram", "youtube", "x"] as const;
+export type CreatorLinkPlatform = (typeof CREATOR_LINK_PLATFORMS)[number];
+
+export const creatorLinkPageSchema = z.object({
+  platform: z.enum(CREATOR_LINK_PLATFORMS),
+  // A profile link or a bare @handle; parsed and checked on the server.
+  link: z.string().trim().min(2, "Paste your profile link or @handle").max(300, "That link is too long"),
+});
 
 const paise = z.number().int().min(100, "Minimum ₹1").max(100_000_000);
 

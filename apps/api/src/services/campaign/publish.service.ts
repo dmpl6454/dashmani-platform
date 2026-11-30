@@ -168,12 +168,18 @@ function contentReason(item: ItemLike, booking: BookingLike): string | null {
  * still be switched on by staff, and the creator must still be approved; otherwise the post goes
  * to staff instead (a page that changed hands must never publish under someone else's deal).
  */
+/** A creator page added by link: we have no token for it, so the creator always posts. */
+export const LINK_PAGE_REASON = "This creator page was added by link (no Facebook login), so the creator posts it themselves.";
+
 async function checkCreatorEligibility(item: ItemLike, booking: BookingLike): Promise<Eligibility> {
-  if (item.platform !== "instagram" && item.platform !== "facebook") return { ok: false, reason: "This platform is posted by hand." };
+  // A page added by link (Instagram / YouTube / X, 2026-11-30) has no token: the creator posts it.
+  const linkPage = (await prisma.creatorAsset.findUnique({ where: { id: item.targetId }, select: { source: true } }))?.source === "link";
+  if (!linkPage && item.platform !== "instagram" && item.platform !== "facebook") return { ok: false, reason: "This platform is posted by hand." };
   // Content reasons first: they hold whatever the switch, and the creator is told about them
   // (song, cover image…) rather than only that auto-posting is off.
   const content = contentReason(item, booking);
   if (content) return { ok: false, reason: content };
+  if (linkPage) return { ok: false, reason: LINK_PAGE_REASON };
   if (!campaignConfig.creatorPublishEnabled()) {
     return { ok: false, reason: "Auto-posting on creator pages is switched off — post it on the page and paste the link." };
   }

@@ -53,7 +53,13 @@ export interface CreatorConnectionView {
 
 export interface AdminAssetView {
   id: string;
-  kind: "facebook_page" | "instagram_account";
+  kind: "facebook_page" | "instagram_account" | "youtube_channel" | "x_account";
+  /** "meta" (Facebook login) or "link" (profile link + a code in the bio). */
+  source?: "meta" | "link";
+  /** Link pages: verified / needs_code / staff_check (X — check the bio by hand). */
+  linkStatus?: "verified" | "needs_code" | "staff_check" | null;
+  /** The code the creator should have in their bio, while still unverified. */
+  verifyCode?: string | null;
   metaId: string;
   name: string;
   username: string | null;

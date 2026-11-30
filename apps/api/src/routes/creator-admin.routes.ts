@@ -3,6 +3,7 @@ import {
   creatorReviewSchema,
   creatorReviewNoteRequiredSchema,
   creatorAssetToggleSchema,
+  creatorLinkVerifySchema,
   creatorMarginsSchema,
 } from "@dashmani/shared/src/validators/creator";
 import { authenticate } from "../middleware/auth";
@@ -11,6 +12,7 @@ import { requireAdminRole } from "../middleware/require-admin-role";
 import { validate } from "../middleware/validate";
 import { asyncHandler } from "../utils/async-handler";
 import { success } from "../utils/response";
+import { setLinkPageVerified } from "../services/creator/creator-link-pages.service";
 import * as admin from "../services/creator/creator-admin.service";
 import * as pricing from "../services/creator/creator-pricing.service";
 
@@ -51,6 +53,12 @@ router.post("/admin/creators/:id/reinstate", ...gate, validate(creatorReviewSche
 
 router.put("/admin/creators/:id/assets/:assetId", ...gate, validate(creatorAssetToggleSchema), asyncHandler(async (req, res) => {
   return success(res, await admin.setAssetEnabled(req.params.id, req.params.assetId, req.body.enabled, staffId(req)));
+}));
+
+// A page the creator added by link: staff mark it verified (X — we can't read X bios) or undo it.
+router.put("/admin/creators/:id/assets/:assetId/verified", ...gate, validate(creatorLinkVerifySchema), asyncHandler(async (req, res) => {
+  await setLinkPageVerified(req.params.id, req.params.assetId, req.body.verified, staffId(req));
+  return success(res, await admin.getCreatorDetail(req.params.id));
 }));
 
 // Marketplace: the creator sets their price (= payout); staff add our margin per page and format.

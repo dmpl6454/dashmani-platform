@@ -13,7 +13,10 @@ import { Banner, Loading, PageHead } from "@/components/ui";
 // cursor) and converted to paise only then.
 
 const FORMAT_LABEL: Record<string, string> = { reel: "Reel", post: "Post", carousel: "Carousel" };
-const PLATFORM: Record<string, string> = { instagram: "Instagram", facebook: "Facebook Page" };
+const PLATFORM: Record<string, string> = { instagram: "Instagram", facebook: "Facebook Page", youtube: "YouTube channel", x: "X account" };
+/** YouTube: a "reel" is a Short and a "post" is a video. */
+const formatLabel = (platform: string, format: string) =>
+  platform === "youtube" ? ({ reel: "Short", post: "Video" } as Record<string, string>)[format] ?? FORMAT_LABEL[format] : FORMAT_LABEL[format];
 const toText = (p: number | null) => (p == null ? "" : String(p / 100));
 /** Typed rupees → number (commas, ₹ and spaces allowed); null when empty, NaN when not a number. */
 const parseRupees = (raw: string): number | null => (raw.trim() === "" ? null : Number(raw.replace(/[,₹\s]/g, "")));
@@ -47,7 +50,7 @@ export default function PricesPage() {
       {readOnly && <Banner tone="warn" title="Your account is suspended, so prices can't be changed." />}
       {data.length === 0 ? (
         <div className="card p-6 text-sm text-ink-3">
-          No pages connected yet. <Link href="/connect" className="underline">Connect your pages</Link> first.
+          No pages to price yet. <Link href="/connect" className="underline">Connect your pages</Link> first — pages that are already on the Digital Sukoon network aren&apos;t listed here, since they can&apos;t be booked as creator pages.
         </div>
       ) : (
         data.map((p) => <PageForm key={p.assetId} page={p} readOnly={readOnly} onSaved={(next) => mutate(next, { revalidate: false })} />)
@@ -71,12 +74,12 @@ function PageForm({ page, readOnly, onSaved }: { page: CreatorPagePrices; readOn
     const drops: string[] = [];
     for (const x of page.prices) {
       const r = parseRupees(vals[x.format] ?? "");
-      if (r !== null && (!Number.isFinite(r) || r < 1 || r > 1_000_000)) return setErr(`Check the ${FORMAT_LABEL[x.format]} price — a number of rupees, at least ₹1.`);
+      if (r !== null && (!Number.isFinite(r) || r < 1 || r > 1_000_000)) return setErr(`Check the ${formatLabel(page.platform, x.format)} price — a number of rupees, at least ₹1.`);
       const paise = r === null ? null : Math.round(r * 100);
       if (paise === x.pricePaise) continue;
       prices.push({ assetId: page.assetId, format: x.format, pricePaise: paise });
       if (paise != null && x.pricePaise != null && paise < x.pricePaise * SHARP_DROP) {
-        drops.push(`${FORMAT_LABEL[x.format]} from ${fmtRupees(x.pricePaise / 100)} to ${fmtRupees(paise / 100)}`);
+        drops.push(`${formatLabel(page.platform, x.format)} from ${fmtRupees(x.pricePaise / 100)} to ${fmtRupees(paise / 100)}`);
       }
     }
     if (prices.length === 0) return setErr("Nothing changed.");
@@ -89,7 +92,7 @@ function PageForm({ page, readOnly, onSaved }: { page: CreatorPagePrices; readOn
       const saved = r.data.find((p) => p.assetId === page.assetId);
       setDone(
         saved
-          ? `Saved — ${saved.prices.map((p) => `${FORMAT_LABEL[p.format]} ${p.pricePaise == null ? "not offered" : fmtRupees(p.pricePaise / 100)}`).join(" · ")}.`
+          ? `Saved — ${saved.prices.map((p) => `${formatLabel(page.platform, p.format)} ${p.pricePaise == null ? "not offered" : fmtRupees(p.pricePaise / 100)}`).join(" · ")}.`
           : "Saved.",
       );
     } catch (e) {
@@ -104,12 +107,15 @@ function PageForm({ page, readOnly, onSaved }: { page: CreatorPagePrices; readOn
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 className="text-lg font-extrabold">{page.name}</h2>
         <span className="text-[13px] text-ink-3">{page.username ? `@${page.username} · ` : ""}{PLATFORM[page.platform]}</span>
-        {!page.enabled && <span className="text-[12px] text-ink-3">· not switched on by our team yet</span>}
+        {!page.enabled && page.bookableKind !== false && <span className="text-[12px] text-ink-3">· not switched on by our team yet</span>}
       </div>
+      {page.bookableKind === false && (
+        <p className="text-[13px] text-ink-3">Brands can&apos;t book X posts just yet. Set your price now and it&apos;s ready the day they can.</p>
+      )}
       <div className="grid gap-3 grid-cols-1 sm:grid-cols-3">
         {page.prices.map((x) => (
           <label key={x.format} className="field">
-            <span className="field-label">{FORMAT_LABEL[x.format]} (₹)</span>
+            <span className="field-label">{formatLabel(page.platform, x.format)} (₹)</span>
             <input
               className="input"
               inputMode="decimal"
@@ -118,10 +124,11 @@ function PageForm({ page, readOnly, onSaved }: { page: CreatorPagePrices; readOn
               disabled={readOnly || busy}
               onChange={(e) => { setDone(""); setConfirmDrop(null); setVals((v) => ({ ...v, [x.format]: e.target.value })); }}
             />
-            <PriceReadback raw={vals[x.format] ?? ""} format={x.format} />
+            <PriceReadback raw={vals[x.format] ?? ""} label={formatLabel(page.platform, x.format)} />
             {x.pricePaise != null && (
               x.listed
                 ? <span className="text-[12px] text-success">Listed — brands can book it</span>
+                : page.bookableKind === false ? null
                 : <span className="text-[12px] text-ink-3">{page.enabled ? "Not listed yet — our team is finishing its pricing" : "Not listed — the page isn't switched on yet"}</span>
             )}
           </label>
@@ -152,8 +159,8 @@ function PageForm({ page, readOnly, onSaved }: { page: CreatorPagePrices; readOn
 }
 
 /** What the typed text means, in rupees, under the field (₹60 vs ₹6,000 is easy to mistype). */
-function PriceReadback({ raw, format }: { raw: string; format: string }) {
+function PriceReadback({ raw, label }: { raw: string; label: string }) {
   const r = parseRupees(raw);
   if (r === null || !Number.isFinite(r) || r < 1) return null;
-  return <span className="text-[12px] text-ink-3 tabular-nums">{fmtRupees(r)} per {FORMAT_LABEL[format]?.toLowerCase() ?? format}</span>;
+  return <span className="text-[12px] text-ink-3 tabular-nums">{fmtRupees(r)} per {label.toLowerCase()}</span>;
 }

@@ -357,6 +357,55 @@ export async function fetchPublicInstagramFollowerMap(
   return map;
 }
 
+// ── One Instagram professional account's public profile (creator "add by link") ──
+
+export type IgPublicProfile =
+  | { status: "ok"; id: string; username: string; name: string | null; biography: string; followers: number | null; pictureUrl: string | null }
+  | { status: "not_found" }
+  | { status: "unavailable" };
+
+/**
+ * The public profile of ONE Instagram professional (business / creator) account, incl. its bio,
+ * through the same business_discovery edge as the follower map. Used to add a creator's Instagram
+ * by link and to read the code they put in their bio (2026-11-30).
+ * `not_found`: no such username, or a PERSONAL account (Meta only describes professional ones).
+ * `unavailable`: no token / rate-limited / Meta failing — try again later. Never throws.
+ */
+export async function lookupPublicInstagramProfile(handle: string): Promise<IgPublicProfile> {
+  const username = handle.trim().replace(/^@/, "").toLowerCase();
+  if (!/^[a-z0-9._]{1,30}$/.test(username)) return { status: "not_found" };
+  try {
+    const ourIgId = await discoverRequestingIgNode();
+    if (!ourIgId) return { status: "unavailable" };
+    const fields = `business_discovery.username(${username}){id,username,name,biography,followers_count,profile_picture_url}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    let res;
+    try {
+      res = await graphFetchImpl<{
+        business_discovery?: { id?: string; username?: string; name?: string; biography?: string; followers_count?: number; profile_picture_url?: string };
+      }>(ourIgId, { fields }, { signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.rateLimited) return { status: "unavailable" };
+    if (!res.ok) return res.status && res.status >= 500 ? { status: "unavailable" } : { status: "not_found" };
+    const d = res.data?.business_discovery;
+    if (!d?.id) return { status: "not_found" };
+    return {
+      status: "ok",
+      id: String(d.id),
+      username: d.username ?? username,
+      name: d.name ?? null,
+      biography: d.biography ?? "",
+      followers: typeof d.followers_count === "number" ? d.followers_count : null,
+      pictureUrl: d.profile_picture_url ?? null,
+    };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
+
 // ── Instagram public CAPTIONS (business_discovery.media edge) ────────────────
 
 // One post from the business_discovery .media edge.

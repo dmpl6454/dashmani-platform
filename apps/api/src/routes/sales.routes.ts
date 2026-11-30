@@ -50,11 +50,13 @@ import * as campaignReview from "../services/campaign/review.service";
 import { retryEInvoice } from "../services/sales/einvoice.service";
 import { renderCreditNotePdf, renderInvoicePdf } from "../services/sales/pdf.service";
 import { emailInvoice } from "../services/sales/invoice-email.service";
+import { setLinkPageVerified } from "../services/creator/creator-link-pages.service";
 import * as creatorReview from "../services/creator/creator-admin.service";
 import {
   creatorReviewSchema,
   creatorReviewNoteRequiredSchema,
   creatorAssetToggleSchema,
+  creatorLinkVerifySchema,
 } from "@dashmani/shared/src/validators/creator";
 
 // sales.digitalsukoon.com — staff only. `sales.view` reads; `sales.manage` writes (the Sales
@@ -142,6 +144,11 @@ router.post("/sales/creators/:id/reject", ...manage, validate(creatorReviewNoteR
 router.post("/sales/creators/:id/suspend", ...manage, validate(creatorReviewNoteRequiredSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "suspend", staffId(req), req.body.note))));
 router.post("/sales/creators/:id/reinstate", ...manage, validate(creatorReviewSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "reinstate", staffId(req), req.body.note))));
 router.put("/sales/creators/:id/assets/:assetId", ...manage, validate(creatorAssetToggleSchema), asyncHandler(async (req, res) => success(res, await creatorReview.setAssetEnabled(req.params.id, req.params.assetId, req.body.enabled, staffId(req)))));
+// A page the creator added by link: mark it verified (X — we can't read X bios) or undo it.
+router.put("/sales/creators/:id/assets/:assetId/verified", ...manage, validate(creatorLinkVerifySchema), asyncHandler(async (req, res) => {
+  await setLinkPageVerified(req.params.id, req.params.assetId, req.body.verified, staffId(req));
+  return success(res, await creatorReview.getCreatorDetail(req.params.id));
+}));
 
 // ── Campaign bookings (client self-serve, reviewed in the staff portal) — read-only here ──
 

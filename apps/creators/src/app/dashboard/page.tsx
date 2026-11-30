@@ -10,8 +10,10 @@ import { fmtDate } from "@/lib/format";
 import type { CreatorMe, CreatorMeWithChecklist, CreatorOfferList } from "@/lib/types";
 import { Banner, Loading, PageHead } from "@/components/ui";
 
-// Overview: the onboarding checklist from GET /v1/creator/me (verify email → connect Facebook →
-// at least one page that can publish → send for review) and a banner for every review outcome.
+// Overview: the onboarding checklist from GET /v1/creator/me — everything after sign-up happens
+// here (owner, 2026-11-30): verify email → add pages (Instagram/YouTube/X by link, or Facebook) →
+// a page brands can book → prices →
+// WhatsApp booking requests (optional) → how you're paid (optional) → send for review.
 
 export default function DashboardPage() {
   const { updateCreator } = useAuth();
@@ -116,7 +118,7 @@ function StatusBanner({ me }: { me: CreatorMeWithChecklist }) {
   }
 }
 
-function Step({ n, done, title, children }: { n: number; done: boolean; title: string; children: React.ReactNode }) {
+function Step({ n, done, title, optional, children }: { n: number; done: boolean; title: string; optional?: boolean; children: React.ReactNode }) {
   return (
     <li className="card p-5 sm:p-6 flex gap-4">
       <span
@@ -129,7 +131,7 @@ function Step({ n, done, title, children }: { n: number; done: boolean; title: s
         <h2 className="font-extrabold text-lg tracking-[-0.02em] flex items-center gap-2 flex-wrap">
           {title}
           <span className={`text-[11px] uppercase tracking-[0.1em] font-bold ${done ? "text-success" : "text-ink-4"}`}>
-            {done ? "Done" : "To do"}
+            {done ? "Done" : optional ? "Recommended" : "To do"}
           </span>
         </h2>
         <div className="mt-2 text-sm text-ink-3 leading-relaxed">{children}</div>
@@ -181,7 +183,10 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
   }
 
   const canSend = me.status === "draft" || me.status === "rejected";
-  const ready = c.emailVerified && c.publishablePages > 0;
+  const priced = c.pricedPublishablePages ?? 0;
+  const pricesDone = c.publishablePages > 0 && priced === c.publishablePages;
+  const ready = c.emailVerified && c.publishablePages > 0 && priced > 0;
+  const allOnNetwork = (c.connectedPages ?? 0) > 0 && c.networkPages === c.connectedPages;
 
   return (
     <section aria-labelledby="steps-title">
@@ -208,23 +213,38 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
           )}
         </Step>
 
-        <Step n={2} done={c.connected} title="Connect Facebook">
+        <Step n={2} done={c.connected} title="Add your pages">
           {c.connected ? (
-            <p>Your Facebook account is connected. <Link href="/connect" className="text-indigo-light underline underline-offset-2">See your pages</Link>.</p>
+            <p>Your pages are added. <Link href="/connect" className="text-indigo-light underline underline-offset-2">See or add more</Link>.</p>
           ) : (
             <>
-              <p>Sign in with Facebook so we can see the Pages and Instagram professional accounts you manage. Facebook will show our app&apos;s name, “Post Automation 2”.</p>
-              <Link href="/connect" className="btn btn-sm mt-3">Connect Facebook <ArrowRight size={14} aria-hidden /></Link>
+              <p>Add your Instagram, YouTube or X by pasting your profile link — or sign in with Facebook to bring your Facebook Pages. Facebook isn&apos;t required.</p>
+              <Link href="/connect" className="btn btn-sm mt-3">Add your pages <ArrowRight size={14} aria-hidden /></Link>
             </>
           )}
         </Step>
 
-        <Step n={3} done={c.publishablePages > 0} title="A page that can publish">
+        <Step n={3} done={c.publishablePages > 0} title="A page brands can book">
           {c.publishablePages > 0 ? (
-            <p>{c.publishablePages} {c.publishablePages === 1 ? "page is" : "pages are"} ready to publish.</p>
+            <p>{c.publishablePages} {c.publishablePages === 1 ? "page is" : "pages are"} ready.</p>
+          ) : (c.linkPages ?? 0) > 0 && !allOnNetwork ? (
+            <>
+              <p>Put the code we gave you in the bio of a page you added by link, then press Check on the Pages screen. An X page is checked by our team.</p>
+              <Link href="/connect" className="btn btn-ghost btn-sm mt-3">Go to Pages <ArrowRight size={14} aria-hidden /></Link>
+            </>
+          ) : c.connected && allOnNetwork ? (
+            <>
+              <p>
+                {c.connectedPages === 1 ? "The page you connected is" : `All ${c.connectedPages} pages you connected are`} already part of the Digital Sukoon network, so {c.connectedPages === 1 ? "it can't" : "they can't"} also be booked as creator {c.connectedPages === 1 ? "page" : "pages"}.
+                {" "}To join as a creator, add a page of your own that isn&apos;t on our network — Instagram, YouTube or X by link, or a Facebook Page.
+              </p>
+              <p className="mt-2 text-sm text-ink-3">Work with us and manage these pages for Digital Sukoon? You don&apos;t need a creator account for them. Questions: <a href="mailto:creators@digitalsukoon.com" className="underline underline-offset-2">creators@digitalsukoon.com</a>.</p>
+              <Link href="/connect" className="btn btn-ghost btn-sm mt-3">See your pages <ArrowRight size={14} aria-hidden /></Link>
+            </>
           ) : c.connected ? (
             <>
               <p>None of your connected pages can publish yet. Usually Facebook didn&apos;t grant the publishing permission, or the Instagram account isn&apos;t a professional account linked to a Page you manage.</p>
+              {(c.networkPages ?? 0) > 0 && <p className="mt-2 text-sm text-ink-3">{c.networkPages} of your pages {c.networkPages === 1 ? "is" : "are"} already on the Digital Sukoon network and can&apos;t be creator pages.</p>}
               <Link href="/connect" className="btn btn-ghost btn-sm mt-3">See what&apos;s missing <ArrowRight size={14} aria-hidden /></Link>
             </>
           ) : (
@@ -232,7 +252,49 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
           )}
         </Step>
 
-        <Step n={4} done={c.submitted} title="Send your profile for review">
+        <Step n={4} done={pricesDone} title="Set your prices">
+          {c.publishablePages === 0 ? (
+            <p>Once a page of yours can publish, set what you want to be paid for one post on it — per reel, post and carousel, in rupees (₹).</p>
+          ) : pricesDone ? (
+            <p>
+              {c.publishablePages === 1 ? "Your page has" : `All ${c.publishablePages} of your pages have`} a price.{" "}
+              <Link href="/prices" className="text-indigo-light underline underline-offset-2">See or change your prices</Link>.
+            </p>
+          ) : (
+            <>
+              <p>
+                Set what you want to be paid for one post on each page, in rupees (₹). {priced > 0 ? `${priced} of ${c.publishablePages} pages have a price.` : "Our team reviews your pages together with your prices."}
+              </p>
+              <Link href="/prices" className="btn btn-sm mt-3">Set your prices <ArrowRight size={14} aria-hidden /></Link>
+            </>
+          )}
+        </Step>
+
+        {me.whatsapp?.available && (
+          <Step n={5} done={me.whatsapp.connected} title="Get booking requests on WhatsApp" optional>
+            {me.whatsapp.connected ? (
+              <p>Booking requests also come to your WhatsApp ending {me.whatsapp.numberHint?.replace(/•/g, "")}, with Approve and Decline buttons.</p>
+            ) : (
+              <>
+                <p>Recommended. See each booking request on WhatsApp — a preview, the brand, the caption and your payout — and approve it there. Requests still come by email too.</p>
+                <Link href="/settings#whatsapp" className="btn btn-ghost btn-sm mt-3">Connect WhatsApp <ArrowRight size={14} aria-hidden /></Link>
+              </>
+            )}
+          </Step>
+        )}
+
+        <Step n={me.whatsapp?.available ? 6 : 5} done={!!me.tax} title="How you're paid" optional>
+          {me.tax ? (
+            <p>Saved ({me.tax.hint}). <Link href="/settings#payout" className="text-indigo-light underline underline-offset-2">Change it</Link>.</p>
+          ) : (
+            <>
+              <p>Recommended. Add your GSTIN if you&apos;re GST registered (you invoice us and we pay your price plus GST), or your PAN if you&apos;re not (tax is deducted at source). We need it before your first payout.</p>
+              <Link href="/settings#payout" className="btn btn-ghost btn-sm mt-3">Add payout details <ArrowRight size={14} aria-hidden /></Link>
+            </>
+          )}
+        </Step>
+
+        <Step n={me.whatsapp?.available ? 7 : 6} done={c.submitted} title="Send your profile for review">
           {me.status === "in_review" && <p>Sent on {fmtDate(me.submittedAt)}. We&apos;ll email you with the outcome.</p>}
           {me.status === "approved" && <p>Approved — you&apos;re part of Digital Sukoon Creators.</p>}
           {me.status === "suspended" && <p>Not available while your account is suspended.</p>}
@@ -246,12 +308,13 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
               {!ready && (
                 <ul className="mt-2 list-none flex flex-col gap-1">
                   {!c.emailVerified && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> Confirm your email first.</li>}
-                  {c.publishablePages === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> Connect at least one page that can publish first.</li>}
+                  {c.publishablePages === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> {allOnNetwork ? "Add a page of your own that isn't on the Digital Sukoon network first." : "Add at least one page brands can book first."}</li>}
+                  {c.publishablePages > 0 && priced === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> Set your price for at least one page first.</li>}
                 </ul>
               )}
               <div className="mt-3 flex flex-col gap-3">
                 <div>
-                  <button type="button" className="btn btn-sm" onClick={sendForReview} disabled={submit.busy}>
+                  <button type="button" className="btn btn-sm" onClick={sendForReview} disabled={submit.busy || !ready}>
                     {submit.busy ? <><span className="spinner" aria-hidden /> Sending…</> : <>Send for review <ArrowRight size={14} aria-hidden /></>}
                   </button>
                 </div>
@@ -260,24 +323,6 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
             </>
           )}
         </Step>
-
-        {me.status === "approved" && (
-          <Step n={5} done={!!c.pricesSet} title="Set your prices">
-            {c.pricesSet ? (
-              <p>Every page our team switched on has a price. <Link href="/prices" className="text-indigo-light underline underline-offset-2">See your prices</Link>.</p>
-            ) : (c.enabledPages ?? 0) === 0 ? (
-              <p>Our team switches on each of your pages for booking and emails you when it does. Then set a price for each type of post on it.</p>
-            ) : (
-              <>
-                <p>
-                  {(c.enabledPages ?? 0) - (c.pricedPages ?? 0)} of your {c.enabledPages} switched-on {c.enabledPages === 1 ? "page has" : "pages have"} no
-                  price yet. Brands can only book a page once it has a price.
-                </p>
-                <Link href="/prices" className="btn btn-sm mt-3">Set your prices <ArrowRight size={14} aria-hidden /></Link>
-              </>
-            )}
-          </Step>
-        )}
       </ol>
     </section>
   );

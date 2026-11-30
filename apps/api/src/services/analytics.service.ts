@@ -10,6 +10,16 @@ function startOfMonth(): Date {
   return istMidnight(`${y}-${String(m).padStart(2, "0")}-01`);
 }
 
+/**
+ * The instant the IST month began (00:00 IST on the 1st = 18:30 UTC the day before), for TIMESTAMP
+ * columns (completedAt, publishedAt). startOfMonth() is for @db.Date columns: it is the IST
+ * calendar day stored as midnight UTC, which as an instant is 05:30 IST — compared with a
+ * timestamp it dropped everything done between 00:00 and 05:30 IST on the 1st.
+ */
+function monthStartInstant(): Date {
+  return new Date(startOfMonth().getTime() - 5.5 * 3600_000);
+}
+
 function todayDate(): Date {
   return istMidnight(todayIST());
 }
@@ -68,7 +78,7 @@ export async function getOverviewStats(linkStartDate?: string, linkEndDate?: str
     // Count top-level teams only (matches what the /teams page shows)
     countTeams(),
     prisma.attendance.count({ where: { date: today, status: { in: ["PRESENT", "LATE", "HALF_DAY"] } } }),
-    prisma.task.count({ where: { status: "DONE", completedAt: { gte: monthStart } } }),
+    prisma.task.count({ where: { status: "DONE", completedAt: { gte: monthStartInstant() } } }),
     prisma.project.count({ where: { status: "ACTIVE" } }),
     // pendingApprovals = sum of the three queues that the /approvals page actually shows.
     // The legacy `Approval` table (project deliverables) is not surfaced on any admin page,
@@ -77,7 +87,7 @@ export async function getOverviewStats(linkStartDate?: string, linkEndDate?: str
     prisma.profilePictureRequest.count({ where: { status: "PENDING" } }),
     prisma.leaveRequest.count({ where: { status: "PENDING" } }),
     prisma.user.count({ where: { status: "ONBOARDING", deletedAt: null } }),
-    safeContentCount({ status: "PUBLISHED", publishedAtGte: monthStart }),
+    safeContentCount({ status: "PUBLISHED", publishedAtGte: monthStartInstant() }),
     safeContentCount({ status: "SCHEDULED", scheduledAtGte: new Date() }),
     prisma.reportLink.count({ where: { report: { date: today } } }),
     prisma.reportLink.count({ where: { report: { date: { gte: weekStart } } } }),
@@ -177,7 +187,6 @@ async function safeContentGroupBy(field: string): Promise<any[]> {
 // ===== Task Analytics =====
 
 export async function getTaskAnalytics(params?: { projectId?: string }) {
-  const monthStart = startOfMonth();
   const now = new Date();
 
   const projectFilter = params?.projectId
@@ -210,7 +219,7 @@ export async function getTaskAnalytics(params?: { projectId?: string }) {
       where: {
         ...projectFilter,
         status: "DONE",
-        completedAt: { gte: monthStart },
+        completedAt: { gte: monthStartInstant() },
       },
     }),
 
@@ -299,7 +308,6 @@ export async function getTaskAnalytics(params?: { projectId?: string }) {
 // ===== Content Analytics =====
 
 export async function getContentAnalytics() {
-  const monthStart = startOfMonth();
   const now = new Date();
 
   let totalPosts = 0;
@@ -347,7 +355,7 @@ export async function getContentAnalytics() {
     }
 
     publishedThisMonth = await (prisma as any).contentPost.count({
-      where: { status: "PUBLISHED", publishedAt: { gte: monthStart } },
+      where: { status: "PUBLISHED", publishedAt: { gte: monthStartInstant() } },
     });
 
     scheduledUpcoming = await (prisma as any).contentPost.count({

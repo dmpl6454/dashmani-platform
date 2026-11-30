@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import request from "supertest";
 import app from "../src/app";
 import { createTestUser, createTestRole, generateToken } from "./helpers";
@@ -107,6 +107,22 @@ describe("Analytics API", () => {
 
       expect(res.status).toBe(200);
       expect(res.body.data.tasksCompletedThisMonth).toBe(1);
+    });
+
+    it("counts a task completed between 00:00 and 05:30 IST on the 1st as this month", async () => {
+      // 1 Dec 01:30 IST = 30 Nov 20:00 UTC: the IST month has started, the UTC one has not.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-11-30T20:00:00Z"));
+      try {
+        await prisma.task.create({ data: { title: "Night task", status: "DONE", completedAt: new Date(), createdById: adminId } });
+        // Completed on 30 Nov IST: last month.
+        await prisma.task.create({ data: { title: "Last month", status: "DONE", completedAt: new Date("2026-11-30T18:00:00Z"), createdById: adminId } });
+        const res = await request(app).get("/v1/analytics/overview").set("Authorization", `Bearer ${adminToken}`);
+        expect(res.status).toBe(200);
+        expect(res.body.data.tasksCompletedThisMonth).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("requires authentication", async () => {

@@ -7,12 +7,14 @@ import {
   creatorOfferDeclineSchema,
   creatorOfferPostedSchema,
   creatorOwnPricesSchema,
+  creatorLinkPageSchema,
 } from "@dashmani/shared/src/validators/creator";
 import * as creatorSelf from "../services/creator/creator-self.service";
 import * as offers from "../services/creator/creator-offers.service";
 import * as pricing from "../services/creator/creator-pricing.service";
 import { setCreatorTax } from "../services/creator/creator-tax.service";
 import { disconnectWhatsapp, startWhatsappLink } from "../services/creator/creator-whatsapp.service";
+import * as linkPages from "../services/creator/creator-link-pages.service";
 import { asyncHandler } from "../utils/async-handler";
 import { success } from "../utils/response";
 
@@ -105,6 +107,31 @@ router.delete(
   asyncHandler(async (req: Request, res: Response) =>
     success(res, await disconnectWhatsapp(creatorOf(req).id, { forget: req.query.forget === "1" })),
   ),
+);
+
+// ── Pages added by link (Instagram / YouTube / X without Facebook login; ownership = bio code) ──
+router.get(
+  "/creator/pages/links",
+  ...signedIn,
+  asyncHandler(async (req: Request, res: Response) => success(res, await linkPages.listLinkPages(creatorOf(req).id))),
+);
+router.post(
+  "/creator/pages/links",
+  ...signedIn,
+  requireActiveCreator,
+  validate(creatorLinkPageSchema),
+  asyncHandler(async (req: Request, res: Response) => success(res, await linkPages.addLinkPage(creatorOf(req).id, req.body), undefined, 201)),
+);
+router.post(
+  "/creator/pages/links/:id/check",
+  ...signedIn,
+  requireActiveCreator,
+  asyncHandler(async (req: Request, res: Response) => success(res, await linkPages.checkLinkPage(creatorOf(req).id, req.params.id))),
+);
+router.delete(
+  "/creator/pages/links/:id",
+  ...signedIn,
+  asyncHandler(async (req: Request, res: Response) => success(res, await linkPages.removeLinkPage(creatorOf(req).id, req.params.id))),
 );
 
 // ── Marketplace (Phase C): the creator's own price per page and format (= their payout) ─────

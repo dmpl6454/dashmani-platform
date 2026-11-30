@@ -236,7 +236,7 @@ describe("Creator admin API", () => {
       expect(res.body.data.creator.status).toBe("approved");
       const mail = sendMock.mock.calls[0][0] as { html: string };
       expect(mail.html).toContain("finish setting up");
-      expect(mail.html).toContain("Connect your Facebook Page");
+      expect(mail.html).toContain("Add your pages");
       expect(mail.html).not.toContain("Confirm your email address"); // this one's email is verified
 
       // A creator who had submitted gets the plain approval email.

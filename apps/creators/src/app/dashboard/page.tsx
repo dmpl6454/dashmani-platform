@@ -11,7 +11,8 @@ import type { CreatorMe, CreatorMeWithChecklist, CreatorOfferList } from "@/lib/
 import { Banner, Loading, PageHead } from "@/components/ui";
 
 // Overview: the onboarding checklist from GET /v1/creator/me — everything after sign-up happens
-// here (owner, 2026-11-30): verify email → connect Facebook → a page that can publish → prices →
+// here (owner, 2026-11-30): verify email → add pages (Instagram/YouTube/X by link, or Facebook) →
+// a page brands can book → prices →
 // WhatsApp booking requests (optional) → how you're paid (optional) → send for review.
 
 export default function DashboardPage() {
@@ -212,25 +213,30 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
           )}
         </Step>
 
-        <Step n={2} done={c.connected} title="Connect Facebook">
+        <Step n={2} done={c.connected} title="Add your pages">
           {c.connected ? (
-            <p>Your Facebook account is connected. <Link href="/connect" className="text-indigo-light underline underline-offset-2">See your pages</Link>.</p>
+            <p>Your pages are added. <Link href="/connect" className="text-indigo-light underline underline-offset-2">See or add more</Link>.</p>
           ) : (
             <>
-              <p>Sign in with Facebook so we can see the Pages and Instagram professional accounts you manage. Facebook will show our app&apos;s name, “Post Automation 2”.</p>
-              <Link href="/connect" className="btn btn-sm mt-3">Connect Facebook <ArrowRight size={14} aria-hidden /></Link>
+              <p>Add your Instagram, YouTube or X by pasting your profile link — or sign in with Facebook to bring your Facebook Pages. Facebook isn&apos;t required.</p>
+              <Link href="/connect" className="btn btn-sm mt-3">Add your pages <ArrowRight size={14} aria-hidden /></Link>
             </>
           )}
         </Step>
 
-        <Step n={3} done={c.publishablePages > 0} title="A page that can publish">
+        <Step n={3} done={c.publishablePages > 0} title="A page brands can book">
           {c.publishablePages > 0 ? (
-            <p>{c.publishablePages} {c.publishablePages === 1 ? "page is" : "pages are"} ready to publish.</p>
+            <p>{c.publishablePages} {c.publishablePages === 1 ? "page is" : "pages are"} ready.</p>
+          ) : (c.linkPages ?? 0) > 0 && !allOnNetwork ? (
+            <>
+              <p>Put the code we gave you in the bio of a page you added by link, then press Check on the Pages screen. An X page is checked by our team.</p>
+              <Link href="/connect" className="btn btn-ghost btn-sm mt-3">Go to Pages <ArrowRight size={14} aria-hidden /></Link>
+            </>
           ) : c.connected && allOnNetwork ? (
             <>
               <p>
                 {c.connectedPages === 1 ? "The page you connected is" : `All ${c.connectedPages} pages you connected are`} already part of the Digital Sukoon network, so {c.connectedPages === 1 ? "it can't" : "they can't"} also be booked as creator {c.connectedPages === 1 ? "page" : "pages"}.
-                {" "}To join as a creator, connect a Facebook Page or Instagram professional account of your own that isn&apos;t on our network.
+                {" "}To join as a creator, add a page of your own that isn&apos;t on our network — Instagram, YouTube or X by link, or a Facebook Page.
               </p>
               <p className="mt-2 text-sm text-ink-3">Work with us and manage these pages for Digital Sukoon? You don&apos;t need a creator account for them. Questions: <a href="mailto:creators@digitalsukoon.com" className="underline underline-offset-2">creators@digitalsukoon.com</a>.</p>
               <Link href="/connect" className="btn btn-ghost btn-sm mt-3">See your pages <ArrowRight size={14} aria-hidden /></Link>
@@ -302,7 +308,7 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
               {!ready && (
                 <ul className="mt-2 list-none flex flex-col gap-1">
                   {!c.emailVerified && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> Confirm your email first.</li>}
-                  {c.publishablePages === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> {allOnNetwork ? "Connect a page of your own that isn't on the Digital Sukoon network first." : "Connect at least one page that can publish first."}</li>}
+                  {c.publishablePages === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> {allOnNetwork ? "Add a page of your own that isn't on the Digital Sukoon network first." : "Add at least one page brands can book first."}</li>}
                   {c.publishablePages > 0 && priced === 0 && <li className="flex gap-2"><Circle size={8} className="mt-1.5 shrink-0" aria-hidden /> Set your price for at least one page first.</li>}
                 </ul>
               )}

@@ -97,7 +97,7 @@ describe("Creator self API", () => {
         status: "draft",
         emailVerified: false,
         termsAccepted: true,
-        checklist: { emailVerified: false, connected: false, publishablePages: 0, submitted: false },
+        checklist: { emailVerified: false, connected: false, publishablePages: 0, networkPages: 0, submitted: false },
       });
 
       const conn = await seedConnection(c.id);
@@ -106,7 +106,7 @@ describe("Creator self API", () => {
       await seedAsset(c.id, conn.id, { networkDuplicateOf: "some-meta-asset-id" });
       await seedAsset(c.id, conn.id, { disconnectedAt: new Date() });
       res = await request(app).get("/v1/creator/me").set("Authorization", auth);
-      expect(res.body.data.checklist).toEqual({ emailVerified: false, connected: true, publishablePages: 1, submitted: false, enabledPages: 0, pricedPages: 0, pricesSet: false });
+      expect(res.body.data.checklist).toEqual({ emailVerified: false, connected: true, publishablePages: 1, networkPages: 1, submitted: false, enabledPages: 0, pricedPages: 0, pricesSet: false });
       expect(JSON.stringify(res.body)).not.toMatch(/secret|passwordHash|Enc/);
     });
 

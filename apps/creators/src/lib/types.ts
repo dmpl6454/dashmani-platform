@@ -29,6 +29,8 @@ export interface CreatorChecklist {
   emailVerified: boolean;
   connected: boolean;
   publishablePages: number;
+  /** Connected pages already on Digital Sukoon's own network (never listable as creator pages). */
+  networkPages?: number;
   submitted: boolean;
   /** Pages our team switched on, and how many of those have at least one price of yours. */
   enabledPages?: number;

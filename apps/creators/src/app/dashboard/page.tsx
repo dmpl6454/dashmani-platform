@@ -222,6 +222,11 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
         <Step n={3} done={c.publishablePages > 0} title="A page that can publish">
           {c.publishablePages > 0 ? (
             <p>{c.publishablePages} {c.publishablePages === 1 ? "page is" : "pages are"} ready to publish.</p>
+          ) : c.connected && (c.networkPages ?? 0) > 0 ? (
+            <>
+              <p>{c.networkPages === 1 ? "Your connected page is" : `All ${c.networkPages} of your connected pages are`} already part of the Digital Sukoon network, so {c.networkPages === 1 ? "it can't" : "they can't"} be listed as creator pages. Connect a Facebook Page or Instagram professional account you run yourself.</p>
+              <Link href="/connect" className="btn btn-ghost btn-sm mt-3">See your pages <ArrowRight size={14} aria-hidden /></Link>
+            </>
           ) : c.connected ? (
             <>
               <p>None of your connected pages can publish yet. Usually Facebook didn&apos;t grant the publishing permission, or the Instagram account isn&apos;t a professional account linked to a Page you manage.</p>

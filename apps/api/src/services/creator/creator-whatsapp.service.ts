@@ -56,7 +56,10 @@ class WaError extends Error {
 }
 
 async function graph(pathname: string, init: RequestInit, timeoutMs = 20_000): Promise<any> {
-  const url = `https://graph.facebook.com/${whatsappConfig.graphVersion()}/${pathname}`;
+  // The Meta app has "Require app secret" on, so every call carries appsecret_proof
+  // (HMAC-SHA256 of the token keyed with the app secret). Harmless when the setting is off.
+  const proof = crypto.createHmac("sha256", whatsappConfig.appSecret()).update(whatsappConfig.accessToken()).digest("hex");
+  const url = `https://graph.facebook.com/${whatsappConfig.graphVersion()}/${pathname}?appsecret_proof=${proof}`;
   let res: Response;
   try {
     res = await fetch(url, {

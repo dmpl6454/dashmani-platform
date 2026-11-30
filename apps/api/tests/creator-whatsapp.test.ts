@@ -248,7 +248,7 @@ describe("creator WhatsApp booking requests", () => {
       expect(c.whatsappOptInAt).not.toBeNull();
       expect(texts().at(-1)).toMatch(/^Connected/);
       const me = (await asCreator().get("/creator/me")).body.data;
-      expect(me.whatsapp).toEqual({ available: true, connected: true, numberHint: "••••5678" });
+      expect(me.whatsapp).toEqual({ available: true, connected: true, numberHint: "••••5678", signInHint: "••••5678" });
       expect(JSON.stringify(me)).not.toContain(NUMBER);
     });
 
@@ -260,7 +260,7 @@ describe("creator WhatsApp booking requests", () => {
       expect(await prisma.creator.count({ where: { whatsappNumber: "919700000002" } })).toBe(0);
     });
 
-    it("the number moves to whoever proves it last; STOP and Turn off both end it", async () => {
+    it("the number moves to whoever proves it last; STOP and Turn off both end booking requests", async () => {
       await connect();
       await connect(otherCreatorToken, NUMBER);
       expect((await prisma.creator.findUniqueOrThrow({ where: { id: creatorId } })).whatsappNumber).toBeNull();

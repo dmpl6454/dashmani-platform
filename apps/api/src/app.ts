@@ -10,6 +10,7 @@ import { rateLimitKey, loginRateLimitKey, googleIpRateLimitKey, isHealthProbe, i
 import { pipelineNoStore, pipelineRateLimiter, pipelineJson, skipPipelineSyncLog } from "./middleware/pipeline-rate-limit";
 import { pipelineErrorMiddleware } from "./services/pipeline/errors";
 import campaignWebhookRoutes from "./routes/campaign-webhook.routes";
+import whatsappWebhookRoutes from "./routes/whatsapp-webhook.routes";
 import { bigintJsonReplacer } from "./utils/bigint-json";
 import { creatorMetaReturnUrl } from "./services/creator/creator-meta-config";
 
@@ -94,7 +95,7 @@ app.use(rateLimit({
   keyGenerator: rateLimitKey,
   // The creator Meta OAuth callback has its own per-IP ceiling below, which answers with a
   // REDIRECT; this JSON 429 must never reach a creator coming back from Facebook.
-  skip: (req) => isHealthProbe(req) || isPipelinePath(req) || req.path === CREATOR_META_CALLBACK_PATH,
+  skip: (req) => isHealthProbe(req) || isPipelinePath(req) || req.path === CREATOR_META_CALLBACK_PATH || req.path === "/v1/webhooks/whatsapp",
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, error: { code: "RATE_LIMIT", message: "Too many requests, please try again later" } },
@@ -143,6 +144,8 @@ app.use("/v1/pipeline", pipelineJson, pipelineErrorMiddleware);
 // Razorpay webhook: raw body (the signature is an HMAC of the exact bytes), so it is mounted
 // BEFORE the global JSON parser, which would otherwise consume and re-shape the body.
 app.use("/v1/webhooks/razorpay", campaignWebhookRoutes);
+// WhatsApp (Meta) webhook: same reason — X-Hub-Signature-256 is an HMAC of the raw bytes.
+app.use("/v1/webhooks/whatsapp", whatsappWebhookRoutes);
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));

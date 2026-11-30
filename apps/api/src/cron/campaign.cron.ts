@@ -3,6 +3,7 @@ import { runCampaignRetention } from "../services/campaign/retention.service";
 import { runPublishTick } from "../services/campaign/publish.service";
 import { runCreatorOfferExpiry } from "../services/creator/creator-offers.service";
 import { alertPassedWindows } from "../services/campaign/review.service";
+import { runWhatsappTick } from "../services/creator/creator-whatsapp.service";
 
 // Campaign booking background work:
 //  • render worker — every 30 s, at most ONE file per tick (renderNext has its own overlap
@@ -44,6 +45,18 @@ export function startCampaignCrons() {
     offerExpiryTick();
     setInterval(offerExpiryTick, 10 * 60_000);
   }, 4 * 60_000);
+
+  // WhatsApp booking requests: send what approval queued, and settle a Decline whose reason never
+  // came. Every minute; a no-op unless WhatsApp is configured (WHATSAPP_ENABLED=1); own overlap guard.
+  const whatsappTick = () => {
+    runWhatsappTick()
+      .then((r) => { if (r.sent || r.declined) console.log(`[creator-whatsapp] sent=${r.sent} declined=${r.declined}`); })
+      .catch((err) => console.error("[creator-whatsapp] tick failed:", err));
+  };
+  setTimeout(() => {
+    whatsappTick();
+    setInterval(whatsappTick, 60_000);
+  }, 5 * 60_000);
 
   // An approved campaign whose posting window closed with posts still open: staff are emailed
   // once per booking. Hourly; the event record makes a re-run (or a restart) a no-op.

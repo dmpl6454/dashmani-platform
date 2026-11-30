@@ -154,7 +154,7 @@ export async function closeCreatorAccount(creatorId: string) {
   await loadCreator(creatorId);
   const now = new Date();
   await prisma.$transaction([
-    prisma.creator.update({ where: { id: creatorId }, data: { status: "closed", closedAt: now, sessionVersion: { increment: 1 } } }),
+    prisma.creator.update({ where: { id: creatorId }, data: { status: "closed", closedAt: now, sessionVersion: { increment: 1 }, whatsappNumber: null, whatsappOptInAt: null } }),
     prisma.creatorConnection.updateMany({
       where: { creatorId, revokedAt: null },
       data: { status: "REVOKED", userTokenEnc: null, revokedAt: now },

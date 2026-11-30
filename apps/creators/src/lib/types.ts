@@ -21,6 +21,8 @@ export interface CreatorMe {
   autoPost?: boolean;
   /** How they are paid (G72): GST or PAN, masked; null until added in Settings. */
   tax?: { route: "gst" | "pan"; hint: string | null } | null;
+  /** Booking requests on WhatsApp. `available` is false until we have switched the feature on. */
+  whatsapp?: { available: boolean; connected: boolean; numberHint: string | null };
 }
 
 export interface CreatorChecklist {

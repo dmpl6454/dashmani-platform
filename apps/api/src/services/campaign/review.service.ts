@@ -9,6 +9,7 @@ import { sendDeliveryEmail, sendItemLiveEmail, sendStatusEmail } from "./deliver
 import { campaignConfig } from "./config";
 import { notifyStaffBell } from "./staff-bell";
 import { checkEligibility, launchAt, planPublishing } from "./publish.service";
+import { queueWhatsappOffers } from "../creator/creator-whatsapp.service";
 import { CREATOR_ENGAGED_STATUSES, notifyCreatorsOfOffers, notifyCreatorsWithdrawn, offerCreatorItems, type OfferedItem } from "../creator/creator-offers.service";
 
 // Staff side: the review queue, booking detail, approve / reject / request changes, and the
@@ -227,6 +228,8 @@ export async function approve(id: string, staffId: string) {
     );
   }
   void notifyCreatorsOfOffers(offered);
+  // The same offers on WhatsApp for creators who connected it: queued here, sent by the worker.
+  void queueWhatsappOffers(offered);
   void sendStatusEmail(id, "approved").catch((e) => console.error("[campaign] approved email failed", e));
   return getBookingForStaff(id);
 }

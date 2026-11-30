@@ -12,6 +12,7 @@ import * as creatorSelf from "../services/creator/creator-self.service";
 import * as offers from "../services/creator/creator-offers.service";
 import * as pricing from "../services/creator/creator-pricing.service";
 import { setCreatorTax } from "../services/creator/creator-tax.service";
+import { disconnectWhatsapp, startWhatsappLink } from "../services/creator/creator-whatsapp.service";
 import { asyncHandler } from "../utils/async-handler";
 import { success } from "../utils/response";
 
@@ -86,6 +87,21 @@ router.put(
       legalName: str(b.legalName) ?? "",
     }));
   }),
+);
+
+// Booking requests on WhatsApp. The number is never typed in: the creator sends a one-time code
+// FROM their WhatsApp, which proves the number is theirs and is their opt-in.
+router.post(
+  "/creator/me/whatsapp/link",
+  ...signedIn,
+  requireActiveCreator,
+  asyncHandler(async (req: Request, res: Response) => success(res, await startWhatsappLink(creatorOf(req).id))),
+);
+
+router.delete(
+  "/creator/me/whatsapp",
+  ...signedIn,
+  asyncHandler(async (req: Request, res: Response) => success(res, await disconnectWhatsapp(creatorOf(req).id))),
 );
 
 // ── Marketplace (Phase C): the creator's own price per page and format (= their payout) ─────

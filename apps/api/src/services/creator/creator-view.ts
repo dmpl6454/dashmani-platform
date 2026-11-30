@@ -1,6 +1,7 @@
 import type { Creator, CreatorAsset, CreatorConnection } from "@dashmani/db";
 import { campaignConfig } from "../campaign/config";
 import { taxSummary } from "./creator-tax.service";
+import { whatsappSummary } from "./creator-whatsapp-config";
 
 // The ONE place a creator row becomes JSON. ⚠️ Never return a token column (*_enc), the
 // password hash, or payout details from anywhere else — every endpoint goes through these.
@@ -51,6 +52,8 @@ export function toCreatorMe(c: Creator) {
     autoPost: campaignConfig.creatorPublishEnabled(),
     // How they are paid (G72): GST or PAN, masked. Null until the creator adds it in Settings.
     tax: taxSummary(c),
+    // Booking requests on WhatsApp: whether it is on for this account (never the full number).
+    whatsapp: whatsappSummary(c),
   };
 }
 export type CreatorMe = ReturnType<typeof toCreatorMe>;

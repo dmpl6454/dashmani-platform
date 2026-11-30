@@ -167,12 +167,12 @@ export async function notifyCreatorsOfOffers(offered: OfferedItem[]) {
 }
 
 /** A @db.Date column (the IST calendar day at 00:00 UTC) as "13 Nov 2026". */
-function fmtIstDay(d: Date): string {
+export function fmtIstDay(d: Date): string {
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   return `${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
-function fmtIst(d: Date): string {
+export function fmtIst(d: Date): string {
   const ist = new Date(d.getTime() + 5.5 * 3600_000);
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const h = ist.getUTCHours();

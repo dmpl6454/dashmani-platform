@@ -54,6 +54,8 @@ export function whatsappSummary(c: { whatsappNumber: string | null; whatsappOptI
     available: whatsappConfig.enabled() && !!whatsappConfig.displayNumber(),
     connected: !!c.whatsappNumber && !!c.whatsappOptInAt,
     numberHint: c.whatsappOptInAt ? whatsappHint(c.whatsappNumber) : null,
+    /** The verified number "Continue with WhatsApp" signs in with (kept after requests stop). */
+    signInHint: whatsappHint(c.whatsappNumber),
   };
 }
 

@@ -173,6 +173,8 @@ describe("creator WhatsApp booking requests", () => {
   beforeEach(async () => {
     vi.stubEnv("CREATORS_ENABLED", "1");
     vi.stubEnv("WHATSAPP_ENABLED", "1");
+    // These tests drive the send tick themselves; the immediate send has its own test.
+    vi.stubEnv("WHATSAPP_SEND_ON_QUEUE", "0");
     vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", PNID);
     vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "wa-token");
     vi.stubEnv("WHATSAPP_APP_SECRET", APP_SECRET);
@@ -309,6 +311,17 @@ describe("creator WhatsApp booking requests", () => {
       expect(fs.readdirSync(path.join(mediaDir, "tmp")).filter((f) => f.startsWith("wa-"))).toHaveLength(0);
       expect((await prisma.creatorWhatsappMessage.findFirstOrThrow({ where: { itemId, kind: "offer" } })).status).toBe("sent");
       expect(await prisma.campaignBookingEvent.count({ where: { bookingId, note: { contains: "on WhatsApp" } } })).toBe(1);
+    });
+
+    it("sends the request the moment it is offered — no waiting for the minute tick (2026-12-01)", async () => {
+      vi.stubEnv("WHATSAPP_SEND_ON_QUEUE", "1");
+      await connect();
+      const { bookingId, itemId } = await paidBooking();
+      sent = [];
+      expect((await approve(bookingId)).status).toBe(200);
+      // Nobody calls runWhatsappTick here: the queueing itself starts the send.
+      await vi.waitFor(async () => expect((await prisma.creatorWhatsappMessage.findFirstOrThrow({ where: { itemId, kind: "offer" } })).status).toBe("sent"), { timeout: 5000 });
+      expect(templates()).toHaveLength(1);
     });
 
     it("queues nothing for a creator who has not connected WhatsApp", async () => {

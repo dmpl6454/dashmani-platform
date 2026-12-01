@@ -192,6 +192,7 @@ export async function queueWhatsappOffers(offered: offers.OfferedItem[]) {
     const have = new Set(already.filter((a) => { const at = a.itemId ? offeredAt.get(a.itemId) : null; return !at || a.createdAt >= at; }).map((a) => a.itemId));
     const rows = wanted.filter((o) => !have.has(o.itemId));
     if (rows.length) await prisma.creatorWhatsappMessage.createMany({ data: rows.map((o) => ({ creatorId: o.creatorId, itemId: o.itemId, direction: "out", kind: "offer", status: "queued" })) });
+    if (rows.length && whatsappConfig.sendOnQueue()) kickSend();
     return rows.length;
   } catch (e) {
     console.warn(`[creator-whatsapp] queueing failed: ${errText(e)}`);
@@ -395,6 +396,21 @@ const DECLINE_REMINDER =
   "Your decline isn't recorded yet: send the reason in one message (the brand sees it so they can fix the post). Or tap Approve on the request.";
 
 let ticking = false;
+let kickAgain = false;
+
+/**
+ * Run a send pass now, off the request path. If a pass is already running, one more runs right
+ * after it, so a row queued mid-pass is not left for the next minute.
+ */
+function kickSend() {
+  setImmediate(() => {
+    if (ticking) {
+      kickAgain = true; // runWhatsappTick runs once more when the current pass ends
+      return;
+    }
+    void runWhatsappTick();
+  });
+}
 
 /** Cron entry (every minute): overlap guard claimed before the first await. Never throws. */
 export async function runWhatsappTick(): Promise<{ sent: number; reminded: number }> {
@@ -409,6 +425,10 @@ export async function runWhatsappTick(): Promise<{ sent: number; reminded: numbe
     return { sent: 0, reminded: 0 };
   } finally {
     ticking = false;
+    if (kickAgain) {
+      kickAgain = false;
+      kickSend();
+    }
   }
 }
 

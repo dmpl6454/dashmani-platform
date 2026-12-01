@@ -127,6 +127,12 @@ export async function checkout(clientId: string, bookingId: string, expectedTota
         data: { totalPaise: total, pricingSnapshot: snapshot as unknown as Prisma.InputJsonValue, submittedAt: new Date() },
       });
     });
+    // Creator pages only: straight to the creators, who review it (no staff queue, no
+    // "submitted for review" email — the client gets the "approved" email instead).
+    const { autoApproveCreatorOnly } = await import("./review.service");
+    if (await autoApproveCreatorOnly(b.id)) {
+      return { offline: true as const, amount: total, pricing, currency: "INR", name: b.name, status: "approved" };
+    }
     void sendStatusEmail(b.id, "paid").catch((e) => console.error("[campaign] submitted email failed", e));
     void notifyStaffPaid(b.id).catch((e) => console.error("[campaign] staff email failed", e));
     return { offline: true as const, amount: total, pricing, currency: "INR", name: b.name, status: "paid_pending_review" };
@@ -241,8 +247,12 @@ async function onCaptured(p: any, event: string): Promise<WebhookResult> {
     note: `Payment ${p.id} captured`,
     data: { paidAt: new Date(), submittedAt: new Date() },
   });
+  // The payment receipt email always goes; staff are asked to review only when a network page is in it.
   void sendStatusEmail(pay.bookingId, "paid").catch((e) => console.error("[campaign] paid email failed", e));
-  void notifyStaffPaid(pay.bookingId).catch((e) => console.error("[campaign] staff email failed", e));
+  const { autoApproveCreatorOnly } = await import("./review.service");
+  if (!(await autoApproveCreatorOnly(pay.bookingId))) {
+    void notifyStaffPaid(pay.bookingId).catch((e) => console.error("[campaign] staff email failed", e));
+  }
   // Bill it: issue the tax invoice, record the receipt, email the invoice to the client + accounts.
   inBackground(`auto-invoice for booking ${pay.bookingId}`, () => billOnlineBookingPayment(pay.bookingId, String(p.id), amount));
   return { handled: true };

@@ -136,7 +136,9 @@ export function GoogleSignIn({ mode, onSession, initialCountry, onProfileStep }:
           theme: "filled_black",
           size: "large",
           shape: "rectangular",
-          text: mode === "signup" ? "signup_with" : "signin_with",
+          // "Continue with Google" on both pages: it signs an existing creator in and starts a
+          // new one's account, whichever page they are on.
+          text: "continue_with",
           logo_alignment: "left",
           width: Math.min(400, Math.max(200, Math.floor(el.getBoundingClientRect().width || 320))),
         });

@@ -229,10 +229,13 @@ export function AuthTabs({ active, signInHref, signUpHref }: {
   active: "signin" | "signup"; signInHref: string; signUpHref: string;
 }) {
   return (
-    <nav className="auth-chips" aria-label="Account">
-      <Link href={signInHref} aria-current={active === "signin" ? "page" : undefined} className="auth-chip">Sign in</Link>
-      <Link href={signUpHref} aria-current={active === "signup" ? "page" : undefined} className="auth-chip">Create account</Link>
-    </nav>
+    // One line, not two chips (owner, 2026-12-01): the page's own button is the only "Create
+    // account" / "Sign in"; this just points to the other page.
+    <p className="auth-switch">
+      {active === "signup"
+        ? (<>Already have an account? <Link href={signInHref} className="auth-link">Sign in</Link></>)
+        : (<>New here? <Link href={signUpHref} className="auth-link">Create an account</Link></>)}
+    </p>
   );
 }
 
@@ -319,6 +322,7 @@ export function AuthStyles() {
       .auth-tile.on.hot span { color: var(--accent-deep); }
       @media (max-width: 899px) { .auth-tiles { grid-template-columns: repeat(8, minmax(0, 1fr)); } .auth-tile:nth-child(n + 33) { display: none; } }
 
+      .auth-switch { font-size: 14px; color: var(--muted); margin: 0; }
       .auth-chips { display: flex; flex-wrap: wrap; gap: 8px; }
       .auth-chip {
         font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; padding: 10px 14px;

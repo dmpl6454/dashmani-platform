@@ -191,7 +191,8 @@ export const creatorMarginsSchema = z.object({
 export type CreatorMarginsInput = z.infer<typeof creatorMarginsSchema>;
 
 export const creatorOfferDeclineSchema = z.object({
-  reason: safeString.pipe(z.string().min(3, "Tell us briefly why").max(500)),
+  // Shared with the brand (2026-12-01) so they can fix the post and send it back.
+  reason: safeString.pipe(z.string().trim().min(10, "Tell the brand what to change, in a sentence (at least 10 characters)").max(500)),
 });
 
 export const creatorOfferPostedSchema = z.object({

@@ -15,6 +15,9 @@ import * as offers from "./creator-offers.service";
 import { normaliseWhatsappNumber, whatsappConfig, whatsappSummary } from "./creator-whatsapp-config";
 import { handleSignInMessage } from "./creator-whatsapp-signin";
 
+/** A decline reason is at least this long (the portal's rule, creatorOfferDeclineSchema). */
+const DECLINE_REASON_MIN = 10;
+
 // WhatsApp booking requests for creators (owner, 2026-11-30): when our team approves a campaign,
 // each creator who connected WhatsApp gets the request there — a low-resolution copy of the video
 // (or the image), the page, the brand, the caption and the payout, with Approve / Decline buttons.
@@ -178,11 +181,15 @@ export async function queueWhatsappOffers(offered: offers.OfferedItem[]) {
     const on = new Set(creators.map((c) => c.id));
     const wanted = offered.filter((o) => on.has(o.creatorId));
     if (wanted.length === 0) return 0;
+    // One request per OFFER, not per item: a post the client fixed and sent back after a decline
+    // (creator-resend.service) is a new offer with a later creator_offered_at and gets its own.
+    const items = await prisma.campaignBookingItem.findMany({ where: { id: { in: wanted.map((o) => o.itemId) } }, select: { id: true, creatorOfferedAt: true } });
+    const offeredAt = new Map(items.map((i) => [i.id, i.creatorOfferedAt]));
     const already = await prisma.creatorWhatsappMessage.findMany({
       where: { itemId: { in: wanted.map((o) => o.itemId) }, direction: "out", kind: "offer", status: { notIn: ["failed", "skipped"] } },
-      select: { itemId: true },
+      select: { itemId: true, createdAt: true },
     });
-    const have = new Set(already.map((a) => a.itemId));
+    const have = new Set(already.filter((a) => { const at = a.itemId ? offeredAt.get(a.itemId) : null; return !at || a.createdAt >= at; }).map((a) => a.itemId));
     const rows = wanted.filter((o) => !have.has(o.itemId));
     if (rows.length) await prisma.creatorWhatsappMessage.createMany({ data: rows.map((o) => ({ creatorId: o.creatorId, itemId: o.itemId, direction: "out", kind: "offer", status: "queued" })) });
     return rows.length;
@@ -339,42 +346,67 @@ async function sendQueued(): Promise<number> {
   return sent;
 }
 
-/** A creator tapped Decline and never sent the reason: record the decline without one. */
+/** Statuses of a decline prompt still waiting for the creator's reason. */
+const PROMPT_OPEN = ["awaiting_reason", "reminded"];
+
+/**
+ * A creator tapped Decline and has not sent the reason yet (2026-12-01, owner: a decline always
+ * carries a reason the brand can act on). Nothing is declined without one: after
+ * WHATSAPP_DECLINE_REASON_MIN the creator is reminded ONCE (still inside WhatsApp's 24 h window,
+ * they wrote to us when they tapped), and the prompt stays open until the offer itself closes
+ * (answered, withdrawn, or the answer-by time — which records "No answer in time"). Returns how
+ * many reminders were sent.
+ */
 async function settleDeclinePrompts(): Promise<number> {
   const cutoff = new Date(Date.now() - whatsappConfig.declineReasonMinutes() * 60_000);
   const due = await prisma.creatorWhatsappMessage.findMany({
-    where: { direction: "out", kind: "decline_prompt", status: "awaiting_reason", createdAt: { lte: cutoff } },
+    where: { direction: "out", kind: "decline_prompt", status: { in: PROMPT_OPEN }, createdAt: { lte: cutoff } },
     orderBy: { createdAt: "asc" },
     take: 20,
-    select: { id: true, creatorId: true, itemId: true },
+    select: { id: true, creatorId: true, itemId: true, status: true },
   });
   let n = 0;
   for (const p of due) {
-    const claim = await prisma.creatorWhatsappMessage.updateMany({ where: { id: p.id, status: "awaiting_reason" }, data: { status: "done" } });
-    if (claim.count !== 1 || !p.itemId) continue;
+    let open = false;
     try {
-      await offers.declineOffer(p.creatorId, p.itemId, "Declined on WhatsApp");
-      n++;
+      open = !!p.itemId && (await offers.getOffer(p.creatorId, p.itemId)).canDecline;
     } catch {
-      /* answered another way meanwhile, or the offer expired: nothing to do */
+      open = false;
     }
+    // The offer closed another way (answered in the portal, withdrawn, expired): nothing to ask.
+    if (!open) {
+      await prisma.creatorWhatsappMessage.updateMany({ where: { id: p.id, status: { in: PROMPT_OPEN } }, data: { status: "done" } });
+      continue;
+    }
+    if (p.status !== "awaiting_reason") continue;
+    const claim = await prisma.creatorWhatsappMessage.updateMany({ where: { id: p.id, status: "awaiting_reason" }, data: { status: "reminded" } });
+    if (claim.count !== 1) continue;
+    const c = await prisma.creator.findUnique({ where: { id: p.creatorId }, select: { whatsappNumber: true, whatsappOptInAt: true } });
+    if (!c?.whatsappNumber || !c.whatsappOptInAt) continue;
+    await reply(p.creatorId, c.whatsappNumber, DECLINE_REMINDER, p.itemId, "reminder");
+    n++;
   }
   return n;
 }
 
+const DECLINE_ASK =
+  "Tell us why in one message — we share it with the brand so they can fix the post and send it back to you. Changed your mind? Tap Approve on the request instead.";
+const DECLINE_REMINDER =
+  "Your decline isn't recorded yet: send the reason in one message (the brand sees it so they can fix the post). Or tap Approve on the request.";
+
 let ticking = false;
 
 /** Cron entry (every minute): overlap guard claimed before the first await. Never throws. */
-export async function runWhatsappTick(): Promise<{ sent: number; declined: number }> {
-  if (ticking || !whatsappConfig.enabled()) return { sent: 0, declined: 0 };
+export async function runWhatsappTick(): Promise<{ sent: number; reminded: number }> {
+  if (ticking || !whatsappConfig.enabled()) return { sent: 0, reminded: 0 };
   ticking = true;
   try {
     const sent = await sendQueued();
-    const declined = await settleDeclinePrompts();
-    return { sent, declined };
+    const reminded = await settleDeclinePrompts();
+    return { sent, reminded };
   } catch (e) {
     console.error(`[creator-whatsapp] tick failed: ${errText(e)}`);
-    return { sent: 0, declined: 0 };
+    return { sent: 0, reminded: 0 };
   } finally {
     ticking = false;
   }
@@ -403,7 +435,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 async function onAccept(creatorId: string, from: string, itemId: string) {
   // A Decline tapped earlier on the same post is overtaken by this Approve.
-  await prisma.creatorWhatsappMessage.updateMany({ where: { creatorId, itemId, kind: "decline_prompt", status: "awaiting_reason" }, data: { status: "done" } });
+  await prisma.creatorWhatsappMessage.updateMany({ where: { creatorId, itemId, kind: "decline_prompt", status: { in: PROMPT_OPEN } }, data: { status: "done" } });
   try {
     const o = await offers.acceptOffer(creatorId, itemId);
     const link = creatorLink(`/offers/view?id=${itemId}`);
@@ -428,7 +460,7 @@ async function onDeclineTap(creatorId: string, from: string, itemId: string) {
   await reply(
     creatorId,
     from,
-    "Tell us why in one short message and we will record the decline. Changed your mind? Tap Approve on the request instead.",
+    DECLINE_ASK,
     itemId,
     "decline_prompt",
     "awaiting_reason",
@@ -441,20 +473,25 @@ async function onText(creatorId: string, from: string, text: string) {
     await disconnectWhatsapp(creatorId);
     return void (await reply(creatorId, from, "Stopped. You will not get booking requests on WhatsApp. They still arrive by email and in the portal; turn WhatsApp back on in Settings."));
   }
-  const since = new Date(Date.now() - whatsappConfig.declineReasonMinutes() * 60_000);
+  // An open prompt waits for its reason until the offer closes (settleDeclinePrompts ends it then).
   const prompt = await prisma.creatorWhatsappMessage.findFirst({
-    where: { creatorId, direction: "out", kind: "decline_prompt", status: "awaiting_reason", createdAt: { gt: since } },
+    where: { creatorId, direction: "out", kind: "decline_prompt", status: { in: PROMPT_OPEN } },
     orderBy: { createdAt: "desc" },
     select: { id: true, itemId: true },
   });
   if (!prompt?.itemId) {
     return void (await reply(creatorId, from, `To answer a booking, tap Approve or Decline on the request, or open ${creatorLink("/offers")}. Questions: creators@digitalsukoon.com`));
   }
-  const claim = await prisma.creatorWhatsappMessage.updateMany({ where: { id: prompt.id, status: "awaiting_reason" }, data: { status: "done" } });
+  const reason = t.replace(/\s+/g, " ").slice(0, 500);
+  // The same rule as the portal: a reason the brand can act on, not "no" or "ok".
+  if (reason.length < DECLINE_REASON_MIN) {
+    return void (await reply(creatorId, from, "Please send the reason in a full sentence (what should the brand change?). The brand sees it.", prompt.itemId));
+  }
+  const claim = await prisma.creatorWhatsappMessage.updateMany({ where: { id: prompt.id, status: { in: PROMPT_OPEN } }, data: { status: "done" } });
   if (claim.count !== 1) return;
   try {
-    const o = await offers.declineOffer(creatorId, prompt.itemId, t.replace(/\s+/g, " ").slice(0, 300) || "Declined on WhatsApp");
-    await reply(creatorId, from, `Declined: ${o.page.name}. Nothing will be posted, and there is no payout for this post.`, prompt.itemId);
+    const o = await offers.declineOffer(creatorId, prompt.itemId, reason);
+    await reply(creatorId, from, `Declined: ${o.page.name}. We have passed your reason to the brand; if they fix the post they may send it back to you to decide again.`, prompt.itemId);
   } catch (e) {
     await reply(creatorId, from, e instanceof AppError && e.statusCode < 500 ? e.message : "Something went wrong on our side. Please answer in the portal: " + creatorLink("/offers"), prompt.itemId);
   }

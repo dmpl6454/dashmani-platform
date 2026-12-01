@@ -31,7 +31,7 @@ import { creatorNote, expireCreatorOffers, remindCreatorOffers, BRIEF_SHARED_SIN
 import { creatorClientPricePaise } from "@dashmani/shared/src/validators/creator";
 import { purgeCreatorPageData } from "../src/cron/creator.cron";
 import { alertPassedWindows, listQueue } from "../src/services/campaign/review.service";
-import { todayIST } from "@dashmani/shared";
+import { todayIST, clientDecline, CREATOR_RESEND_MAX } from "@dashmani/shared";
 import { generateToken, generateClientToken, generateCreatorToken, createTestRole } from "./helpers";
 
 // ── Fake Graph API ───────────────────────────────────────────────────────────────────────────
@@ -539,6 +539,75 @@ describe("creator marketplace", () => {
       const acc = await asCreator().post(`/creator/offers/${itemId}/accept`);
       expect(acc.body.data.status).toBe("manual_pending");
       expect(acc.body.data.note).toMatch(/song/i);
+    });
+  });
+
+  describe("decline reason → the client fixes the post and sends it back (2026-12-01)", () => {
+    const asClient = () => ({
+      get: (p: string) => request(app).get(`/v1${p}`).set("Authorization", `Bearer ${clientToken}`),
+      post: (p: string, body: object = {}) => request(app).post(`/v1${p}`).set("Authorization", `Bearer ${clientToken}`).send(body),
+    });
+    const clientItem = async (bookingId: string, itemId: string) =>
+      (await asClient().get(`/client/campaigns/${bookingId}`)).body.data.items.find((i: { id: string }) => i.id === itemId);
+
+    it("the client reads the creator's reason, changes the caption and sends it back; the creator decides again", async () => {
+      const { bookingId, itemId } = await paidBooking();
+      await approve(bookingId);
+      expect((await asCreator().post(`/creator/offers/${itemId}/decline`, { reason: "too short" })).status).toBe(400);
+      await asCreator().post(`/creator/offers/${itemId}/decline`, { reason: "The caption mentions a rival brand, please remove it" });
+      await vi.waitFor(() => expect(vi.mocked(sendEmail).mock.calls.some(([m]) => /couldn't take a post/.test(m.subject) && /rival brand/.test(m.html))).toBe(true));
+
+      const seen = await clientItem(bookingId, itemId);
+      expect(seen.status).toBe("creator_declined");
+      expect(seen.creatorDecline).toEqual({ reason: "The caption mentions a rival brand, please remove it", noAnswer: false });
+      expect(seen).not.toHaveProperty("creatorDeclineReason");
+      expect(seen).not.toHaveProperty("lastError");
+
+      const res = await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, { caption: "Glow up this Diwali, our way", hashtags: ["#diwali"] });
+      expect(res.status).toBe(200);
+      const item = await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: itemId } });
+      expect(item).toMatchObject({ status: "awaiting_creator", creatorId, captionOverride: "Glow up this Diwali, our way", hashtagsOverride: ["diwali"], creatorDeclineReason: null, creatorDecidedAt: null });
+      expect(item.creatorRespondBy!.getTime()).toBeGreaterThan(Date.now());
+      expect((await clientItem(bookingId, itemId)).creatorDecline).toBeNull();
+
+      // The creator sees the new caption and can accept this time.
+      const offer = await asCreator().get(`/creator/offers/${itemId}`);
+      expect(offer.body.data.caption).toBe("Glow up this Diwali, our way");
+      expect((await asCreator().post(`/creator/offers/${itemId}/accept`)).status).toBe(200);
+      expect(await prisma.campaignBookingEvent.count({ where: { bookingId, note: { startsWith: "Client sent Asha Eats (post) back to the creator" } } })).toBe(1);
+    });
+
+    it("refuses another client, a post that wasn't declined, and more than the resend limit", async () => {
+      const { bookingId, itemId } = await paidBooking();
+      await approve(bookingId);
+      const body = { caption: null, hashtags: [] };
+      expect((await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, body)).body.error.code).toBe("NOT_DECLINED");
+
+      const other = await prisma.client.create({ data: { companyName: "Other Co", contactName: "Oli", email: `oli-${++n}@brand.test`, passwordHash: "x" } });
+      const otherToken = generateClientToken(other.id, other.email!);
+      const decline = () => asCreator().post(`/creator/offers/${itemId}/decline`, { reason: "Not the right fit for my page" });
+      await decline();
+      expect((await request(app).post(`/v1/client/campaigns/${bookingId}/items/${itemId}/resend`).set("Authorization", `Bearer ${otherToken}`).send(body)).status).toBe(404);
+
+      for (let k = 0; k < CREATOR_RESEND_MAX; k++) {
+        expect((await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, body)).status).toBe(200);
+        await decline();
+      }
+      expect((await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, body)).body.error.code).toBe("RESEND_LIMIT");
+    });
+
+    it("a staff refund wins: the client can no longer send it back", async () => {
+      const { bookingId, itemId } = await paidBooking();
+      await approve(bookingId);
+      await asCreator().post(`/creator/offers/${itemId}/decline`, { reason: "Not the right fit for my page" });
+      expect((await request(app).post(`/v1/admin/campaigns/${bookingId}/items/${itemId}/refund`).set("Authorization", `Bearer ${adminToken}`)).status).toBe(200);
+      expect((await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, { caption: null })).body.error.code).toBe("NOT_DECLINED");
+    });
+
+    it("no answer is a flag, never a quote; a reason from before the switch stays hidden", async () => {
+      expect(clientDecline({ status: "creator_declined", creatorDeclineReason: "No answer in time", creatorDecidedAt: new Date() })).toEqual({ noAnswer: true, reason: null });
+      expect(clientDecline({ status: "creator_declined", creatorDeclineReason: "old words to staff", creatorDecidedAt: new Date("2026-11-20T00:00:00Z") })).toEqual({ noAnswer: false, reason: null });
+      expect(clientDecline({ status: "queued", creatorDeclineReason: "x", creatorDecidedAt: new Date() })).toBeNull();
     });
   });
 

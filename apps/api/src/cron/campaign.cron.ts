@@ -46,11 +46,11 @@ export function startCampaignCrons() {
     setInterval(offerExpiryTick, 10 * 60_000);
   }, 4 * 60_000);
 
-  // WhatsApp booking requests: send what approval queued, and settle a Decline whose reason never
-  // came. Every minute; a no-op unless WhatsApp is configured (WHATSAPP_ENABLED=1); own overlap guard.
+  // WhatsApp booking requests: send what approval queued, and remind once about a Decline whose reason
+  // hasn't come. Every minute; a no-op unless WhatsApp is configured (WHATSAPP_ENABLED=1); own overlap guard.
   const whatsappTick = () => {
     runWhatsappTick()
-      .then((r) => { if (r.sent || r.declined) console.log(`[creator-whatsapp] sent=${r.sent} declined=${r.declined}`); })
+      .then((r) => { if (r.sent || r.reminded) console.log(`[creator-whatsapp] sent=${r.sent} reminded=${r.reminded}`); })
       .catch((err) => console.error("[creator-whatsapp] tick failed:", err));
   };
   setTimeout(() => {

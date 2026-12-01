@@ -2,6 +2,7 @@ import { campaignPricing, snapshotPricing } from "./gst";
 import { prisma, Prisma } from "@dashmani/db";
 import {
   CAMPAIGN_LIMITS,
+  clientDecline,
   EDITABLE_BOOKING_STATUSES,
   PLATFORM_FORMATS,
   platformVideoMaxSec,
@@ -120,9 +121,12 @@ const itemSelect = {
   // sees which of their accounts those are, and until when the creator has to answer.
   targetType: true,
   creatorRespondBy: true,
-  // ⚠️ No lastError and no creatorDeclineReason: they carry staff-only reasons, raw Meta error
-  // text and the creator's own words to our team.
+  // ⚠️ No lastError: staff-only reasons and raw Meta error text. The creator's decline reason is
+  // read here only to be shaped by clientDecline() (shapeBooking), never returned as-is.
+  creatorDeclineReason: true,
+  creatorDecidedAt: true,
 } satisfies Prisma.CampaignBookingItemSelect;
+
 
 /**
  * The overlay an item actually carries: its own override when set ("" = none), else the
@@ -226,7 +230,11 @@ function shapeBooking(b: any, files?: Awaited<ReturnType<typeof resolveItemFiles
     updatedAt: b.updatedAt,
     media: media.filter((m: any) => m.role !== "thumbnail"),
     thumbnail: media.find((m: any) => m.role === "thumbnail") ?? null,
-    items: (b.items ?? []).map((i: any) => ({ ...i, renderStatus: files ? summariseRenders(files.get(i.id) ?? []) : null })),
+    items: (b.items ?? []).map(({ creatorDeclineReason, creatorDecidedAt, ...i }: any) => ({
+      ...i,
+      creatorDecline: clientDecline({ status: i.status, creatorDeclineReason, creatorDecidedAt }),
+      renderStatus: files ? summariseRenders(files.get(i.id) ?? []) : null,
+    })),
   };
 }
 

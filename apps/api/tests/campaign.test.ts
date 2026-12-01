@@ -14,7 +14,8 @@ import os from "os";
 import path from "path";
 import jwt from "jsonwebtoken";
 import { prisma } from "@dashmani/db";
-import { CAMPAIGN_UPLOAD_CHUNK_BYTES, isPlatformPostUrl, todayIST } from "@dashmani/shared";
+import { CAMPAIGN_UPLOAD_CHUNK_BYTES, addDaysIST, campaignInfoSchema, isPlatformPostUrl, postingDates, postingWhen, todayIST } from "@dashmani/shared";
+import { dueAtFor } from "../src/services/campaign/publish.service";
 import "./setup";
 
 vi.mock("../src/services/email.service", async (orig) => {
@@ -174,6 +175,31 @@ function webhook(event: string, entity: Record<string, unknown>, eventId = crypt
     .set("x-razorpay-event-id", eventId)
     .send(raw);
 }
+
+describe("post timing helpers", () => {
+  it("postingDates, dueAtFor, postingWhen and the schema", () => {
+    const fixed = new Date("2026-12-01T20:00:00Z"); // 2 Dec 01:30 IST
+    expect(postingDates({ postTiming: "now" }, fixed)).toMatchObject({ launchFrom: "2026-12-02", launchTo: "2026-12-05", postAt: null });
+    const at = new Date("2026-12-10T12:30:00Z"); // 10 Dec 6:00 pm IST
+    expect(postingDates({ postTiming: "schedule", postAt: at.toISOString() })).toMatchObject({ launchFrom: "2026-12-10", launchTo: "2026-12-10" });
+    expect(postingWhen({ postTiming: "schedule", postAt: at })).toBe("10 Dec, 6:00 pm IST");
+    expect(postingWhen({ postTiming: "now" })).toBe("As soon as it's approved");
+    expect(postingWhen({ postTiming: "window", launchFrom: "2026-12-01", launchTo: "2026-12-08" })).toBe("1 Dec – 8 Dec");
+
+    const now = new Date("2026-12-05T00:00:00Z");
+    expect(dueAtFor({ launchFrom: null, postTiming: "now" }, now)).toEqual(now);
+    expect(dueAtFor({ launchFrom: null, postTiming: "schedule", postAt: at }, now)).toEqual(at);
+    expect(dueAtFor({ launchFrom: null, postTiming: "schedule", postAt: at }, new Date("2026-12-11T00:00:00Z"))).toEqual(new Date("2026-12-11T00:00:00Z"));
+    // The window keeps the 10:00 IST launch-day rule.
+    expect(dueAtFor({ launchFrom: new Date("2026-12-07T00:00:00Z") }, now)).toEqual(new Date("2026-12-07T04:30:00Z"));
+
+    const base = { name: "Camp", brand: "Brand" };
+    expect(campaignInfoSchema.safeParse({ ...base, postTiming: "now" }).success).toBe(true);
+    expect(campaignInfoSchema.safeParse({ ...base, postTiming: "schedule" }).success).toBe(false);
+    expect(campaignInfoSchema.safeParse({ ...base, postTiming: "schedule", postAt: new Date(Date.now() + 90 * 86_400_000).toISOString() }).success).toBe(false);
+    expect(campaignInfoSchema.safeParse({ ...base }).success).toBe(false); // window needs dates
+  });
+});
 
 describe("campaign booking flow", () => {
   let clientA: { id: string };
@@ -543,6 +569,39 @@ describe("campaign booking flow", () => {
     expect((await prisma.campaignBooking.findUniqueOrThrow({ where: { id } })).status).toBe("refunded");
     expect((await request(app).post(`/v1/admin/campaigns/${id}/reject`).set("Authorization", `Bearer ${admin}`).send({ note: "again please" })).status).toBe(409);
     expect(rzpCalls.filter((c) => c.url.includes("/refund"))).toHaveLength(1);
+  });
+
+  it("post now / schedule: stored dates, checkout re-anchors 'now', a passed scheduled time blocks submit, staff due time", async () => {
+    await setRates();
+    const now = await request(app).post("/v1/client/campaigns").set("Authorization", `Bearer ${tokA}`).send({ name: "Now one", brand: "Brand A", postTiming: "now" });
+    expect(now.status).toBe(201);
+    expect(now.body.data).toMatchObject({ postTiming: "now", postAt: null, launchFrom: todayIST(), launchTo: addDaysIST(todayIST(), 3) });
+
+    const at = new Date(Date.now() + 2 * 86_400_000);
+    const sched = await request(app).post("/v1/client/campaigns").set("Authorization", `Bearer ${tokA}`).send({ name: "Sched", brand: "Brand A", postTiming: "schedule", postAt: at.toISOString() });
+    expect(sched.status).toBe(201);
+    expect(sched.body.data.postTiming).toBe("schedule");
+    expect(new Date(sched.body.data.postAt).getTime()).toBe(at.getTime());
+    expect(sched.body.data.launchFrom).toBe(sched.body.data.launchTo);
+
+    const soon = await request(app).post("/v1/client/campaigns").set("Authorization", `Bearer ${tokA}`).send({ name: "Soon", brand: "Brand A", postTiming: "schedule", postAt: new Date(Date.now() + 60_000).toISOString() });
+    expect(soon.status).toBe(400);
+
+    // "Post now" started days ago is re-anchored on the day it is submitted.
+    const { id } = await readyBooking();
+    await prisma.campaignBooking.update({ where: { id }, data: { postTiming: "now", launchFrom: new Date(`${addDaysIST(todayIST(), -5)}T00:00:00Z`), launchTo: new Date(`${addDaysIST(todayIST(), -2)}T00:00:00Z`) } });
+    await pay(id);
+    const b = await prisma.campaignBooking.findUniqueOrThrow({ where: { id } });
+    expect(b.launchFrom!.toISOString().slice(0, 10)).toBe(todayIST());
+    const staff = await request(app).get(`/v1/admin/campaigns/${id}`).set("Authorization", `Bearer ${admin}`);
+    expect(Math.abs(new Date(staff.body.data.autoPublish.dueAt).getTime() - Date.now())).toBeLessThan(60_000);
+
+    // A scheduled time that passed before submission is refused with a way out.
+    const r2 = await readyBooking();
+    await prisma.campaignBooking.update({ where: { id: r2.id }, data: { postTiming: "schedule", postAt: new Date(Date.now() - 3600_000) } });
+    const co = await request(app).post(`/v1/client/campaigns/${r2.id}/checkout`).set("Authorization", `Bearer ${tokA}`);
+    expect(co.status).toBe(409);
+    expect(co.body.error.code).toBe("POST_TIME_PASSED");
   });
 
   it("offline mode (no Razorpay keys): checkout submits for review with no payment row; reject and drop charge nothing", async () => {

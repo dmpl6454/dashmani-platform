@@ -851,6 +851,14 @@ The client portal has `/campaigns`, `/campaigns/new` and `/campaigns/[id]`. The 
 
 **Tests:** `apps/api/tests/campaign.test.ts` stubs ffprobe, ffmpeg, Razorpay and SMTP. It covers pure helpers plus the whole flow: catalogue field allow-list, cross-client 404s, chunk 413 / out-of-order / missing / fake-type, webhook replay and tamper, outdated-order refund, reject refunding exactly once, the delivery email sent exactly once, and resend.
 
+### Post now / Schedule on the client campaign form (2026-11-30, owner ask; ⚠️ apply `scripts/campaign-post-timing-ddl.sql` with `bash scripts/apply-campaign-post-timing-ddl.sh` on prod BEFORE merging)
+
+Step 1 ("Campaign details") asks **When should it go live?** — **Post now** (default for a new campaign: as soon as staff approve), **Schedule** (a day + time, India time, ≥ 30 min ahead, ≤ 60 days) or **Flexible dates** (the old earliest/latest window).
+- **Data:** `campaign_bookings.post_timing` (`now | schedule | window`; NULL = window, every older booking) and `post_at` (schedule only). The dates are still stored so every window reader keeps working: now → today … +3 days (`POST_NOW_WINDOW_DAYS`), **re-anchored on today at checkout**; schedule → `launch_from = launch_to` = the IST day of `post_at`. One rule: `postingDates()` in `packages/shared/src/validators/campaign.ts`.
+- ⚠️ **One due-time rule: `dueAtFor()` (publish.service)** — now → at approval; schedule → `post_at` (or at once if approval came later); window → `launchAt` (launch day 10:00 IST). Used by `planPublishing`, the staff `autoPublish.dueAt`, and the creator accept (`creator-offers`). Never call `launchAt` directly for a booking.
+- Checkout refuses a scheduled time that has passed (409 `POST_TIME_PASSED`); the Review step says so with "Change the time". Display everywhere goes through the shared `postingWhen()` / `fmtIstMoment()` (fixed English, IST): client list + page, internal list + detail, sales booking + approve dialog, the approval email, and the creator offer ("posting at …" when the brand scheduled a time).
+- Tests: `campaign.test.ts` "post timing helpers" and "post now / schedule…" (the checkout re-anchor red-green checked). Driven locally in a browser (schedule saves 6:00 pm IST, a time in the past is refused on the field, Post now saves today … +3, 375 px).
+
 ### Campaign + creator portals: defects fixed after the two-sided review (2026-11-11, no `db:push`)
 
 A review that drove the client portal, the creator portal and the staff side as a brand, as a creator and as an auditor (readers mapped every status; persona finders drove the local stack; findings adversarially verified) fixed these. Rules, do not regress:

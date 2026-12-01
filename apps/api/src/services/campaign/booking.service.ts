@@ -7,6 +7,8 @@ import {
   platformVideoMaxSec,
   SETTLED_ITEM_STATUSES,
   LIVE_ITEM_STATUSES,
+  postingDates,
+  type PostTiming,
   type BookingStatus,
   type CampaignCreativeInput,
   type CampaignInfoInput,
@@ -198,6 +200,8 @@ function shapeBooking(b: any, files?: Awaited<ReturnType<typeof resolveItemFiles
     objective: b.objective,
     launchFrom: ymd(b.launchFrom),
     launchTo: ymd(b.launchTo),
+    postTiming: (b.postTiming ?? "window") as PostTiming,
+    postAt: b.postAt ?? null,
     format: b.format,
     campaignType: b.campaignType,
     audioIntegration: b.audioIntegration,
@@ -241,6 +245,8 @@ export async function listClientBookings(clientId: string) {
       totalPaise: true,
       launchFrom: true,
       launchTo: true,
+      postTiming: true,
+      postAt: true,
       createdAt: true,
       updatedAt: true,
       items: { select: { status: true } },
@@ -256,6 +262,8 @@ export async function listClientBookings(clientId: string) {
     totalPaise: r.totalPaise,
     launchFrom: ymd(r.launchFrom),
     launchTo: ymd(r.launchTo),
+    postTiming: (r.postTiming ?? "window") as PostTiming,
+    postAt: r.postAt,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     itemCount: r.items.length,
@@ -292,6 +300,12 @@ async function requireEditable(clientId: string, id: string, allowed: readonly B
 
 const dateOf = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
+/** Post now / Schedule / window → the stored columns (see postingDates in the shared validator). */
+function timingData(info: CampaignInfoInput) {
+  const t = postingDates(info);
+  return { postTiming: t.postTiming, postAt: t.postAt, launchFrom: dateOf(t.launchFrom), launchTo: dateOf(t.launchTo) };
+}
+
 export async function createBooking(clientId: string, info: CampaignInfoInput) {
   const b = await prisma.$transaction(async (tx) => {
     const created = await tx.campaignBooking.create({
@@ -301,8 +315,7 @@ export async function createBooking(clientId: string, info: CampaignInfoInput) {
         brand: info.brand,
         objective: info.objective ?? null,
         campaignType: info.campaignType ?? "brand",
-        launchFrom: dateOf(info.launchFrom),
-        launchTo: dateOf(info.launchTo),
+        ...timingData(info),
       },
       select: { id: true },
     });
@@ -339,8 +352,7 @@ export async function updateInfo(clientId: string, id: string, info: CampaignInf
         brand: info.brand,
         objective: info.objective ?? null,
         campaignType: info.campaignType ?? "brand",
-        launchFrom: dateOf(info.launchFrom),
-        launchTo: dateOf(info.launchTo),
+        ...timingData(info),
       },
     });
     // repriceItems can DROP items; their custom overlays' renders must go with them.

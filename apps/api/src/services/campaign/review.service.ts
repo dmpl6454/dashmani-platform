@@ -8,7 +8,7 @@ import { refundBookingInFull, refundPaymentRow, capturedPaymentFor } from "./pay
 import { sendDeliveryEmail, sendItemLiveEmail, sendStatusEmail } from "./delivery.service";
 import { campaignConfig } from "./config";
 import { notifyStaffBell } from "./staff-bell";
-import { checkEligibility, launchAt, planPublishing } from "./publish.service";
+import { checkEligibility, dueAtFor, planPublishing } from "./publish.service";
 import { queueWhatsappOffers } from "../creator/creator-whatsapp.service";
 import { CREATOR_ENGAGED_STATUSES, notifyCreatorsOfOffers, notifyCreatorsWithdrawn, offerCreatorItems, type OfferedItem } from "../creator/creator-offers.service";
 
@@ -37,6 +37,8 @@ export async function listQueue(filter: { status?: string } = {}) {
       totalPaise: true,
       launchFrom: true,
       launchTo: true,
+      postTiming: true,
+      postAt: true,
       paidAt: true,
       submittedAt: true,
       updatedAt: true,
@@ -58,6 +60,8 @@ export async function listQueue(filter: { status?: string } = {}) {
       totalPaise: r.totalPaise,
       launchFrom: ymd(r.launchFrom),
       launchTo: ymd(r.launchTo),
+      postTiming: r.postTiming ?? "window",
+      postAt: r.postAt,
       paidAt: r.paidAt,
       updatedAt: r.updatedAt,
       itemCount: r.items.length,
@@ -159,7 +163,7 @@ export async function getBookingForStaff(id: string) {
   if (!b) throw new AppError(404, "NOT_FOUND", "Campaign not found");
   return {
     ...b,
-    autoPublish: { enabled: campaignConfig.anyPublishEnabled(), dueAt: launchAt(b.launchFrom) },
+    autoPublish: { enabled: campaignConfig.anyPublishEnabled(), dueAt: dueAtFor(b) },
     launchFrom: ymd(b.launchFrom),
     launchTo: ymd(b.launchTo),
     media: b.media.map((m) => ({

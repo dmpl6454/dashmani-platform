@@ -1,5 +1,5 @@
 import { prisma } from "@dashmani/db";
-import { canonicalKey, CAMPAIGN_TYPE_LABELS, formatLabelFor, formatPaise, LIVE_ITEM_STATUSES, SETTLED_ITEM_STATUSES, type CampaignType, type ItemStatus } from "@dashmani/shared";
+import { canonicalKey, CAMPAIGN_TYPE_LABELS, fmtIstMoment, formatLabelFor, formatPaise, LIVE_ITEM_STATUSES, SETTLED_ITEM_STATUSES, type CampaignType, type ItemStatus } from "@dashmani/shared";
 import { sendEmail, notifyAdminByEmail } from "../email.service";
 import { campaignConfig } from "./config";
 import { teamEmailRecipients } from "../client-team.service";
@@ -67,6 +67,8 @@ async function bookingWithClient(bookingId: string) {
       audioTrack: true,
       launchFrom: true,
       launchTo: true,
+      postTiming: true,
+      postAt: true,
       client: { select: { id: true, email: true, contactName: true, companyName: true } },
       items: {
         orderBy: { createdAt: "asc" },
@@ -257,7 +259,11 @@ export async function sendStatusEmail(bookingId: string, kind: "paid" | "approve
       subject: `Approved: ${b.name}`,
       title: "Your campaign is approved",
       body: `<p><strong>${esc(b.name)}</strong> is approved and scheduled. You'll get an email with the link as each post goes live.</p>${
-        b.launchFrom && b.launchTo ? `<p>Your go-live window is ${esc(dateOnly(b.launchFrom))} – ${esc(dateOnly(b.launchTo))}.</p>` : ""
+        b.postTiming === "now"
+          ? "<p>We're posting them now.</p>"
+          : b.postTiming === "schedule" && b.postAt
+            ? `<p>The posts are set to go live at ${esc(fmtIstMoment(b.postAt))} IST.</p>`
+            : b.launchFrom && b.launchTo ? `<p>Your go-live window is ${esc(dateOnly(b.launchFrom))} – ${esc(dateOnly(b.launchTo))}.</p>` : ""
       }`,
     },
     changes_requested: {

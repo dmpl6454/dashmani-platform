@@ -42,7 +42,9 @@ export function fmtIst(iso: string | null | undefined): string {
 }
 
 /** "1 Mar – 5 Mar 2026" from two IST days (YYYY-MM-DD). */
-export function fmtWindow(from: string | null, to: string | null): string {
+export function fmtWindow(from: string | null, to: string | null, postAt?: string | null): string {
+  // The brand picked an exact time ("Schedule").
+  if (postAt) return fmtIst(postAt);
   if (!from) return "Dates to be confirmed";
   const a = fmtDate(`${from}T00:00:00`);
   return to && to !== from ? `${a} – ${fmtDate(`${to}T00:00:00`)}` : a;

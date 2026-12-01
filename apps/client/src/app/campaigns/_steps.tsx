@@ -10,12 +10,15 @@ import {
   CAMPAIGN_TYPES,
   FORMAT_LABELS,
   daysBetween,
+  fmtIstMoment,
   formatLabelFor,
+  POST_SCHEDULE_MIN_LEAD_MIN,
+  type PostTiming,
   platformVideoMaxSec,
   type CampaignFormat,
   type CampaignType,
 } from "@dashmani/shared/src/validators/campaign";
-import { addDaysIST, todayIST } from "@dashmani/shared/src/utils/date";
+import { addDaysIST, dateToIST, todayIST } from "@dashmani/shared/src/utils/date";
 import { categoryKey, categoryTabs, inCategory } from "@dashmani/shared/src/campaign/categories";
 import { ApiError } from "@/lib/api";
 import {
@@ -41,15 +44,29 @@ const matchesCategory = (category: string | null, term: string) => {
 
 // ── Step 1: details ─────────────────────────────────────────────────────────────
 
-type InfoField = "c-name" | "c-brand" | "c-from" | "c-to";
+type InfoField = "c-name" | "c-brand" | "c-from" | "c-to" | "c-day" | "c-time";
 /** API field names (validation `details[].field`) → the input that shows the error. */
-const INFO_FIELD: Record<string, InfoField> = { name: "c-name", brand: "c-brand", launchFrom: "c-from", launchTo: "c-to" };
+const INFO_FIELD: Record<string, InfoField> = { name: "c-name", brand: "c-brand", launchFrom: "c-from", launchTo: "c-to", postAt: "c-day" };
 const isYmd = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
+const isHm = (s: string) => /^\d{2}:\d{2}$/.test(s);
+/** An IST day + "HH:MM" → the instant (the form always means India time). */
+const istInstant = (day: string, hm: string) => new Date(`${day}T${hm}:00+05:30`);
+/** "HH:MM" of an instant in IST. */
+const istHm = (at: string | Date) => new Date(new Date(at).getTime() + 5.5 * 3600_000).toISOString().slice(11, 16);
+
+const TIMINGS: Array<{ id: PostTiming; label: string; sub: string }> = [
+  { id: "now", label: "Post now", sub: "As soon as our team approves it." },
+  { id: "schedule", label: "Schedule", sub: "At a date and time you pick." },
+  { id: "window", label: "Flexible dates", sub: "Any time between two dates." },
+];
 
 export function InfoForm({ initial, submitLabel, onSubmit, disabled }: {
-  initial?: Partial<Pick<Campaign, "name" | "brand" | "objective" | "launchFrom" | "launchTo" | "campaignType">>;
+  initial?: Partial<Pick<Campaign, "name" | "brand" | "objective" | "launchFrom" | "launchTo" | "campaignType" | "postTiming" | "postAt">>;
   submitLabel: string;
-  onSubmit: (v: { name: string; brand: string; objective: string | null; campaignType: CampaignType; launchFrom: string; launchTo: string }) => Promise<void>;
+  onSubmit: (v: {
+    name: string; brand: string; objective: string | null; campaignType: CampaignType;
+    postTiming: PostTiming; postAt: string | null; launchFrom: string | null; launchTo: string | null;
+  }) => Promise<void>;
   disabled?: boolean;
 }) {
   const today = todayIST();
@@ -62,20 +79,34 @@ export function InfoForm({ initial, submitLabel, onSubmit, disabled }: {
   const [campaignType, setCampaignType] = useState<CampaignType>(initial?.campaignType ?? "brand");
   const [from, setFrom] = useState(initial?.launchFrom ?? defFrom);
   const [to, setTo] = useState(initial?.launchTo ?? addDaysIST(defFrom, 7));
+  // A new campaign starts on "Post now"; one saved before this choice existed has a window.
+  const [timing, setTiming] = useState<PostTiming>(initial?.postTiming ?? (initial?.launchFrom ? "window" : "now"));
+  const [day, setDay] = useState(initial?.postAt ? dateToIST(new Date(initial.postAt)) : defFrom);
+  const [hm, setHm] = useState(initial?.postAt ? istHm(initial.postAt) : "18:00");
   // Submitting before hydration would GET-reload the page and drop the fields (see useHydrated).
   const hydrated = useHydrated();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErr, setFieldErr] = useState<{ field: InfoField; msg: string } | null>(null);
 
-  const local: { field: InfoField; msg: string } | null =
-    name.trim().length < 2 ? { field: "c-name", msg: "Give the campaign a name" } :
-    brand.trim().length < 2 ? { field: "c-brand", msg: "Enter the brand or title" } :
+  const scheduledAt = timing === "schedule" && isYmd(day) && isHm(hm) ? istInstant(day, hm) : null;
+  const dateErr: { field: InfoField; msg: string } | null =
+    timing === "now" ? null :
+    timing === "schedule" ? (
+      !isYmd(day) ? { field: "c-day", msg: "Pick the day to post" } :
+      !isHm(hm) ? { field: "c-time", msg: "Pick the time to post" } :
+      scheduledAt!.getTime() < Date.now() + POST_SCHEDULE_MIN_LEAD_MIN * 60_000 ? { field: "c-time", msg: `Pick a time at least ${POST_SCHEDULE_MIN_LEAD_MIN} minutes from now` } :
+      daysBetween(today, day) > maxDays ? { field: "c-day", msg: `Pick a day within the next ${maxDays} days` } : null
+    ) :
     !isYmd(from) ? { field: "c-from", msg: "Pick the earliest posting date" } :
     !isYmd(to) ? { field: "c-to", msg: "Pick the latest posting date" } :
     from < today ? { field: "c-from", msg: "The earliest posting date can't be in the past" } :
     to < from ? { field: "c-to", msg: "The latest posting date must be on or after the earliest" } :
     daysBetween(from, to) > maxDays ? { field: "c-to", msg: `The launch window can be at most ${maxDays} days` } : null;
+  const local: { field: InfoField; msg: string } | null =
+    name.trim().length < 2 ? { field: "c-name", msg: "Give the campaign a name" } :
+    brand.trim().length < 2 ? { field: "c-brand", msg: "Enter the brand or title" } :
+    dateErr;
 
   const fail = (f: { field: InfoField; msg: string } | null, msg: string) => {
     setFieldErr(f);
@@ -100,7 +131,13 @@ export function InfoForm({ initial, submitLabel, onSubmit, disabled }: {
         setError(null);
         setFieldErr(null);
         try {
-          await onSubmit({ name: name.trim(), brand: brand.trim(), objective: objective.trim() || null, campaignType, launchFrom: from, launchTo: to });
+          await onSubmit({
+            name: name.trim(), brand: brand.trim(), objective: objective.trim() || null, campaignType,
+            postTiming: timing,
+            postAt: timing === "schedule" && scheduledAt ? scheduledAt.toISOString() : null,
+            launchFrom: timing === "window" ? from : null,
+            launchTo: timing === "window" ? to : null,
+          });
         } catch (err) {
           const key = err instanceof ApiError ? err.details?.[0]?.field?.split(".").pop() : undefined;
           const field = key ? INFO_FIELD[key] : undefined;
@@ -110,7 +147,7 @@ export function InfoForm({ initial, submitLabel, onSubmit, disabled }: {
         }
       }}
     >
-      <Card title="Campaign details" sub="Tell us what you're promoting and the dates between which we may post it.">
+      <Card title="Campaign details" sub="Tell us what you're promoting and when it should go live.">
         <div className="grid grid-cols-1 gap-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Campaign name" htmlFor="c-name" error={errFor("c-name")}>
@@ -138,8 +175,44 @@ export function InfoForm({ initial, submitLabel, onSubmit, disabled }: {
           <Field label="Objective (optional)" htmlFor="c-obj" hint="What should the posts achieve? Any do's and don'ts. Our team reads this, and so do creators whose pages you book.">
             <textarea id="c-obj" className={textareaCls} rows={3} value={objective} onChange={(e) => setObjective(e.target.value)} maxLength={2000} disabled={disabled} />
           </Field>
+          <fieldset>
+            <legend className="block text-[11px] uppercase tracking-wider font-bold text-ink-3 mb-1.5">When should it go live?</legend>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {TIMINGS.map((t) => (
+                <label key={t.id} className={`flex items-start gap-2.5 rounded-xl border-2 px-3 py-2.5 cursor-pointer ${timing === t.id ? "border-ink" : "border-ink/15"}`}>
+                  <input
+                    type="radio" name="ctiming" value={t.id} checked={timing === t.id} disabled={disabled}
+                    onChange={() => { setTiming(t.id); setFieldErr(null); }}
+                    className="mt-0.5 accent-[#403cfa]"
+                  />
+                  <span>
+                    <span className="block text-[13.5px] font-semibold text-ink">{t.label}</span>
+                    <span className="block text-[12px] text-ink-3">{t.sub}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {timing === "now" && (
+              <p className="text-[12px] text-ink-3 mt-1.5">Our team reviews it first, usually within a working day, then posts it on every account you pick.</p>
+            )}
+          </fieldset>
+          {timing === "schedule" && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Day" htmlFor="c-day" error={errFor("c-day")}>
+                <input id="c-day" type="date" className={inputCls} value={day} min={today} max={addDaysIST(today, maxDays)} onChange={(e) => { setDay(e.target.value); edited("c-day"); }} disabled={disabled} />
+              </Field>
+              <Field
+                label="Time (India time)"
+                htmlFor="c-time"
+                error={errFor("c-time")}
+                hint={scheduledAt && !dateErr ? `Goes live ${fmtIstMoment(scheduledAt)} IST. If our review finishes after that, we post right after approving it.` : "Our team reviews it first, usually within a working day."}
+              >
+                <input id="c-time" type="time" step={300} className={inputCls} value={hm} onChange={(e) => { setHm(e.target.value); edited("c-time"); }} disabled={disabled} />
+              </Field>
+            </div>
+          )}
           {/* Stacked on phones: two date fields side by side wrap their labels unevenly below ~370px. */}
-          <div className="grid gap-4 sm:grid-cols-2">
+          {timing === "window" && <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Earliest posting date" htmlFor="c-from" error={errFor("c-from")}>
               <input id="c-from" type="date" className={inputCls} value={from} min={today} onChange={(e) => { setFrom(e.target.value); edited("c-from"); }} disabled={disabled} />
             </Field>
@@ -151,7 +224,7 @@ export function InfoForm({ initial, submitLabel, onSubmit, disabled }: {
             >
               <input id="c-to" type="date" className={inputCls} value={to} min={from} max={isYmd(from) ? addDaysIST(from, maxDays) : undefined} onChange={(e) => { setTo(e.target.value); edited("c-to"); }} disabled={disabled} />
             </Field>
-          </div>
+          </div>}
           {error && <ErrorBanner>{error}</ErrorBanner>}
           {!disabled && (
             <div className="flex justify-end">

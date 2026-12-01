@@ -105,7 +105,7 @@ export interface CreatorOffer {
   format: string;
   formatLabel: string;
   page: { id: string; name: string; handle: string | null };
-  campaign: { name: string; brand: string; type: string; launchFrom: string | null; launchTo: string | null; songTrack: string | null; brief?: string | null };
+  campaign: { name: string; brand: string; type: string; launchFrom: string | null; launchTo: string | null; postAt?: string | null; songTrack: string | null; brief?: string | null };
   caption: string;
   hashtags: string[];
   userTags: string[];

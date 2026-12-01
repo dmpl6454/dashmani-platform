@@ -5,7 +5,8 @@ import { Topstrip } from "@/components/portal-topstrip";
 import { Button, Empty, PageError, Skeleton } from "@/components/portal-shared";
 import { Icon } from "@/components/portal-icons";
 import { useCampaigns, rupees, nextStepHint } from "@/lib/campaign";
-import { CampaignStatus, fmtDate } from "./_ui";
+import { postingWhen } from "@dashmani/shared/src/validators/campaign";
+import { CampaignStatus } from "./_ui";
 
 /** Same words as the dashboard's campaign card (a page file may not export it).
  *  No platform list: the catalogue decides which networks are bookable, so the
@@ -57,7 +58,7 @@ export default function CampaignsPage() {
               <div className="min-w-0 flex-1">
                 <div className="text-[14px] font-semibold text-ink truncate">{r.name}</div>
                 <div className="text-[12px] text-ink-3 truncate">
-                  {r.brand} · {r.launchFrom ? `${fmtDate(r.launchFrom)} – ${fmtDate(r.launchTo)}` : "dates not set"}
+                  {r.brand} · {r.postTiming === "now" ? "Post now" : postingWhen(r) ?? "dates not set"}
                 </div>
                 {/* Own line: appended to the truncating brand/date line it was cut off on phones. */}
                 {hint && <div className="text-[12px] text-ink-2 font-semibold truncate">{hint}</div>}

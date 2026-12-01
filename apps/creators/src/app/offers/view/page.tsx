@@ -69,7 +69,7 @@ function OfferView() {
     <div className="flex flex-col gap-6">
       <Link href="/offers" className="inline-flex items-center gap-1 text-[13px] text-ink-3 hover:text-white w-fit"><ChevronLeft size={16} aria-hidden /> All bookings</Link>
       <PageHead kicker={`${PLATFORM[o.platform] ?? o.platform} · ${o.formatLabel}`} title={<>{o.campaign.brand}</>}>
-        On <b className="text-white">{o.page.name}</b>{o.page.handle ? ` (@${o.page.handle})` : ""} · posting {fmtWindow(o.campaign.launchFrom, o.campaign.launchTo)}
+        On <b className="text-white">{o.page.name}</b>{o.page.handle ? ` (@${o.page.handle})` : ""} · posting {o.campaign.postAt ? "at " : ""}{fmtWindow(o.campaign.launchFrom, o.campaign.launchTo, o.campaign.postAt)}
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -213,7 +213,7 @@ function RecordPost({ o, busy, onSubmit }: { o: CreatorOffer; busy: boolean; onS
       </p>
       <ol className="text-sm text-ink-3 list-decimal pl-5 flex flex-col gap-1">
         <li>Download the files above and copy the caption and hashtags.</li>
-        <li>Post on {o.page.name} between {fmtWindow(o.campaign.launchFrom, o.campaign.launchTo)}.</li>
+        <li>Post on {o.page.name} {o.campaign.postAt ? "at" : "between"} {fmtWindow(o.campaign.launchFrom, o.campaign.launchTo, o.campaign.postAt)}.</li>
         {o.campaign.songTrack && <li>Add the song <b className="text-white">{o.campaign.songTrack}</b> in the app.</li>}
         {o.userTags.length > 0 && <li>Tag {o.userTags.map((h) => `@${h}`).join(", ")}.</li>}
         {o.collaborators.length > 0 && <li>Invite {o.collaborators.map((h) => `@${h}`).join(", ")} as collaborators.</li>}

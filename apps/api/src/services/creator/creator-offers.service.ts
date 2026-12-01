@@ -1,6 +1,6 @@
 import { prisma, type Prisma } from "@dashmani/db";
 import { notifyStaffBell } from "../campaign/staff-bell";
-import { formatLabelFor, isPlatformPostUrl, platformPostLinkError, todayIST, type CampaignPlatform } from "@dashmani/shared";
+import { CREATOR_NO_ANSWER_REASON, formatLabelFor, isPlatformPostUrl, platformPostLinkError, todayIST, type CampaignPlatform } from "@dashmani/shared";
 import { AppError } from "../../middleware/error-handler";
 import { scrubSecrets } from "../../utils/token-crypto";
 import { campaignConfig } from "../campaign/config";
@@ -38,7 +38,7 @@ const MIN_RESPONSE_MS = 6 * 3600_000;
 const EXPIRE_BATCH = 50;
 const BOOKING_LIVE = ["approved", "publishing"];
 /** The decline reason the expiry job writes (the creator never answered). */
-const NO_ANSWER = "No answer in time";
+const NO_ANSWER = CREATOR_NO_ANSWER_REASON;
 /** A recorded link may still be corrected after the campaign settles (the client keeps the link). */
 const BOOKING_CORRECTABLE = ["approved", "publishing", "completed", "partially_published"];
 /** Answer-by reminder: sent once, this long before the deadline… */
@@ -594,7 +594,7 @@ async function alertStaffDeclined(rows: Array<{ bookingId: string; accountName: 
     await notifyStaffBell(
       bookingId,
       list.length === 1 ? "A creator post needs a refund or another page" : `${list.length} creator posts need a refund or another page`,
-      `${list.map((r) => `${r.accountName}: ${r.why}`).join("; ")}. Refund the post or arrange another page.`,
+      `${list.map((r) => `${r.accountName}: ${r.why}`).join("; ")}. The client sees the reason and may fix the caption and send it back; otherwise refund the post or arrange another page.`,
     );
   }
   try {

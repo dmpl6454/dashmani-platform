@@ -49,6 +49,8 @@ export interface CampaignItem {
   targetType?: string;
   /** Creator page, while the creator is deciding: when they have to answer by (ISO). */
   creatorRespondBy?: string | null;
+  /** A creator declined this post: their reason (null for older declines), or that they never answered. */
+  creatorDecline?: { reason: string | null; noAnswer: boolean } | null;
 }
 
 export interface Campaign {

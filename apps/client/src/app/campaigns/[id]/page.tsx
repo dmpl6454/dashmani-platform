@@ -12,6 +12,7 @@ import { useAuth } from "@/lib/auth";
 import { compact, mutateJson, previewUrl, renderFailed, renderPending, renderPendingCounts, rupees, useCampaign, useResults, PLATFORM_LABEL, type Campaign, type CampaignListRow } from "@/lib/campaign";
 import { AccountsStep, CreativeStep, InfoForm } from "../_steps";
 import { ItemTextRow } from "../_item-text";
+import { CreatorDeclined } from "../_declined";
 import { StepNav, STEPS, type Step } from "../_step-nav";
 import { Card, CampaignStatus, CreatorTag, ErrorBanner, ItemStatus, PlatformDot, fmtDate, fmtDateTime } from "../_ui";
 import { InvoiceList } from "@/components/invoice-list";
@@ -679,7 +680,7 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
           {showWindow && <p className="text-[12.5px] text-ink-3 mt-2">Goes live: {windowText}</p>}
           {declinedCount > 0 && ["approved", "publishing"].includes(c.status) && (
             <p className="text-[13px] text-attention mt-2">
-              {declinedCount === 1 ? "One creator couldn't take their post" : `${declinedCount} creators couldn't take their posts`} — our team will offer {declinedCount === 1 ? "it" : "them"} on another page or drop {declinedCount === 1 ? "it" : "them"}
+              {declinedCount === 1 ? "One creator couldn't take their post" : `${declinedCount} creators couldn't take their posts`} — see why under Your posts. Fix the caption and send {declinedCount === 1 ? "it" : "them"} back to the creator, or leave {declinedCount === 1 ? "it" : "them"} and our team will offer {declinedCount === 1 ? "it" : "them"} on another page or drop {declinedCount === 1 ? "it" : "them"}
               {paidOnline ? " (a dropped post is refunded)" : " (a dropped post isn't charged)"}. The rest of your campaign goes ahead.
             </p>
           )}
@@ -758,8 +759,15 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
 
       <Card title="Your posts" sub={live ? (results?.items ?? []).some((i) => i.metricsAvailable !== false) ? "Each post with its link once it's live. Views and likes appear after our next sync." : "Each post with its link once it's live." : undefined}>
         <ul className="divide-y divide-ink/5">
-          {(results?.items ?? c.items.map((i) => ({ ...i, metrics: null, metricsAvailable: undefined as boolean | undefined }))).map((i) => (
-            <li key={i.id} className="py-3 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
+          {(results?.items
+            // The results poll can lag the campaign (a post just sent back to its creator): the
+            // campaign's own item status is the fresher one.
+            ? results.items.map((r) => {
+                const f = c.items.find((x) => x.id === r.id);
+                return f ? { ...r, status: f.status, creatorRespondBy: f.creatorRespondBy ?? null } : r;
+              })
+            : c.items.map((i) => ({ ...i, metrics: null, metricsAvailable: undefined as boolean | undefined }))).map((i) => (
+            <li key={i.id} className="py-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-3">
               <div className="min-w-0 flex-1 flex items-center gap-2">
                 <PlatformDot platform={i.platform} />
                 <div className="min-w-0">
@@ -795,6 +803,10 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
                   </a>
                 )}
               </div>
+              {i.status === "creator_declined" && (() => {
+                const full = c.items.find((x) => x.id === i.id);
+                return full ? <div className="sm:basis-full w-full"><CreatorDeclined campaign={c} item={full} onSent={(n) => onChanged(n)} /></div> : null;
+              })()}
             </li>
           ))}
         </ul>

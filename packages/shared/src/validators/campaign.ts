@@ -438,6 +438,60 @@ export const campaignItemOverridesSchema = z
   });
 export type CampaignItemOverridesInput = z.infer<typeof campaignItemOverridesSchema>;
 
+/**
+ * A creator declined a post (2026-12-01): the client changes that account's caption / hashtags
+ * and sends it back to the same creator. Text only — the files and the printed text are fixed
+ * once the campaign is approved. caption null = the campaign's caption.
+ */
+export const campaignItemResendSchema = z
+  .object({
+    caption: safeString.pipe(z.string().max(CAMPAIGN_LIMITS.captionMax)).nullable(),
+    hashtags: z
+      .array(
+        z
+          .string()
+          .trim()
+          .transform((s) => s.replace(/^#/, ""))
+          .pipe(z.string().regex(HASHTAG_RE, "Hashtags use letters, numbers and _")),
+      )
+      .max(CAMPAIGN_LIMITS.hashtagsMax)
+      .optional()
+      .default([]),
+  })
+  .superRefine((v, ctx) => {
+    if (v.caption != null) {
+      if (countHashtags(v.caption, v.hashtags) > CAMPAIGN_LIMITS.hashtagsMax) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["hashtags"], message: "Instagram allows at most 30 hashtags" });
+      }
+      if (countMentions(v.caption) > CAMPAIGN_LIMITS.mentionsMax) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["caption"], message: "Instagram allows at most 20 @mentions" });
+      }
+    }
+  });
+export type CampaignItemResendInput = z.infer<typeof campaignItemResendSchema>;
+
+/** How many times a client may send one declined post back to its creator. */
+export const CREATOR_RESEND_MAX = 2;
+/** The decline reason the expiry job writes (the creator never answered). */
+export const CREATOR_NO_ANSWER_REASON = "No answer in time";
+/**
+ * From here on a creator's decline reason is shown to the brand (the creator is told so when they
+ * decline). Earlier reasons were written to our team only and stay hidden.
+ */
+export const DECLINE_REASON_SHARED_SINCE = new Date("2026-12-01T00:00:00Z");
+
+/**
+ * What the client sees of a creator's decline (2026-12-01): the creator's reason, so the brand
+ * can fix the post and send it back — only on a declined item, only for declines made since the
+ * creator was told the brand reads it, and "no answer" stays a flag, never a quote.
+ */
+export function clientDecline(i: { status: string; creatorDeclineReason?: string | null; creatorDecidedAt?: Date | string | null }) {
+  if (i.status !== "creator_declined") return null;
+  const noAnswer = i.creatorDeclineReason === CREATOR_NO_ANSWER_REASON;
+  const shared = !!i.creatorDecidedAt && new Date(i.creatorDecidedAt) >= DECLINE_REASON_SHARED_SINCE;
+  return { noAnswer, reason: !noAnswer && shared ? i.creatorDeclineReason ?? null : null };
+}
+
 export const campaignItemsSchema = z.object({
   rateCardIds: z.array(z.string().uuid()).min(1, "Pick at least one account").max(CAMPAIGN_LIMITS.itemsMax),
 });

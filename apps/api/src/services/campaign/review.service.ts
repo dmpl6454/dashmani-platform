@@ -16,6 +16,27 @@ import { CREATOR_ENGAGED_STATUSES, notifyCreatorsOfOffers, notifyCreatorsWithdra
 // per-item actions (mark posted with its link, mark failed, refund one item).
 
 const staff = (id: string) => ({ type: "staff" as const, id });
+const SYSTEM = { type: "system" as const };
+
+/**
+ * Owner decision (2026-12-01): a booking whose posts are ALL on creator pages skips our staff
+ * review — the creator who owns each page reviews it (WhatsApp, email, portal) and nothing is
+ * posted without their Approve. A booking with any of our own network pages still waits for
+ * staff. Called right after the booking reaches paid_pending_review (offline submit or the
+ * payment webhook). Returns true when it approved. Never throws.
+ */
+export async function autoApproveCreatorOnly(bookingId: string): Promise<boolean> {
+  try {
+    const items = await prisma.campaignBookingItem.findMany({ where: { bookingId }, select: { targetType: true } });
+    if (items.length === 0 || items.some((i) => i.targetType !== "creator_asset")) return false;
+    await approve(bookingId, null);
+    await logBookingEvent(bookingId, SYSTEM, "Creator pages only — sent straight to the creators for their approval (no staff review)");
+    return true;
+  } catch (e) {
+    console.error(`[campaign] auto-approve of ${bookingId} failed — it stays in the staff queue:`, e instanceof Error ? e.message : e);
+    return false;
+  }
+}
 const ymd = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 
 const QUEUE_ORDER = ["paid_pending_review", "approved", "publishing", "changes_requested", "partially_published", "awaiting_payment", "completed", "rejected", "refunded"];
@@ -193,14 +214,19 @@ export async function getBookingForStaff(id: string) {
   };
 }
 
-export async function approve(id: string, staffId: string) {
+/**
+ * staffId null = approved by the system: a booking on creator pages only goes straight to its
+ * creators (autoApproveCreatorOnly) — the creator who owns the page is the reviewer.
+ */
+export async function approve(id: string, staffId: string | null) {
+  const by = staffId ? staff(staffId) : SYSTEM;
   // Phase 2: items the API can publish are queued for the launch day; everything else (and
   // everything while CAMPAIGN_PUBLISH_ENABLED is off) is posted by our team, as in Phase 1.
   const plan = await planPublishing(id);
   let offered: OfferedItem[] = [];
   let creatorToStaff: Array<{ accountName: string; reason: string }> = [];
   await prisma.$transaction(async (tx) => {
-    await transitionBooking(id, ["paid_pending_review"], "approved", staff(staffId), {
+    await transitionBooking(id, ["paid_pending_review"], "approved", by, {
       tx,
       data: { approvedAt: new Date(), reviewedById: staffId, reviewNote: null },
     });
@@ -220,10 +246,10 @@ export async function approve(id: string, staffId: string) {
     await tx.campaignBookingItem.updateMany({ where: { bookingId: id, status: "pending" }, data: { status: "manual_pending" } });
   });
   for (const p of plan.filter((x) => !x.auto)) {
-    await logBookingEvent(id, staff(staffId), `Post by hand on ${p.accountName}: ${p.reason}`);
+    await logBookingEvent(id, by, `Post by hand on ${p.accountName}: ${p.reason}`);
   }
-  for (const o of offered) await logBookingEvent(id, staff(staffId), `Offered to the creator: ${o.accountName}`);
-  for (const c of creatorToStaff) await logBookingEvent(id, staff(staffId), `Creator page unavailable — ${c.accountName}: ${c.reason}`);
+  for (const o of offered) await logBookingEvent(id, by, `Offered to the creator: ${o.accountName}`);
+  for (const c of creatorToStaff) await logBookingEvent(id, by, `Creator page unavailable — ${c.accountName}: ${c.reason}`);
   if (creatorToStaff.length) {
     void notifyStaffBell(
       id,

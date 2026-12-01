@@ -882,6 +882,12 @@ A review that drove the client portal, the creator portal and the staff side as 
 - Client "Your posts" overlays each row's status from the campaign itself (the results poll can lag a send-back).
 - Tests: `creator-marketplace.test.ts` "decline reason → the client fixes the post…" (4), `creator-whatsapp.test.ts` (reminder, short reason, sent-back = new request). Driven in a browser locally (reason shown, own caption, send back → "Creator confirming" without a reload, 375 px).
 
+### Creator-page bookings skip staff review; WhatsApp requests go out at once (2026-12-01, owner decision, no DDL)
+
+- **A booking whose posts are ALL on creator pages is approved by the system the moment it reaches `paid_pending_review`** (offline submit in `payment.service` checkout, or the Razorpay webhook) — `autoApproveCreatorOnly()` (review.service) → `approve(id, null)` (system actor, `reviewedById` null) → offered to each creator, who is the reviewer. Event "Creator pages only — sent straight to the creators…". No staff "to review" email; offline submits skip the "submitted for review" email (the client gets "approved"); online payments still get the receipt email. ⚠️ A booking with ANY of our own pages (meta_asset / social_account) still waits for staff. Never throws: a failure leaves it in the staff queue.
+- **WhatsApp booking requests are sent the moment they are queued** (`kickSend` in creator-whatsapp.service, off the request path; if a pass is running, one more runs after it). Before, the minute tick meant a creator who accepted in the portal within seconds never got the WhatsApp request (Jaimish, 2026-12-01). `WHATSAPP_SEND_ON_QUEUE=0` turns it off (the WhatsApp tests do, and drive the tick themselves).
+- Tests: `creator-marketplace.test.ts` "creator pages only: submitting sends it straight to the creator…" (red-green checked), the two checkout tests now expect `approved`; `creator-whatsapp.test.ts` "sends the request the moment it is offered".
+
 ## Creator portal (creators.digitalsukoon.com) — Phase A
 
 **What it is.** Creators and publishers anywhere sign up on `apps/creators`, connect their Facebook Pages / Instagram professional accounts with Facebook Login, and submit for review; our staff approve them in the internal portal (`/creators`, `/creators/[id]`). Phase A is accounts + connection + vetting only — **no bookings, offers, prices or payouts yet**.

@@ -488,3 +488,77 @@ export async function creatorGoogleSignIn(input: {
   if (await signupAlertBudgetLeft()) alertNewCreator(creator, "Continue with Google");
   return { kind: "session", created: true, session: await issueCreatorSession(creator) };
 }
+
+// ── Continue with WhatsApp (creator-whatsapp-signin.ts) ─────────────────────────────────────
+
+const WA_NUMBER_MOVED = () =>
+  new AppError(409, "WA_SIGNIN_EXPIRED", "This WhatsApp number changed accounts meanwhile. Tap Continue with WhatsApp to start again.");
+
+/**
+ * The number on a finished WhatsApp sign-in belongs to an account: sign in to it — re-checked
+ * here, since the number may have moved to another account (Settings → Connect) or the account
+ * been closed while the browser was polling.
+ */
+export async function creatorWhatsappSession(creatorId: string, number: string) {
+  const c = await prisma.creator.findUnique({ where: { id: creatorId } });
+  if (!c || c.whatsappNumber !== number) throw WA_NUMBER_MOVED();
+  if (c.status === "closed") throw ACCOUNT_CLOSED();
+  return issueCreatorSession(c);
+}
+
+/**
+ * A new account for a number WhatsApp just verified. ⚠️ Like creatorSignup it can never take
+ * over an existing account: an email already in use is a 409 and nothing is written. The email
+ * is NOT verified (WhatsApp proved the number, not the address) — the usual confirmation link
+ * goes out. The password is unusable ("Forgot password" sets one). `bookingRequests` is the
+ * creator's opt-in to booking requests on WhatsApp.
+ */
+export async function creatorWhatsappSignup(data: {
+  number: string;
+  name: string;
+  email: string;
+  country?: string;
+  bookingRequests: boolean;
+}) {
+  const email = data.email.trim().toLowerCase();
+  if (await findCreatorByEmail(email)) {
+    throw new AppError(
+      409,
+      "EMAIL_EXISTS",
+      "There's already an account with this email. Sign in with it (email or Google), then connect WhatsApp in Settings.",
+    );
+  }
+  if (await prisma.creator.findUnique({ where: { whatsappNumber: data.number }, select: { id: true } })) throw WA_NUMBER_MOVED();
+
+  const now = new Date();
+  let creator: Creator;
+  try {
+    creator = await prisma.creator.create({
+      data: {
+        email,
+        passwordHash: await hash(crypto.randomBytes(32).toString("hex"), BCRYPT_ROUNDS),
+        name: data.name,
+        country: data.country ?? null,
+        whatsappNumber: data.number,
+        whatsappOptInAt: data.bookingRequests ? now : null,
+        status: "draft",
+        termsVersion: creatorConfig.termsVersion(),
+        termsAcceptedAt: now,
+        adultConfirmedAt: now,
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const target = String(err?.meta?.target ?? "");
+      if (target.includes("whatsapp")) throw WA_NUMBER_MOVED();
+      throw EMAIL_EXISTS();
+    }
+    throw err;
+  }
+  if (await creatorEmailBudgetLeft()) {
+    const token = await issueEmailToken(creator.id, "verify_email");
+    sendVerifyEmail(creator, token);
+  }
+  if (await signupAlertBudgetLeft()) alertNewCreator(creator, "Continue with WhatsApp");
+  return issueCreatorSession(creator);
+}

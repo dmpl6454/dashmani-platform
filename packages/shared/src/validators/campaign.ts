@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { safeString, isHttpUrl, HTTP_URL_MESSAGE } from "../utils/sanitize";
-import { todayIST } from "../utils/date";
+import { addDaysIST, dateToIST, todayIST } from "../utils/date";
 
 // Self-serve campaign booking (client portal "Start a campaign"). Shared by the API (input
 // validation) and the client / internal portals (forms). Import this module BY PATH from the
@@ -224,16 +224,90 @@ const handle = z
 
 // ── Schemas ─────────────────────────────────────────────────────────────────────
 
+// ── When the posts go live (owner ask, 2026-11-30) ─────────────────────────────
+/**
+ * now      = post as soon as our team approves the campaign;
+ * schedule = post at one exact time the client picks (postAt);
+ * window   = any time between two dates (the original form; every booking before this has it).
+ */
+export const POST_TIMINGS = ["now", "schedule", "window"] as const;
+export type PostTiming = (typeof POST_TIMINGS)[number];
+/** "Post now" keeps a short window open behind it, so the late-post alert and the creators' "post
+ *  between" still have dates; it is re-anchored on today at submission. */
+export const POST_NOW_WINDOW_DAYS = 3;
+/** A scheduled time must be at least this far ahead when it is saved. */
+export const POST_SCHEDULE_MIN_LEAD_MIN = 30;
+
+/** The stored dates for a timing: "now" → today … +3 days; "schedule" → the IST day of postAt. */
+export function postingDates(
+  v: { postTiming?: PostTiming | null; postAt?: string | Date | null; launchFrom?: string | null; launchTo?: string | null },
+  now = new Date(),
+): { postTiming: PostTiming; postAt: Date | null; launchFrom: string; launchTo: string } {
+  const timing = v.postTiming ?? "window";
+  if (timing === "now") {
+    const today = dateToIST(now);
+    return { postTiming: "now", postAt: null, launchFrom: today, launchTo: addDaysIST(today, POST_NOW_WINDOW_DAYS) };
+  }
+  if (timing === "schedule") {
+    const at = v.postAt instanceof Date ? v.postAt : new Date(String(v.postAt));
+    const day = dateToIST(at);
+    return { postTiming: "schedule", postAt: at, launchFrom: day, launchTo: day };
+  }
+  return { postTiming: "window", postAt: null, launchFrom: String(v.launchFrom), launchTo: String(v.launchTo) };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "5 Dec, 6:00 pm" in IST — fixed English, never toLocale* (same on server, browsers and emails). */
+export function fmtIstMoment(at: string | Date): string {
+  const d = new Date(new Date(at).getTime() + 5.5 * 3600_000);
+  const h = d.getUTCHours();
+  const m = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}, ${h % 12 || 12}:${m} ${h < 12 ? "am" : "pm"}`;
+}
+const fmtYmd = (ymd: string) => `${Number(ymd.slice(8, 10))} ${MONTHS[Number(ymd.slice(5, 7)) - 1]}`;
+
+/**
+ * One line for when a campaign posts: "As soon as it's approved", "5 Dec, 6:00 pm IST" or
+ * "5 Dec – 12 Dec". null when no dates are set yet.
+ */
+export function postingWhen(b: { postTiming?: string | null; postAt?: string | Date | null; launchFrom?: string | null; launchTo?: string | null }): string | null {
+  if (b.postTiming === "now") return "As soon as it's approved";
+  if (b.postTiming === "schedule" && b.postAt) return `${fmtIstMoment(b.postAt)} IST`;
+  if (!b.launchFrom || !b.launchTo) return null;
+  return b.launchFrom === b.launchTo ? fmtYmd(b.launchFrom) : `${fmtYmd(b.launchFrom)} – ${fmtYmd(b.launchTo)}`;
+}
+
 export const campaignInfoSchema = z
   .object({
     name: safeString.pipe(z.string().min(2, "Give the campaign a name").max(200)),
     brand: safeString.pipe(z.string().min(2, "Enter the brand").max(200)),
     objective: safeString.pipe(z.string().max(2000)).optional().nullable(),
     campaignType: z.enum(CAMPAIGN_TYPES).optional().default("brand"),
-    launchFrom: z.string().regex(YMD_RE, "Pick a start date"),
-    launchTo: z.string().regex(YMD_RE, "Pick an end date"),
+    postTiming: z.enum(POST_TIMINGS).optional().default("window"),
+    /** ISO instant (schedule only). */
+    postAt: z.string().datetime({ offset: true, message: "Pick a date and time" }).optional().nullable(),
+    launchFrom: z.string().regex(YMD_RE, "Pick a start date").optional().nullable(),
+    launchTo: z.string().regex(YMD_RE, "Pick an end date").optional().nullable(),
   })
   .superRefine((v, ctx) => {
+    if (v.postTiming === "now") return;
+    if (v.postTiming === "schedule") {
+      if (!v.postAt) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["postAt"], message: "Pick the date and time to post" });
+        return;
+      }
+      const at = Date.parse(v.postAt);
+      if (at < Date.now() + POST_SCHEDULE_MIN_LEAD_MIN * 60_000) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["postAt"], message: `Pick a time at least ${POST_SCHEDULE_MIN_LEAD_MIN} minutes from now` });
+      } else if (daysBetween(todayIST(), dateToIST(new Date(at))) > CAMPAIGN_LIMITS.launchWindowMaxDays) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["postAt"], message: `Pick a time within the next ${CAMPAIGN_LIMITS.launchWindowMaxDays} days` });
+      }
+      return;
+    }
+    if (!v.launchFrom || !v.launchTo) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [v.launchFrom ? "launchTo" : "launchFrom"], message: v.launchFrom ? "Pick an end date" : "Pick a start date" });
+      return;
+    }
     if (v.launchFrom < todayIST()) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["launchFrom"], message: "The start date can't be in the past" });
     }
@@ -363,6 +437,60 @@ export const campaignItemOverridesSchema = z
     }
   });
 export type CampaignItemOverridesInput = z.infer<typeof campaignItemOverridesSchema>;
+
+/**
+ * A creator declined a post (2026-12-01): the client changes that account's caption / hashtags
+ * and sends it back to the same creator. Text only — the files and the printed text are fixed
+ * once the campaign is approved. caption null = the campaign's caption.
+ */
+export const campaignItemResendSchema = z
+  .object({
+    caption: safeString.pipe(z.string().max(CAMPAIGN_LIMITS.captionMax)).nullable(),
+    hashtags: z
+      .array(
+        z
+          .string()
+          .trim()
+          .transform((s) => s.replace(/^#/, ""))
+          .pipe(z.string().regex(HASHTAG_RE, "Hashtags use letters, numbers and _")),
+      )
+      .max(CAMPAIGN_LIMITS.hashtagsMax)
+      .optional()
+      .default([]),
+  })
+  .superRefine((v, ctx) => {
+    if (v.caption != null) {
+      if (countHashtags(v.caption, v.hashtags) > CAMPAIGN_LIMITS.hashtagsMax) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["hashtags"], message: "Instagram allows at most 30 hashtags" });
+      }
+      if (countMentions(v.caption) > CAMPAIGN_LIMITS.mentionsMax) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["caption"], message: "Instagram allows at most 20 @mentions" });
+      }
+    }
+  });
+export type CampaignItemResendInput = z.infer<typeof campaignItemResendSchema>;
+
+/** How many times a client may send one declined post back to its creator. */
+export const CREATOR_RESEND_MAX = 2;
+/** The decline reason the expiry job writes (the creator never answered). */
+export const CREATOR_NO_ANSWER_REASON = "No answer in time";
+/**
+ * From here on a creator's decline reason is shown to the brand (the creator is told so when they
+ * decline). Earlier reasons were written to our team only and stay hidden.
+ */
+export const DECLINE_REASON_SHARED_SINCE = new Date("2026-12-01T00:00:00Z");
+
+/**
+ * What the client sees of a creator's decline (2026-12-01): the creator's reason, so the brand
+ * can fix the post and send it back — only on a declined item, only for declines made since the
+ * creator was told the brand reads it, and "no answer" stays a flag, never a quote.
+ */
+export function clientDecline(i: { status: string; creatorDeclineReason?: string | null; creatorDecidedAt?: Date | string | null }) {
+  if (i.status !== "creator_declined") return null;
+  const noAnswer = i.creatorDeclineReason === CREATOR_NO_ANSWER_REASON;
+  const shared = !!i.creatorDecidedAt && new Date(i.creatorDecidedAt) >= DECLINE_REASON_SHARED_SINCE;
+  return { noAnswer, reason: !noAnswer && shared ? i.creatorDeclineReason ?? null : null };
+}
 
 export const campaignItemsSchema = z.object({
   rateCardIds: z.array(z.string().uuid()).min(1, "Pick at least one account").max(CAMPAIGN_LIMITS.itemsMax),

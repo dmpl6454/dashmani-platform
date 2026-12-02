@@ -63,8 +63,10 @@ export async function refreshCreatorMetrics(opts?: { budget?: CallBudget; now?: 
   const startUsed = budget.used;
   const now = opts?.now ?? new Date();
 
-  const assets = await prisma.creatorAsset.findMany({
+  const rows = await prisma.creatorAsset.findMany({
     where: {
+      // Pages added by link have no Meta token: their numbers come from the link check instead.
+      source: "meta",
       disconnectedAt: null,
       creator: { status: { not: "closed" } },
       connection: { revokedAt: null, userTokenEnc: { not: null }, status: { notIn: ["REVOKED", "NEEDS_REAUTH"] } },
@@ -82,6 +84,7 @@ export async function refreshCreatorMetrics(opts?: { budget?: CallBudget; now?: 
       connection: { select: { userTokenEnc: true } },
     },
   });
+  const assets = rows.flatMap((a) => (a.connectionId && a.connection ? [{ ...a, connectionId: a.connectionId, connection: a.connection }] : []));
   /** Connections Meta refused this run (code 190): their remaining pages are skipped. */
   const lapsed = new Set<string>();
   // Meta refused the token (code 190). It is the CONNECTION that lapsed when the token was the

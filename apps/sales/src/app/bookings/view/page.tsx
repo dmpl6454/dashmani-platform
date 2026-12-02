@@ -10,6 +10,7 @@ import { useBooking } from "@/lib/hooks";
 import { apiFetch, fetcher } from "@/lib/api";
 import { errorSentence } from "@/lib/messages";
 import { fmtDate } from "@/lib/format";
+import { postingWhen } from "@dashmani/shared/src/validators/campaign";
 import { companyName, useCompany } from "@/lib/company";
 import type { BookingDetail, Invoice } from "@/lib/sales-types";
 import type { PortalDirectory } from "@/lib/types";
@@ -21,7 +22,7 @@ import { LoadError, Loading, Money, PageHead, StatusPill, Toast, platformLabel, 
 function projectHref(b: BookingDetail): string {
   const lines = [
     `Campaign booking for ${b.brand}.`,
-    b.launchFrom ? `Posting window: ${fmtDate(b.launchFrom)} – ${fmtDate(b.launchTo)}.` : "",
+    postingWhen(b) ? `Goes live: ${postingWhen(b)}.` : "",
     `Booking: ${typeof window === "undefined" ? "" : window.location.origin}/bookings/view?id=${b.id}`,
   ].filter(Boolean);
   const qs = new URLSearchParams({ new: "1", clientId: b.client.id, title: b.name, description: lines.join("\n") });
@@ -68,7 +69,7 @@ function BookingView() {
         <section className="card p-4 text-sm grid gap-2">
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Client</div><Link href={`/clients/view?id=${b.client.id}`} className="font-bold hover:text-indigo-light">{b.client.billingProfile?.legalName ?? b.client.companyName}</Link><div className="text-ink-3 text-xs">{b.client.contactName ? `${b.client.contactName} · ` : ""}{b.client.email || "no email yet"}{b.client.billingProfile?.gstin ? ` · GSTIN ${b.client.billingProfile.gstin}` : " · no GSTIN on file"}</div></div>
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Campaign</div>{titleCase(b.campaignType)}{b.format ? ` · ${titleCase(b.format)}` : ""}{b.audioIntegration ? ` · song${b.audioTrack ? `: ${b.audioTrack}` : ""}` : ""}</div>
-          <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Posting window</div>{b.launchFrom ? `${fmtDate(b.launchFrom)} – ${fmtDate(b.launchTo)}` : "—"}</div>
+          <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Goes live</div>{postingWhen(b) ?? "—"}</div>
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Payment</div>{b.paidOnline ? "Paid online (Razorpay)" : "Collected offline — not paid online"}</div>
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Submitted</div>{fmtDate(b.submittedAt ?? b.createdAt)}{b.approvedAt ? ` · approved ${fmtDate(b.approvedAt)}` : ""}</div>
           {b.reviewNote && <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Review note</div>{b.reviewNote}</div>}

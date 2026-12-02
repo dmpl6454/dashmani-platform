@@ -6,6 +6,7 @@ import {
   campaignCreativeSchema,
   campaignItemsSchema,
   campaignItemOverridesSchema,
+  campaignItemResendSchema,
   campaignUploadInitSchema,
 } from "@dashmani/shared";
 import { authenticateClient } from "../middleware/client-auth";
@@ -18,6 +19,7 @@ import * as media from "../services/campaign/media.service";
 import * as payment from "../services/campaign/payment.service";
 import { getCatalogue } from "../services/campaign/rate-card.service";
 import { getResults } from "../services/campaign/delivery.service";
+import { resendToCreator } from "../services/campaign/creator-resend.service";
 import { renderIdOfVariant, signedMediaPath, verifyMediaSignature } from "../services/campaign/media-url";
 import { renderPath } from "../services/campaign/media.service";
 import { getClientInvoice, listClientInvoices } from "../services/sales/client-invoices.service";
@@ -116,6 +118,11 @@ router.put("/client/campaigns/:id/items", authenticateClient, validate(campaignI
 /** Per-account caption / hashtags / overlay (null = the campaign's). */
 router.put("/client/campaigns/:id/items/:itemId/text", authenticateClient, validate(campaignItemOverridesSchema), asyncHandler(async (req, res) => {
   return success(res, await booking.updateItemOverrides(clientId(req), req.params.id, req.params.itemId, req.body));
+}));
+
+/** A creator declined this post: change its caption / hashtags and send it back to the creator. */
+router.post("/client/campaigns/:id/items/:itemId/resend", authenticateClient, validate(campaignItemResendSchema), asyncHandler(async (req, res) => {
+  return success(res, await resendToCreator(clientId(req), req.params.id, req.params.itemId, req.body));
 }));
 
 /** Signed preview URLs of the files ONE account will post (its own render when customised). */

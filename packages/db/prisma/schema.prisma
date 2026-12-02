@@ -2623,6 +2623,11 @@ model CampaignBooking {
   /// IST calendar days (YYYY-MM-DD semantics; stored as DATE).
   launchFrom       DateTime? @map("launch_from") @db.Date
   launchTo         DateTime? @map("launch_to") @db.Date
+  /// now | schedule | window (null = window, every booking before 2026-11-30). now = post as soon as
+  /// staff approve; schedule = post at postAt; window = any time between launchFrom and launchTo.
+  postTiming       String?   @map("post_timing") @db.VarChar(8)
+  /// The exact go-live instant the client picked (schedule only).
+  postAt           DateTime? @map("post_at")
   format           String?   @db.VarChar(16) // reel | story | post | carousel
   caption          String?   @db.Text
   hashtags         String[]  @default([])
@@ -3005,9 +3010,20 @@ model CreatorConnection {
 model CreatorAsset {
   id                 String    @id @default(uuid())
   creatorId          String    @map("creator_id")
-  connectionId       String    @map("connection_id")
-  /// facebook_page | instagram_account
+  /// The Facebook connection it came from; null for a page added by link (source "link").
+  connectionId       String?   @map("connection_id")
+  /// facebook_page | instagram_account | youtube_channel | x_account
   kind               String    @db.VarChar(20)
+  /// How it was added: "meta" (Facebook login) or "link" (profile link + a code in the bio, 2026-11-30).
+  source             String    @default("meta") @db.VarChar(8)
+  /// Link pages: the profile link the creator gave, and the code they put in their bio.
+  profileUrl         String?   @map("profile_url") @db.VarChar(300)
+  verifyCode         String?   @map("verify_code") @db.VarChar(16)
+  /// Link pages: ownership proven (bio code read by us, or an X page checked by staff).
+  verifiedAt         DateTime? @map("verified_at")
+  /// Staff user who verified an X page by hand (null when we read the code ourselves).
+  verifiedById       String?   @map("verified_by_id") @db.VarChar(36)
+  verifyError        String?   @map("verify_error") @db.VarChar(300)
   metaId             String    @map("meta_id")
   name               String
   username           String?
@@ -3027,7 +3043,8 @@ model CreatorAsset {
   reach28d           BigInt?   @map("reach_28d")
   metricsFetchedAt   DateTime? @map("metrics_fetched_at")
   metricsError       String?   @map("metrics_error") @db.VarChar(300)
-  /// A meta_assets.id when this page is already on OUR network (never bookable as a creator page).
+  /// When this page is already on OUR network (never bookable as a creator page): a meta_assets.id
+  /// (Facebook / Instagram), or a social_accounts.id (YouTube / X, matched by channel id or handle).
   networkDuplicateOf String?   @map("network_duplicate_of")
   /// Staff switch: offered for booking (Phase B). Off until staff turn it on.
   enabled            Boolean   @default(false)
@@ -3038,7 +3055,7 @@ model CreatorAsset {
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
   creator    Creator            @relation(fields: [creatorId], references: [id], onDelete: Cascade)
-  connection CreatorConnection  @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  connection CreatorConnection? @relation(fields: [connectionId], references: [id], onDelete: Cascade)
   prices     CreatorPagePrice[]
 
   @@unique([kind, metaId])

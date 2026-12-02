@@ -75,7 +75,8 @@ async function connectionPayload(creatorId: string) {
   const [conn, assets] = await Promise.all([
     prisma.creatorConnection.findFirst({ where: { creatorId, revokedAt: null }, orderBy: { createdAt: "desc" } }),
     prisma.creatorAsset.findMany({
-      where: { creatorId },
+      // Pages added by link have their own list (GET /creator/pages/links).
+      where: { creatorId, source: "meta" },
       orderBy: [{ disconnectedAt: { sort: "asc", nulls: "first" } }, { kind: "asc" }, { name: "asc" }],
     }),
   ]);

@@ -229,10 +229,13 @@ export function AuthTabs({ active, signInHref, signUpHref }: {
   active: "signin" | "signup"; signInHref: string; signUpHref: string;
 }) {
   return (
-    <nav className="auth-chips" aria-label="Account">
-      <Link href={signInHref} aria-current={active === "signin" ? "page" : undefined} className="auth-chip">Sign in</Link>
-      <Link href={signUpHref} aria-current={active === "signup" ? "page" : undefined} className="auth-chip">Create account</Link>
-    </nav>
+    // One line, not two chips (owner, 2026-12-01): the page's own button is the only "Create
+    // account" / "Sign in"; this just points to the other page.
+    <p className="auth-switch">
+      {active === "signup"
+        ? (<>Already have an account? <Link href={signInHref} className="auth-link">Sign in</Link></>)
+        : (<>New here? <Link href={signUpHref} className="auth-link">Create an account</Link></>)}
+    </p>
   );
 }
 
@@ -319,6 +322,7 @@ export function AuthStyles() {
       .auth-tile.on.hot span { color: var(--accent-deep); }
       @media (max-width: 899px) { .auth-tiles { grid-template-columns: repeat(8, minmax(0, 1fr)); } .auth-tile:nth-child(n + 33) { display: none; } }
 
+      .auth-switch { font-size: 14px; color: var(--muted); margin: 0; }
       .auth-chips { display: flex; flex-wrap: wrap; gap: 8px; }
       .auth-chip {
         font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; padding: 10px 14px;
@@ -389,6 +393,21 @@ export function AuthStyles() {
       .auth-google-profile { margin-top: 18px; }
       .auth-google-hello { font-size: 14px; line-height: 1.55; color: var(--text-2); margin: 0; }
       .auth-google-hello strong { color: #fff; overflow-wrap: anywhere; }
+      .auth-wa { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+      .auth-wa-btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 44px;
+        font: inherit; font-size: 15px; font-weight: 800; cursor: pointer;
+        color: #062a14; background: #25d366; border: 1px solid transparent; border-radius: 0; padding: 12px 20px;
+      }
+      .auth-wa-btn:hover:not(:disabled) { background: #1ebe5a; }
+      .auth-wa-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+      .auth-wa-btn:disabled { opacity: 0.6; cursor: progress; }
+      .auth-wa-panel { margin-top: 0; }
+      .auth-wa-head { font-size: 18px; font-weight: 800; color: #fff; margin: 0; }
+      .auth-wa-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.5; color: var(--text-2); }
+      .auth-wa-steps code { font-family: inherit; font-weight: 800; color: #fff; background: rgba(255,255,255,0.08); padding: 1px 6px; overflow-wrap: anywhere; }
+      .auth-wa-wait { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-2); margin: 0; }
+      .auth-wa a.auth-btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; text-decoration: none; }
 
       .auth-meter { display: flex; gap: 3px; height: 4px; }
       .auth-meter span { flex: 1; background: var(--dim); transition: background-color .3s; }

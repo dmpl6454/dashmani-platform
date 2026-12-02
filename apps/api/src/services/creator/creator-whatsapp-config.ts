@@ -27,6 +27,12 @@ export const whatsappConfig = {
   videoTemplate: () => process.env.WHATSAPP_OFFER_TEMPLATE_VIDEO || "creator_booking_video",
   imageTemplate: () => process.env.WHATSAPP_OFFER_TEMPLATE_IMAGE || "creator_booking_image",
   templateLang: () => process.env.WHATSAPP_TEMPLATE_LANG || "en",
+  /**
+   * Send a request the moment it is queued instead of at the next minute's tick (2026-12-01: a
+   * creator accepted in the portal 14 s after the offer and the WhatsApp request was skipped).
+   * The minute tick still retries anything this misses. "0" turns it off (tests drive the tick).
+   */
+  sendOnQueue: () => process.env.WHATSAPP_SEND_ON_QUEUE !== "0",
   /** Offers sent per worker tick (the tick runs every minute; each may run one small ffmpeg job). */
   batch: () => envNum("WHATSAPP_SEND_BATCH", 3, 1),
   /** How long a creator has to send the reason after tapping Decline before it is saved without one. */
@@ -54,6 +60,8 @@ export function whatsappSummary(c: { whatsappNumber: string | null; whatsappOptI
     available: whatsappConfig.enabled() && !!whatsappConfig.displayNumber(),
     connected: !!c.whatsappNumber && !!c.whatsappOptInAt,
     numberHint: c.whatsappOptInAt ? whatsappHint(c.whatsappNumber) : null,
+    /** The verified number "Continue with WhatsApp" signs in with (kept after requests stop). */
+    signInHint: whatsappHint(c.whatsappNumber),
   };
 }
 

@@ -1,5 +1,5 @@
 import { prisma } from "@dashmani/db";
-import { canonicalKey, CAMPAIGN_TYPE_LABELS, formatLabelFor, formatPaise, LIVE_ITEM_STATUSES, SETTLED_ITEM_STATUSES, type CampaignType, type ItemStatus } from "@dashmani/shared";
+import { canonicalKey, CAMPAIGN_TYPE_LABELS, clientDecline, fmtIstMoment, formatLabelFor, formatPaise, LIVE_ITEM_STATUSES, SETTLED_ITEM_STATUSES, type CampaignType, type ItemStatus } from "@dashmani/shared";
 import { sendEmail, notifyAdminByEmail } from "../email.service";
 import { campaignConfig } from "./config";
 import { teamEmailRecipients } from "../client-team.service";
@@ -67,6 +67,8 @@ async function bookingWithClient(bookingId: string) {
       audioTrack: true,
       launchFrom: true,
       launchTo: true,
+      postTiming: true,
+      postAt: true,
       client: { select: { id: true, email: true, contactName: true, companyName: true } },
       items: {
         orderBy: { createdAt: "asc" },
@@ -209,9 +211,10 @@ ${pb.deliveredAt ? "" : `<p style="color:#777">We'll send every link together on
 export async function sendCreatorDeclinedEmail(itemId: string, why: "declined" | "expired"): Promise<boolean> {
   const item = await prisma.campaignBookingItem.findUnique({
     where: { id: itemId },
-    select: { bookingId: true, status: true, accountName: true, accountHandle: true, platform: true, format: true, pricePaise: true },
+    select: { bookingId: true, status: true, accountName: true, accountHandle: true, platform: true, format: true, pricePaise: true, creatorDeclineReason: true, creatorDecidedAt: true },
   });
   if (!item || item.status !== "creator_declined") return false;
+  const decline = clientDecline(item);
   const b = await bookingWithClient(item.bookingId);
   if (!b) return false;
   const where = item.accountHandle ? `${item.accountName} (@${item.accountHandle})` : item.accountName;
@@ -219,7 +222,9 @@ export async function sendCreatorDeclinedEmail(itemId: string, why: "declined" |
   const html = shell(`A creator couldn't take one of your posts`, `
 <p>Hi ${esc(b.client.contactName)},</p>
 <p>The creator behind <strong>${esc(where)}</strong> ${why === "expired" ? "didn't answer in time" : "couldn't take"} the ${esc(formatLabelFor(item.platform, item.format))} booked in <strong>${esc(b.name)}</strong>, so it won't be posted on that page.</p>
-<p>Our team will get in touch to offer the post on another page, or drop it. ${
+${decline?.reason ? `<p>The creator's reason:</p><blockquote style="margin:0 0 16px;padding:12px 16px;border-left:3px solid #c2410c;background:#fff7ed">${esc(decline.reason)}</blockquote>
+<p>You can change the caption and hashtags for this page and send it back to the creator from your campaign page. Otherwise our team will offer the post on another page, or drop it.</p>` : `<p>You can send it back to the creator from your campaign page (with a new caption if you like). Otherwise our team will offer the post on another page, or drop it.</p>`}
+<p>${
     paidOnline
       ? `If it is dropped, the amount for that post (${esc(formatPaise(item.pricePaise))} plus its GST) is refunded to your original payment method.`
       : `If it is dropped, you won't be charged for it — the final amount is confirmed with you before payment.`
@@ -257,7 +262,11 @@ export async function sendStatusEmail(bookingId: string, kind: "paid" | "approve
       subject: `Approved: ${b.name}`,
       title: "Your campaign is approved",
       body: `<p><strong>${esc(b.name)}</strong> is approved and scheduled. You'll get an email with the link as each post goes live.</p>${
-        b.launchFrom && b.launchTo ? `<p>Your go-live window is ${esc(dateOnly(b.launchFrom))} – ${esc(dateOnly(b.launchTo))}.</p>` : ""
+        b.postTiming === "now"
+          ? "<p>We're posting them now.</p>"
+          : b.postTiming === "schedule" && b.postAt
+            ? `<p>The posts are set to go live at ${esc(fmtIstMoment(b.postAt))} IST.</p>`
+            : b.launchFrom && b.launchTo ? `<p>Your go-live window is ${esc(dateOnly(b.launchFrom))} – ${esc(dateOnly(b.launchTo))}.</p>` : ""
       }`,
     },
     changes_requested: {

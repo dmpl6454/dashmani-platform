@@ -30,8 +30,8 @@ import { invalidateCatalogueCache } from "../src/services/campaign/rate-card.ser
 import { creatorNote, expireCreatorOffers, remindCreatorOffers, BRIEF_SHARED_SINCE, respondByFor } from "../src/services/creator/creator-offers.service";
 import { creatorClientPricePaise } from "@dashmani/shared/src/validators/creator";
 import { purgeCreatorPageData } from "../src/cron/creator.cron";
-import { alertPassedWindows, listQueue } from "../src/services/campaign/review.service";
-import { todayIST } from "@dashmani/shared";
+import { alertPassedWindows, autoApproveCreatorOnly, listQueue } from "../src/services/campaign/review.service";
+import { todayIST, clientDecline, CREATOR_RESEND_MAX } from "@dashmani/shared";
 import { generateToken, generateClientToken, generateCreatorToken, createTestRole } from "./helpers";
 
 // ── Fake Graph API ───────────────────────────────────────────────────────────────────────────
@@ -367,8 +367,10 @@ describe("creator marketplace", () => {
       expect(item).toMatchObject({ pricePaise: 450_000, creatorPayoutPaise: 300_000 });
 
       await setCreatorPrice(900_000);
-      expect((await prisma.campaignBooking.findUniqueOrThrow({ where: { id: b.id } })).status).toBe("paid_pending_review");
-      expect((await approve(b.id)).status).toBe(200);
+      // Creator pages only: no staff review — it went straight to the creator (2026-12-01).
+      expect((await prisma.campaignBooking.findUniqueOrThrow({ where: { id: b.id } })).status).toBe("approved");
+      expect(co.body.data.status).toBe("approved");
+      expect((await approve(b.id)).status).toBe(409);
       const offered = await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: item.id } });
       expect(offered).toMatchObject({ status: "awaiting_creator", pricePaise: 450_000, creatorPayoutPaise: 300_000 });
     });
@@ -398,13 +400,56 @@ describe("creator marketplace", () => {
       const item = await prisma.campaignBookingItem.findFirstOrThrow({ where: { bookingId: b.id } });
       // Client pays ₹4,500 + ₹500 song; the creator gets ₹3,000 + the whole ₹500.
       expect(item).toMatchObject({ pricePaise: 500_000, audioAddonPaise: 50_000, creatorPayoutPaise: 350_000 });
-      await approve(b.id);
+      // Creator pages only: offered at submission, no staff approval.
       const offer = await asCreator().get(`/creator/offers/${item.id}`);
       expect(offer.body.data).toMatchObject({ payoutPaise: 350_000, campaign: expect.objectContaining({ songTrack: "Kesariya" }) });
       // With auto-posting off, the creator still learns WHY this one is theirs to post (the song).
       const acc = await asCreator().post(`/creator/offers/${item.id}/accept`);
       expect(acc.body.data).toMatchObject({ status: "manual_pending" });
       expect(acc.body.data.note).toMatch(/song/);
+    });
+
+    it("creator pages only: submitting sends it straight to the creator — no staff queue, no staff email; a booking with one of OUR pages still waits for staff", async () => {
+      await priceCreatorPage();
+      const card = await prisma.campaignRateCard.findFirstOrThrow({ where: { targetType: "creator_asset" } });
+      const draft = async (name: string) => {
+        const b = await prisma.campaignBooking.create({
+          data: { clientId, name, brand: "Brand Q", status: "draft", format: "post", caption: "Hi", launchFrom: new Date("2099-01-01T00:00:00Z"), launchTo: new Date("2099-01-02T00:00:00Z") },
+        });
+        keySeq++;
+        await prisma.campaignMedia.create({
+          data: {
+            clientId, bookingId: b.id, position: 0, kind: "image", role: "creative", originalName: "f.jpg", bytes: 10n,
+            storageKey: `mkdir${keySeq}-${Date.now()}`, ext: "jpg", uploadStatus: "complete", chunkSize: 1, totalChunks: 1,
+            renderStatus: "done", renderKey: `mkdirr${keySeq}-${Date.now()}`,
+          },
+        });
+        return b;
+      };
+      const b = await draft("Direct");
+      expect((await request(app).put(`/v1/client/campaigns/${b.id}/items`).set("Authorization", `Bearer ${clientToken}`).send({ rateCardIds: [card.id] })).status).toBe(200);
+      vi.mocked(notifyAdminByEmail).mockClear();
+      expect((await request(app).post(`/v1/client/campaigns/${b.id}/checkout`).set("Authorization", `Bearer ${clientToken}`)).status).toBe(200);
+      const booking = await prisma.campaignBooking.findUniqueOrThrow({ where: { id: b.id } });
+      expect(booking).toMatchObject({ status: "approved", reviewedById: null });
+      expect((await prisma.campaignBookingItem.findFirstOrThrow({ where: { bookingId: b.id } })).status).toBe("awaiting_creator");
+      expect(await prisma.campaignBookingEvent.count({ where: { bookingId: b.id, actorType: "system", note: { startsWith: "Creator pages only" } } })).toBe(1);
+      const offerItem = await prisma.campaignBookingItem.findFirstOrThrow({ where: { bookingId: b.id } });
+      expect((await asCreator().get(`/creator/offers/${offerItem.id}`)).body.data).toMatchObject({ canAccept: true });
+      expect(vi.mocked(notifyAdminByEmail).mock.calls.some(([subject]) => /to review/.test(String(subject)))).toBe(false);
+
+      // One of our own network pages in the booking: staff still review it.
+      const own = await prisma.campaignRateCard.create({ data: { targetType: "meta_asset", targetId: crypto.randomUUID(), platform: "instagram", format: "post", pricePaise: 100_000, active: true } });
+      const mixed = await draft("Mixed");
+      await prisma.campaignBookingItem.createMany({
+        data: [
+          { bookingId: mixed.id, rateCardId: card.id, targetType: "creator_asset", targetId: pageId, platform: "facebook", format: "post", accountName: "Asha Eats", pricePaise: 450_000, creatorPayoutPaise: 300_000 },
+          { bookingId: mixed.id, rateCardId: own.id, targetType: "meta_asset", targetId: own.targetId, platform: "instagram", format: "post", accountName: "Our page", pricePaise: 100_000 },
+        ],
+      });
+      await prisma.campaignBooking.update({ where: { id: mixed.id }, data: { status: "paid_pending_review" } });
+      expect(await autoApproveCreatorOnly(mixed.id)).toBe(false);
+      expect((await prisma.campaignBooking.findUniqueOrThrow({ where: { id: mixed.id } })).status).toBe("paid_pending_review");
     });
 
     it("a page switched off before approval goes to staff instead of being offered", async () => {
@@ -539,6 +584,75 @@ describe("creator marketplace", () => {
       const acc = await asCreator().post(`/creator/offers/${itemId}/accept`);
       expect(acc.body.data.status).toBe("manual_pending");
       expect(acc.body.data.note).toMatch(/song/i);
+    });
+  });
+
+  describe("decline reason → the client fixes the post and sends it back (2026-12-01)", () => {
+    const asClient = () => ({
+      get: (p: string) => request(app).get(`/v1${p}`).set("Authorization", `Bearer ${clientToken}`),
+      post: (p: string, body: object = {}) => request(app).post(`/v1${p}`).set("Authorization", `Bearer ${clientToken}`).send(body),
+    });
+    const clientItem = async (bookingId: string, itemId: string) =>
+      (await asClient().get(`/client/campaigns/${bookingId}`)).body.data.items.find((i: { id: string }) => i.id === itemId);
+
+    it("the client reads the creator's reason, changes the caption and sends it back; the creator decides again", async () => {
+      const { bookingId, itemId } = await paidBooking();
+      await approve(bookingId);
+      expect((await asCreator().post(`/creator/offers/${itemId}/decline`, { reason: "too short" })).status).toBe(400);
+      await asCreator().post(`/creator/offers/${itemId}/decline`, { reason: "The caption mentions a rival brand, please remove it" });
+      await vi.waitFor(() => expect(vi.mocked(sendEmail).mock.calls.some(([m]) => /couldn't take a post/.test(m.subject) && /rival brand/.test(m.html))).toBe(true));
+
+      const seen = await clientItem(bookingId, itemId);
+      expect(seen.status).toBe("creator_declined");
+      expect(seen.creatorDecline).toEqual({ reason: "The caption mentions a rival brand, please remove it", noAnswer: false });
+      expect(seen).not.toHaveProperty("creatorDeclineReason");
+      expect(seen).not.toHaveProperty("lastError");
+
+      const res = await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, { caption: "Glow up this Diwali, our way", hashtags: ["#diwali"] });
+      expect(res.status).toBe(200);
+      const item = await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: itemId } });
+      expect(item).toMatchObject({ status: "awaiting_creator", creatorId, captionOverride: "Glow up this Diwali, our way", hashtagsOverride: ["diwali"], creatorDeclineReason: null, creatorDecidedAt: null });
+      expect(item.creatorRespondBy!.getTime()).toBeGreaterThan(Date.now());
+      expect((await clientItem(bookingId, itemId)).creatorDecline).toBeNull();
+
+      // The creator sees the new caption and can accept this time.
+      const offer = await asCreator().get(`/creator/offers/${itemId}`);
+      expect(offer.body.data.caption).toBe("Glow up this Diwali, our way");
+      expect((await asCreator().post(`/creator/offers/${itemId}/accept`)).status).toBe(200);
+      expect(await prisma.campaignBookingEvent.count({ where: { bookingId, note: { startsWith: "Client sent Asha Eats (post) back to the creator" } } })).toBe(1);
+    });
+
+    it("refuses another client, a post that wasn't declined, and more than the resend limit", async () => {
+      const { bookingId, itemId } = await paidBooking();
+      await approve(bookingId);
+      const body = { caption: null, hashtags: [] };
+      expect((await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, body)).body.error.code).toBe("NOT_DECLINED");
+
+      const other = await prisma.client.create({ data: { companyName: "Other Co", contactName: "Oli", email: `oli-${++n}@brand.test`, passwordHash: "x" } });
+      const otherToken = generateClientToken(other.id, other.email!);
+      const decline = () => asCreator().post(`/creator/offers/${itemId}/decline`, { reason: "Not the right fit for my page" });
+      await decline();
+      expect((await request(app).post(`/v1/client/campaigns/${bookingId}/items/${itemId}/resend`).set("Authorization", `Bearer ${otherToken}`).send(body)).status).toBe(404);
+
+      for (let k = 0; k < CREATOR_RESEND_MAX; k++) {
+        expect((await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, body)).status).toBe(200);
+        await decline();
+      }
+      expect((await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, body)).body.error.code).toBe("RESEND_LIMIT");
+    });
+
+    it("a staff refund wins: the client can no longer send it back", async () => {
+      const { bookingId, itemId } = await paidBooking();
+      await approve(bookingId);
+      await asCreator().post(`/creator/offers/${itemId}/decline`, { reason: "Not the right fit for my page" });
+      expect((await request(app).post(`/v1/admin/campaigns/${bookingId}/items/${itemId}/refund`).set("Authorization", `Bearer ${adminToken}`)).status).toBe(200);
+      expect((await asClient().post(`/client/campaigns/${bookingId}/items/${itemId}/resend`, { caption: null })).body.error.code).toBe("NOT_DECLINED");
+    });
+
+    it("no answer is a flag, never a quote; a reason from before the switch stays hidden", async () => {
+      expect(clientDecline({ status: "creator_declined", creatorDeclineReason: "No answer in time", creatorDecidedAt: new Date() })).toEqual({ noAnswer: true, reason: null });
+      expect(clientDecline({ status: "creator_declined", creatorDeclineReason: "old words to staff", creatorDecidedAt: new Date("2026-11-20T00:00:00Z") })).toEqual({ noAnswer: false, reason: null });
+      expect(clientDecline({ status: "queued", creatorDeclineReason: "x", creatorDecidedAt: new Date() })).toBeNull();
     });
   });
 

@@ -22,14 +22,20 @@ export interface CreatorMe {
   /** How they are paid (G72): GST or PAN, masked; null until added in Settings. */
   tax?: { route: "gst" | "pan"; hint: string | null } | null;
   /** Booking requests on WhatsApp. `available` is false until we have switched the feature on. */
-  whatsapp?: { available: boolean; connected: boolean; numberHint: string | null };
+  /** `signInHint`: the verified number "Continue with WhatsApp" signs in with (kept after requests stop). */
+  whatsapp?: { available: boolean; connected: boolean; numberHint: string | null; signInHint?: string | null };
 }
 
 export interface CreatorChecklist {
   emailVerified: boolean;
   connected: boolean;
   publishablePages: number;
-  /** Connected pages already on Digital Sukoon's own network (never listable as creator pages). */
+  /** Pages added by link (Instagram / YouTube / X). */
+  linkPages?: number;
+  /** Pages that can publish and carry at least one price of the creator's (onboarding step 4). */
+  pricedPublishablePages?: number;
+  /** Connected pages, and how many of them are already Digital Sukoon network pages (never bookable). */
+  connectedPages?: number;
   networkPages?: number;
   submitted: boolean;
   /** Pages our team switched on, and how many of those have at least one price of yours. */
@@ -64,6 +70,12 @@ export interface CreatorAssetView {
   views28d: number | null;
   engagements28d: number | null;
   metricsFetchedAt: string | null;
+  /** "meta" (Facebook login) or "link" (profile link + a code in the bio). */
+  source?: "meta" | "link";
+  /** Link pages: verified, waiting for the bio code, or (X) waiting for our team. */
+  linkStatus?: "verified" | "needs_code" | "staff_check" | null;
+  verifyCode?: string | null;
+  verifyError?: string | null;
 }
 
 export interface ConnectionView {
@@ -93,7 +105,7 @@ export interface CreatorOffer {
   format: string;
   formatLabel: string;
   page: { id: string; name: string; handle: string | null };
-  campaign: { name: string; brand: string; type: string; launchFrom: string | null; launchTo: string | null; songTrack: string | null; brief?: string | null };
+  campaign: { name: string; brand: string; type: string; launchFrom: string | null; launchTo: string | null; postAt?: string | null; songTrack: string | null; brief?: string | null };
   caption: string;
   hashtags: string[];
   userTags: string[];
@@ -128,7 +140,10 @@ export interface CreatorOfferList {
 /** GET /v1/creator/prices — the creator's own price per page and format (= their payout). */
 export interface CreatorPagePrices {
   assetId: string;
-  platform: "instagram" | "facebook";
+  kind?: string;
+  platform: "instagram" | "facebook" | "youtube" | "x";
+  /** False for X: priced, but brands can't book X yet. */
+  bookableKind?: boolean;
   name: string;
   username: string | null;
   enabled: boolean;

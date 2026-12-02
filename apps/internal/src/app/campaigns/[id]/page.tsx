@@ -6,7 +6,7 @@ import useSWR from "swr";
 import { ChevronLeft, Download, ExternalLink, Mail } from "lucide-react";
 import { apiFetch, API_BASE } from "@/lib/api";
 import { usePageTitle } from "@/lib/hooks/use-page-title";
-import { CAMPAIGN_TYPE_LABELS, CAMPAIGN_TYPE_SHORT, type CampaignType } from "@dashmani/shared/src/validators/campaign";
+import { CAMPAIGN_TYPE_LABELS, CAMPAIGN_TYPE_SHORT, postingWhen, type CampaignType } from "@dashmani/shared/src/validators/campaign";
 import {
   BTN_GHOST, BTN_GOLD, BTN_RED, CARD, INPUT, ITEM_STATUS, ErrorBar, PageHead, PlatformDot, StatusPill, fmtDate, fmtWhen, rupees,
 } from "../_ds";
@@ -24,7 +24,7 @@ type Booking = {
   id: string; name: string; brand: string; objective: string | null; status: string; format: string | null;
   campaignType: string; audioIntegration: boolean; audioTrack: string | null;
   autoPublish?: { enabled: boolean; dueAt: string };
-  launchFrom: string | null; launchTo: string | null; caption: string | null; hashtags: string[]; userTags: string[];
+  launchFrom: string | null; launchTo: string | null; postTiming?: string | null; postAt?: string | null; caption: string | null; hashtags: string[]; userTags: string[];
   collaborators: string[]; superText: string | null; superTextStyle: string | null; totalPaise: number | null;
   reviewNote: string | null; paidAt: string | null; deliveredAt: string | null;
   client: { companyName: string; contactName: string; email: string; phone: string | null };
@@ -87,7 +87,7 @@ export default function CampaignBookingDetail() {
       <Link href="/campaigns" className="mt-6 inline-flex items-center gap-1 text-[12.5px] text-ds-t3 hover:text-ds-text"><ChevronLeft className="h-4 w-4" />All bookings</Link>
       <PageHead
         title={b.name}
-        sub={<>{b.client.companyName} · {b.brand} · {CAMPAIGN_TYPE_SHORT[b.campaignType as CampaignType] ?? b.campaignType} · {b.format ?? "—"}{b.audioIntegration ? " + song audio" : ""} · go live {fmtDate(b.launchFrom)} – {fmtDate(b.launchTo)}</>}
+        sub={<>{b.client.companyName} · {b.brand} · {CAMPAIGN_TYPE_SHORT[b.campaignType as CampaignType] ?? b.campaignType} · {b.format ?? "—"}{b.audioIntegration ? " + song audio" : ""} · go live {b.postTiming === "now" ? "as soon as approved" : postingWhen(b) ?? "—"}</>}
         right={<StatusPill status={b.status} />}
       />
 

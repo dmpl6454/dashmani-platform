@@ -1,7 +1,11 @@
 import { prisma, type Prisma } from "@dashmani/db";
 import {
+  CREATOR_BOOKABLE_KINDS,
+  CREATOR_FORMATS_BY_KIND,
+  CREATOR_KIND_PLATFORM,
   CREATOR_PRICED_FORMATS,
   creatorClientPricePaise,
+  type CreatorAssetKind,
   type CreatorMarginsInput,
   type CreatorOwnPricesInput,
 } from "@dashmani/shared/src/validators/creator";
@@ -32,7 +36,11 @@ import { creatorBookableWhere, invalidateCatalogueCache, listCreatorTargets } fr
 //
 // ⚠️ The creator never sees the margin or the client price; the client never sees the payout.
 
-const PLATFORM_OF: Record<string, "instagram" | "facebook"> = { instagram_account: "instagram", facebook_page: "facebook" };
+const PLATFORM_OF = CREATOR_KIND_PLATFORM as Record<string, "facebook" | "instagram" | "youtube" | "x">;
+/** Formats this kind of page is priced for (YouTube: Short + video; X: post). Unknown kinds: none. */
+const formatsOf = (kind: string): readonly string[] => CREATOR_FORMATS_BY_KIND[kind as CreatorAssetKind] ?? [];
+/** Kinds whose prices become rate cards (X has no campaign platform yet). */
+const CARD_KINDS = new Set<string>(CREATOR_BOOKABLE_KINDS);
 
 type Tx = Prisma.TransactionClient;
 
@@ -53,7 +61,7 @@ export async function syncCreatorCards(tx: Tx, assetIds: string[], staffId: stri
     for (const format of CREATOR_PRICED_FORMATS) {
       const r = rowOf.get(`${assetId}:${format}`);
       const card = cardOf.get(`${assetId}:${format}`);
-      const complete = r && r.active && r.creatorPricePaise != null && r.marginBps != null;
+      const complete = CARD_KINDS.has(kind) && formatsOf(kind).includes(format) && r && r.active && r.creatorPricePaise != null && r.marginBps != null;
       if (!complete) {
         // Not listable: switch the card off, keep it (booked items reference its id).
         if (card?.active) await tx.campaignRateCard.update({ where: { id: card.id }, data: { active: false, updatedById: staffId ?? card.updatedById } });
@@ -107,7 +115,7 @@ export async function getCreatorPricing(creatorId: string) {
       /** Shown to clients right now (bookable AND at least one active derived price). */
       listed: bookableIds.has(a.id) && own.some((c) => c.active),
       category: own.find((c) => c.category)?.category ?? null,
-      formats: CREATOR_PRICED_FORMATS.map((format) => {
+      formats: formatsOf(a.kind).map((format) => {
         const r = rows.find((x) => x.assetId === a.id && x.format === format);
         const card = own.find((c) => c.format === format);
         return {
@@ -130,8 +138,12 @@ export async function getCreatorPricing(creatorId: string) {
 /** Staff set our margin (and song add-on / category / active) — never the payout. */
 export async function setCreatorMargins(creatorId: string, input: CreatorMarginsInput, staffId: string) {
   const ids = [...new Set(input.cards.map((c) => c.assetId))];
-  const owned = await prisma.creatorAsset.findMany({ where: { id: { in: ids }, creatorId }, select: { id: true } });
+  const owned = await prisma.creatorAsset.findMany({ where: { id: { in: ids }, creatorId }, select: { id: true, kind: true } });
   if (owned.length !== ids.length) throw new AppError(404, "NOT_FOUND", "One of the pages doesn't belong to this creator.");
+  const staffKindOf = new Map(owned.map((a) => [a.id, a.kind]));
+  if (input.cards.some((c) => !formatsOf(staffKindOf.get(c.assetId) ?? "").includes(c.format))) {
+    throw new AppError(400, "FORMAT_NOT_OFFERED", "That page doesn't take this type of post.");
+  }
   const now = new Date();
   await prisma.$transaction(async (tx) => {
     for (const c of input.cards) {
@@ -164,8 +176,11 @@ export async function setCreatorMargins(creatorId: string, input: CreatorMargins
 
 /** The creator's own prices. Explicit fields only: no margin, no client price. */
 export async function getOwnPrices(creatorId: string) {
+  // Our own network pages can never be booked as creator pages, so they have no price to set
+  // (and a price on one would pin it to this account — see networkRowMovable in discovery).
+  // A page added by link is priced once its ownership is proven (bio code / our team's check).
   const assets = await prisma.creatorAsset.findMany({
-    where: { creatorId, disconnectedAt: null },
+    where: { creatorId, disconnectedAt: null, networkDuplicateOf: null, NOT: { source: "link", verifiedAt: null } },
     orderBy: [{ kind: "asc" }, { name: "asc" }],
     select: { id: true, kind: true, name: true, username: true, enabled: true, prices: { select: { format: true, creatorPricePaise: true, creatorUpdatedAt: true } } },
   });
@@ -181,12 +196,15 @@ export async function getOwnPrices(creatorId: string) {
   const listedKeys = new Set(liveCards.map((c) => `${c.targetId}:${c.format}`));
   return assets.map((a) => ({
     assetId: a.id,
+    kind: a.kind,
     platform: PLATFORM_OF[a.kind],
     name: a.name,
     username: a.username,
     /** Our team has switched this page on for bookings. */
     enabled: a.enabled,
-    prices: CREATOR_PRICED_FORMATS.map((format) => {
+    /** Brands can book this kind of page today (X pages: not yet). */
+    bookableKind: CARD_KINDS.has(a.kind),
+    prices: formatsOf(a.kind).map((format) => {
       const p = a.prices.find((x) => x.format === format);
       return {
         format,
@@ -205,8 +223,21 @@ export async function getOwnPrices(creatorId: string) {
  */
 export async function setOwnPrices(creatorId: string, input: CreatorOwnPricesInput) {
   const ids = [...new Set(input.prices.map((p) => p.assetId))];
-  const owned = await prisma.creatorAsset.findMany({ where: { id: { in: ids }, creatorId, disconnectedAt: null }, select: { id: true } });
+  const owned = await prisma.creatorAsset.findMany({
+    where: { id: { in: ids }, creatorId, disconnectedAt: null },
+    select: { id: true, kind: true, networkDuplicateOf: true, source: true, verifiedAt: true },
+  });
   if (owned.length !== ids.length) throw new AppError(404, "NOT_FOUND", "One of the pages isn't connected to your account.");
+  if (owned.some((a) => a.networkDuplicateOf)) {
+    throw new AppError(409, "NETWORK_PAGE", "That page is already on the Digital Sukoon network, so it can't have a creator price.");
+  }
+  if (owned.some((a) => a.source === "link" && !a.verifiedAt)) {
+    throw new AppError(409, "NOT_VERIFIED", "Verify that page first (put the code in its bio), then set its price.");
+  }
+  const ownKindOf = new Map(owned.map((a) => [a.id, a.kind]));
+  if (input.prices.some((p) => !formatsOf(ownKindOf.get(p.assetId) ?? "").includes(p.format))) {
+    throw new AppError(400, "FORMAT_NOT_OFFERED", "That page doesn't take this type of post.");
+  }
   const now = new Date();
   await prisma.$transaction(async (tx) => {
     for (const p of input.prices) {

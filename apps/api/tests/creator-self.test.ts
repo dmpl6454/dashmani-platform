@@ -53,6 +53,11 @@ async function seedConnection(creatorId: string) {
   });
 }
 
+/** A creator price on one format of a page (onboarding step "Set your prices"). */
+async function priceIt(assetId: string, pricePaise = 5_000_00) {
+  return prisma.creatorPagePrice.create({ data: { assetId, format: "reel", creatorPricePaise: pricePaise, creatorUpdatedAt: new Date() } });
+}
+
 async function seedAsset(
   creatorId: string,
   connectionId: string,
@@ -97,7 +102,7 @@ describe("Creator self API", () => {
         status: "draft",
         emailVerified: false,
         termsAccepted: true,
-        checklist: { emailVerified: false, connected: false, publishablePages: 0, networkPages: 0, submitted: false },
+        checklist: { emailVerified: false, connected: false, publishablePages: 0, submitted: false },
       });
 
       const conn = await seedConnection(c.id);
@@ -106,7 +111,7 @@ describe("Creator self API", () => {
       await seedAsset(c.id, conn.id, { networkDuplicateOf: "some-meta-asset-id" });
       await seedAsset(c.id, conn.id, { disconnectedAt: new Date() });
       res = await request(app).get("/v1/creator/me").set("Authorization", auth);
-      expect(res.body.data.checklist).toEqual({ emailVerified: false, connected: true, publishablePages: 1, networkPages: 1, submitted: false, enabledPages: 0, pricedPages: 0, pricesSet: false });
+      expect(res.body.data.checklist).toEqual({ emailVerified: false, connected: true, linkPages: 0, publishablePages: 1, pricedPublishablePages: 0, connectedPages: 3, networkPages: 1, submitted: false, enabledPages: 0, pricedPages: 0, pricesSet: false });
       expect(JSON.stringify(res.body)).not.toMatch(/secret|passwordHash|Enc/);
     });
 
@@ -185,6 +190,31 @@ describe("Creator self API", () => {
     });
   });
 
+  describe("prices during onboarding", () => {
+    it("lists only pages that can be creator pages; a network page can't be priced (409 NETWORK_PAGE)", async () => {
+      const { c, auth } = await seedCreator();
+      const conn = await seedConnection(c.id);
+      const own = await seedAsset(c.id, conn.id);
+      const ours = await seedAsset(c.id, conn.id, { networkDuplicateOf: "meta-asset-net" });
+      const list = await request(app).get("/v1/creator/prices").set("Authorization", auth);
+      expect(list.status).toBe(200);
+      expect(list.body.data.map((p: { assetId: string }) => p.assetId)).toEqual([own.id]);
+
+      const refused = await request(app).put("/v1/creator/prices").set("Authorization", auth)
+        .send({ prices: [{ assetId: ours.id, format: "reel", pricePaise: 1_000_00 }] });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe("NETWORK_PAGE");
+      expect(await prisma.creatorPagePrice.count({ where: { assetId: ours.id } })).toBe(0);
+
+      // Pricing the creator's own page before approval works and ticks the onboarding step.
+      const ok = await request(app).put("/v1/creator/prices").set("Authorization", auth)
+        .send({ prices: [{ assetId: own.id, format: "reel", pricePaise: 1_000_00 }] });
+      expect(ok.status).toBe(200);
+      const me = await request(app).get("/v1/creator/me").set("Authorization", auth);
+      expect(me.body.data.checklist).toMatchObject({ publishablePages: 1, pricedPublishablePages: 1 });
+    });
+  });
+
   describe("POST /me/submit", () => {
     it("409 EMAIL_NOT_VERIFIED, then 409 NO_PUBLISHABLE_PAGE, then 200 → in_review with a staff alert", async () => {
       const { c, auth } = await seedCreator({ verified: false });
@@ -202,7 +232,12 @@ describe("Creator self API", () => {
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe("NO_PUBLISHABLE_PAGE");
 
-      await seedAsset(c.id, conn.id);
+      const page = await seedAsset(c.id, conn.id);
+      res = await request(app).post("/v1/creator/me/submit").set("Authorization", auth);
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("NO_PRICES");
+
+      await priceIt(page.id);
       res = await request(app).post("/v1/creator/me/submit").set("Authorization", auth);
       expect(res.status).toBe(200);
       expect(res.body.data.status).toBe("in_review");
@@ -224,7 +259,7 @@ describe("Creator self API", () => {
       const plain = await createTestUser({ name: "Plain", roleNames: ["Employee"] });
       const { c, auth } = await seedCreator();
       const conn = await seedConnection(c.id);
-      await seedAsset(c.id, conn.id);
+      await priceIt((await seedAsset(c.id, conn.id)).id);
       vi.mocked(sendEmail).mockClear();
 
       const res = await request(app).post("/v1/creator/me/submit").set("Authorization", auth);
@@ -243,7 +278,7 @@ describe("Creator self API", () => {
     it("a rejected creator can resubmit; an approved one cannot; a double click moves it once", async () => {
       const rejected = await seedCreator({ status: "rejected" });
       const conn = await seedConnection(rejected.c.id);
-      await seedAsset(rejected.c.id, conn.id);
+      await priceIt((await seedAsset(rejected.c.id, conn.id)).id);
       const [a, b] = await Promise.all([
         request(app).post("/v1/creator/me/submit").set("Authorization", rejected.auth),
         request(app).post("/v1/creator/me/submit").set("Authorization", rejected.auth),

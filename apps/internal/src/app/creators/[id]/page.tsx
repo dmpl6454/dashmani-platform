@@ -52,6 +52,8 @@ const DONE: Record<Action, string> = { approve: "Approved", reject: "Rejected", 
 
 const ACTIONS_FOR: Record<string, Action[]> = {
   in_review: ["approve", "reject"],
+  // Setting up (never submitted): staff may approve a creator they already know.
+  draft: ["approve"],
   approved: ["suspend"],
   suspended: ["reinstate"],
 };
@@ -122,6 +124,13 @@ function ConfirmDialog({
   );
 }
 
+const KIND_LABEL: Record<string, string> = {
+  facebook_page: "Facebook Page",
+  instagram_account: "Instagram",
+  youtube_channel: "YouTube",
+  x_account: "X",
+};
+
 function AssetRow({
   a, creatorId, onChanged,
 }: { a: AdminAssetView; creatorId: string; onChanged: (next: AdminAssetView) => void }) {
@@ -143,6 +152,24 @@ function AssetRow({
     }
   };
   const isIg = a.kind === "instagram_account";
+  const kindLabel = KIND_LABEL[a.kind] ?? a.kind;
+  const isLink = a.source === "link";
+  const setVerified = async (verified: boolean) => {
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await apiFetch<{ data: { assets: AdminAssetView[] } }>(`/admin/creators/${creatorId}/assets/${a.id}/verified`, {
+        method: "PUT",
+        body: JSON.stringify({ verified }),
+      });
+      const next = r.data.assets.find((x) => x.id === a.id);
+      if (next) onChanged(next);
+    } catch (e) {
+      setErr(e instanceof Error && e.message ? e.message : "That didn't work.");
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <tr className="border-b border-[#132430] last:border-0 align-top">
       <td className="px-5 py-3">
@@ -158,19 +185,33 @@ function AssetRow({
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="font-semibold text-ds-text truncate max-w-[220px]" title={a.name}>{a.name}</span>
               {a.profileUrl && (
-                <a href={a.profileUrl} target="_blank" rel="noopener noreferrer" className="text-ds-t3 hover:text-ds-text shrink-0" aria-label={`Open ${a.name} on ${isIg ? "Instagram" : "Facebook"}`}>
+                <a href={a.profileUrl} target="_blank" rel="noopener noreferrer" className="text-ds-t3 hover:text-ds-text shrink-0" aria-label={`Open ${a.name} (${kindLabel})`}>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               )}
             </div>
-            <div className="text-[11.5px] text-ds-t3 truncate">{a.username ? `@${a.username} · ` : ""}{isIg ? "Instagram" : "Facebook Page"}</div>
+            <div className="text-[11.5px] text-ds-t3 truncate">{a.username ? `@${a.username} · ` : ""}{kindLabel}{isLink ? " · added by link" : ""}</div>
           </div>
         </div>
       </td>
       <td className="px-3 py-3 text-right tabular-nums text-ds-text">{compact(a.followerCount)}</td>
       <td className="px-3 py-3 text-right tabular-nums text-ds-t2">{compact(a.views28d)}</td>
       <td className="px-3 py-3">
-        {a.canPublish ? (
+        {isLink ? (
+          <div className="flex flex-col gap-1 items-start">
+            {a.linkStatus === "verified" ? (
+              <Pill label="Verified · creator posts" color="#00D7A0" />
+            ) : (
+              <>
+                <Pill label={a.linkStatus === "staff_check" ? "Check bio by hand" : "Waiting for bio code"} color="#E9BD62" />
+                {a.verifyCode && <div className="text-[11.5px] text-ds-t3">Code: <span className="font-mono text-ds-text">{a.verifyCode}</span></div>}
+              </>
+            )}
+            <button type="button" disabled={busy} onClick={() => setVerified(a.linkStatus !== "verified")} className="text-[11.5px] text-ds-gold hover:underline disabled:opacity-50">
+              {a.linkStatus === "verified" ? "Undo verification" : "Mark verified"}
+            </button>
+          </div>
+        ) : a.canPublish ? (
           <Pill label="Can publish" color="#00D7A0" />
         ) : (
           <div>
@@ -228,7 +269,7 @@ export default function CreatorDetailPage() {
   const { creator: c, connection: conn, assets } = data;
   const actions = ACTIONS_FOR[c.status] ?? [];
   const live = assets.filter((a) => !a.disconnected);
-  const publishable = live.filter((a) => a.canPublish && !a.networkDuplicate).length;
+  const publishable = live.filter((a) => (a.source === "link" ? a.linkStatus === "verified" : a.canPublish) && !a.networkDuplicate).length;
 
   const run = async (action: Action, note: string) => {
     setBusy(true);
@@ -288,6 +329,7 @@ export default function CreatorDetailPage() {
         <section className={`${CARD} p-5 mb-4 flex flex-wrap items-center gap-3`}>
           <div className="flex-1 min-w-[220px] text-[13px] text-ds-t2">
             {c.status === "in_review" && "This creator asked to be reviewed. Check their pages below, then approve or reject."}
+            {c.status === "draft" && "Still setting up — they haven't sent their profile for review. You can approve them now; their email lists what they still have to do, and their pages stay off until you switch each one on."}
             {c.status === "approved" && "Approved. Suspend to switch off all their pages at once."}
             {c.status === "suspended" && "Suspended. Reinstating makes them approved again; their pages stay off."}
           </div>

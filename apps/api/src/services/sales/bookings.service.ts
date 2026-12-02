@@ -58,7 +58,7 @@ export async function listBookings(filter: { stage?: string; q?: string; clientI
     take: 300,
     select: {
       id: true, name: true, brand: true, status: true, format: true, campaignType: true, totalPaise: true,
-      launchFrom: true, launchTo: true, submittedAt: true, paidAt: true, approvedAt: true, createdAt: true,
+      launchFrom: true, launchTo: true, postTiming: true, postAt: true, submittedAt: true, paidAt: true, approvedAt: true, createdAt: true,
       client: clientBrief,
       items: { select: { status: true, pricePaise: true } },
     },
@@ -69,7 +69,7 @@ export async function listBookings(filter: { stage?: string; q?: string; clientI
     return {
       id: r.id, name: r.name, brand: r.brand, status: r.status, statusLabel: BOOKING_STATUS_LABELS[r.status as BookingStatus] ?? r.status,
       format: r.format, campaignType: r.campaignType, totalPaise: r.totalPaise,
-      launchFrom: dateToDay(r.launchFrom), launchTo: dateToDay(r.launchTo),
+      launchFrom: dateToDay(r.launchFrom), launchTo: dateToDay(r.launchTo), postTiming: r.postTiming ?? "window", postAt: r.postAt,
       submittedAt: r.submittedAt, paidOnline: !!r.paidAt, approvedAt: r.approvedAt, createdAt: r.createdAt,
       client: r.client,
       itemCount: r.items.length,
@@ -102,7 +102,7 @@ export async function getBooking(id: string) {
     where: { id },
     select: {
       id: true, name: true, brand: true, objective: true, status: true, format: true, campaignType: true, audioIntegration: true, audioTrack: true,
-      totalPaise: true, launchFrom: true, launchTo: true, submittedAt: true, paidAt: true, approvedAt: true, deliveredAt: true, createdAt: true, reviewNote: true,
+      totalPaise: true, launchFrom: true, launchTo: true, postTiming: true, postAt: true, submittedAt: true, paidAt: true, approvedAt: true, deliveredAt: true, createdAt: true, reviewNote: true,
       caption: true, hashtags: true, userTags: true, collaborators: true, superText: true, superTextStyle: true,
       media: {
         where: { purgedAt: null, uploadStatus: "complete" },
@@ -124,7 +124,7 @@ export async function getBooking(id: string) {
   return {
     ...b,
     statusLabel: BOOKING_STATUS_LABELS[b.status as BookingStatus] ?? b.status,
-    launchFrom: dateToDay(b.launchFrom), launchTo: dateToDay(b.launchTo),
+    launchFrom: dateToDay(b.launchFrom), launchTo: dateToDay(b.launchTo), postTiming: b.postTiming ?? "window", postAt: b.postAt,
     paidOnline: !!b.paidAt,
     billable: billable(b.status),
     billablePaise: b.items.filter((i) => isBillableNow(i.status)).reduce((s, i) => s + i.pricePaise, 0),

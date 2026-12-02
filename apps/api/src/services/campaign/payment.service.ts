@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { prisma, Prisma } from "@dashmani/db";
-import { formatPaise } from "@dashmani/shared";
+import { formatPaise, postingDates } from "@dashmani/shared";
 import { AppError } from "../../middleware/error-handler";
 import { razorpayConfig } from "./config";
 import * as rzp from "./razorpay";
@@ -37,7 +37,7 @@ export async function checkout(clientId: string, bookingId: string, expectedTota
   const mode = razorpayConfig.paymentMode();
   const b = await prisma.campaignBooking.findFirst({
     where: { id: bookingId, clientId },
-    select: { id: true, status: true, name: true, launchFrom: true, format: true, campaignType: true, audioIntegration: true, audioTrack: true, items: { select: { id: true, rateCardId: true, targetType: true, pricePaise: true, platform: true, format: true, accountName: true } } },
+    select: { id: true, status: true, name: true, launchFrom: true, postTiming: true, postAt: true, format: true, campaignType: true, audioIntegration: true, audioTrack: true, items: { select: { id: true, rateCardId: true, targetType: true, pricePaise: true, platform: true, format: true, accountName: true } } },
   });
   if (!b) throw new AppError(404, "NOT_FOUND", "Campaign not found");
   if (!["draft", "awaiting_payment"].includes(b.status)) {
@@ -50,7 +50,18 @@ export async function checkout(clientId: string, bookingId: string, expectedTota
   }
   if (!b.launchFrom) throw new AppError(400, "NO_INFO", "Add the campaign details first.");
   if (b.items.length === 0) throw new AppError(400, "NO_ITEMS", "Pick at least one account.");
+  if (b.postTiming === "schedule" && b.postAt && b.postAt.getTime() < Date.now()) {
+    throw new AppError(409, "POST_TIME_PASSED", "The time you picked to post has passed. Pick a new time on the Details step.");
+  }
   await assertCreativeReady(bookingId);
+  if (b.postTiming === "now") {
+    // "Post now" counts from the day it is submitted, not the day the draft was started.
+    const d = postingDates({ postTiming: "now" });
+    await prisma.campaignBooking.update({
+      where: { id: bookingId },
+      data: { launchFrom: new Date(`${d.launchFrom}T00:00:00.000Z`), launchTo: new Date(`${d.launchTo}T00:00:00.000Z`) },
+    });
+  }
 
   // Re-price from the CURRENT rate cards: a price that changed since the client picked it is
   // what they pay now, and an account withdrawn since then blocks checkout.
@@ -116,6 +127,12 @@ export async function checkout(clientId: string, bookingId: string, expectedTota
         data: { totalPaise: total, pricingSnapshot: snapshot as unknown as Prisma.InputJsonValue, submittedAt: new Date() },
       });
     });
+    // Creator pages only: straight to the creators, who review it (no staff queue, no
+    // "submitted for review" email — the client gets the "approved" email instead).
+    const { autoApproveCreatorOnly } = await import("./review.service");
+    if (await autoApproveCreatorOnly(b.id)) {
+      return { offline: true as const, amount: total, pricing, currency: "INR", name: b.name, status: "approved" };
+    }
     void sendStatusEmail(b.id, "paid").catch((e) => console.error("[campaign] submitted email failed", e));
     void notifyStaffPaid(b.id).catch((e) => console.error("[campaign] staff email failed", e));
     return { offline: true as const, amount: total, pricing, currency: "INR", name: b.name, status: "paid_pending_review" };
@@ -230,8 +247,12 @@ async function onCaptured(p: any, event: string): Promise<WebhookResult> {
     note: `Payment ${p.id} captured`,
     data: { paidAt: new Date(), submittedAt: new Date() },
   });
+  // The payment receipt email always goes; staff are asked to review only when a network page is in it.
   void sendStatusEmail(pay.bookingId, "paid").catch((e) => console.error("[campaign] paid email failed", e));
-  void notifyStaffPaid(pay.bookingId).catch((e) => console.error("[campaign] staff email failed", e));
+  const { autoApproveCreatorOnly } = await import("./review.service");
+  if (!(await autoApproveCreatorOnly(pay.bookingId))) {
+    void notifyStaffPaid(pay.bookingId).catch((e) => console.error("[campaign] staff email failed", e));
+  }
   // Bill it: issue the tax invoice, record the receipt, email the invoice to the client + accounts.
   inBackground(`auto-invoice for booking ${pay.bookingId}`, () => billOnlineBookingPayment(pay.bookingId, String(p.id), amount));
   return { handled: true };

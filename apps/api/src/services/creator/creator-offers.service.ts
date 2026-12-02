@@ -1,12 +1,12 @@
 import { prisma, type Prisma } from "@dashmani/db";
 import { notifyStaffBell } from "../campaign/staff-bell";
-import { formatLabelFor, isPlatformPostUrl, platformPostLinkError, todayIST, type CampaignPlatform } from "@dashmani/shared";
+import { CREATOR_NO_ANSWER_REASON, formatLabelFor, isPlatformPostUrl, platformPostLinkError, todayIST, type CampaignPlatform } from "@dashmani/shared";
 import { AppError } from "../../middleware/error-handler";
 import { scrubSecrets } from "../../utils/token-crypto";
 import { campaignConfig } from "../campaign/config";
 import { signedMediaPath } from "../campaign/media-url";
 import { itemText, logBookingEvent, resolveItemFiles, settleBooking, type Actor } from "../campaign/booking.service";
-import { checkEligibility, launchAt } from "../campaign/publish.service";
+import { checkEligibility, dueAtFor } from "../campaign/publish.service";
 import { sendDeliveryEmail, sendItemLiveEmail, sendCreatorDeclinedEmail } from "../campaign/delivery.service";
 import { adminAlert, button, creatorLink, CREATOR_SUPPORT_EMAIL, esc, sendCreatorEmail } from "./creator-email";
 
@@ -38,7 +38,7 @@ const MIN_RESPONSE_MS = 6 * 3600_000;
 const EXPIRE_BATCH = 50;
 const BOOKING_LIVE = ["approved", "publishing"];
 /** The decline reason the expiry job writes (the creator never answered). */
-const NO_ANSWER = "No answer in time";
+const NO_ANSWER = CREATOR_NO_ANSWER_REASON;
 /** A recorded link may still be corrected after the campaign settles (the client keeps the link). */
 const BOOKING_CORRECTABLE = ["approved", "publishing", "completed", "partially_published"];
 /** Answer-by reminder: sent once, this long before the deadline… */
@@ -189,7 +189,7 @@ const OFFER_SELECT = {
   lastError: true, nextAttemptAt: true, captionOverride: true, hashtagsOverride: true,
   booking: {
     select: {
-      id: true, name: true, brand: true, status: true, launchFrom: true, launchTo: true, caption: true, hashtags: true,
+      id: true, name: true, brand: true, status: true, launchFrom: true, launchTo: true, postTiming: true, postAt: true, caption: true, hashtags: true,
       userTags: true, collaborators: true, audioIntegration: true, audioTrack: true, campaignType: true, objective: true, createdAt: true,
     },
   },
@@ -222,6 +222,7 @@ function actionsFor(o: OfferRow, now: Date) {
 const RECONNECT = "We couldn't post through your Facebook connection, so you post this one yourself. Reconnect Facebook on the Pages screen so your pages stay offered to brands.";
 const CREATOR_NOTES: Array<[string, string]> = [
   ["Auto-posting on creator pages is switched off", "You post accepted bookings yourself for now."],
+  ["This creator page was added by link", "You added this page by link, so you post bookings on it yourself."],
   ["Song audio integration", "The brand chose a song, which can only be added in the Instagram app, so you post this one yourself."],
   ["Stories are posted by hand", "Stories can't be posted through our tools, so you post this one yourself."],
   ["Facebook carousels can only hold images", "Facebook only takes photo carousels through our tools, so you post this one yourself."],
@@ -257,6 +258,8 @@ function toOfferView(o: OfferRow, now: Date) {
       type: o.booking.campaignType,
       launchFrom: ymd(o.booking.launchFrom),
       launchTo: ymd(o.booking.launchTo),
+      // Set only when the brand picked an exact time ("Schedule"); post at that time.
+      postAt: o.booking.postTiming === "schedule" ? o.booking.postAt : null,
       songTrack: o.booking.audioIntegration ? o.booking.audioTrack : null,
       // What the brand wants from the post, in its own words (never who the brand's client is).
       brief: o.booking.createdAt >= BRIEF_SHARED_SINCE ? o.booking.objective?.trim() || null : null,
@@ -271,7 +274,7 @@ function toOfferView(o: OfferRow, now: Date) {
     decidedAt: o.creatorDecidedAt,
     declineReason: o.creatorDeclineReason,
     // When it goes out (accepted + auto-posting): the worker's next attempt, else the launch time.
-    scheduledFor: o.status === "queued" ? o.nextAttemptAt ?? launchAt(o.booking.launchFrom, now) : null,
+    scheduledFor: o.status === "queued" ? o.nextAttemptAt ?? dueAtFor(o.booking, now) : null,
     permalink: o.permalink,
     postedAt: o.postedAt,
     note: o.status === "manual_pending"
@@ -378,11 +381,11 @@ export async function acceptOffer(creatorId: string, itemId: string) {
 
   const booking = await prisma.campaignBooking.findUnique({
     where: { id: o.bookingId },
-    select: { launchFrom: true, audioIntegration: true, media: { where: { purgedAt: null }, select: { kind: true, role: true } } },
+    select: { launchFrom: true, postTiming: true, postAt: true, audioIntegration: true, media: { where: { purgedAt: null }, select: { kind: true, role: true } } },
   });
   const e = await checkEligibility({ targetType: o.targetType, targetId: o.targetId, platform: o.platform, format: o.format, creatorId }, booking ?? { audioIntegration: false, media: [] });
   const data: Prisma.CampaignBookingItemUpdateManyMutationInput = e.ok
-    ? { status: "queued", creatorDecidedAt: now, nextAttemptAt: launchAt(booking?.launchFrom ?? null, now), attempts: 0, containerId: null, lastError: null }
+    ? { status: "queued", creatorDecidedAt: now, nextAttemptAt: dueAtFor(booking ?? { launchFrom: null }, now), attempts: 0, containerId: null, lastError: null }
     : { status: "manual_pending", creatorDecidedAt: now, nextAttemptAt: null, lastError: e.reason.slice(0, 500) };
   const res = await prisma.campaignBookingItem.updateMany({
     where: { id: itemId, creatorId, status: "awaiting_creator", OR: [{ creatorRespondBy: null }, { creatorRespondBy: { gt: now } }] },
@@ -591,7 +594,7 @@ async function alertStaffDeclined(rows: Array<{ bookingId: string; accountName: 
     await notifyStaffBell(
       bookingId,
       list.length === 1 ? "A creator post needs a refund or another page" : `${list.length} creator posts need a refund or another page`,
-      `${list.map((r) => `${r.accountName}: ${r.why}`).join("; ")}. Refund the post or arrange another page.`,
+      `${list.map((r) => `${r.accountName}: ${r.why}`).join("; ")}. The client sees the reason and may fix the caption and send it back; otherwise refund the post or arrange another page.`,
     );
   }
   try {

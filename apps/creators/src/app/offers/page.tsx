@@ -62,7 +62,7 @@ export default function OffersPage() {
                 <div className="min-w-0 flex-1 basis-[240px]">
                   <p className="font-bold text-white truncate">{o.campaign.brand} · {o.formatLabel}</p>
                   <p className="text-[13px] text-ink-3 truncate">
-                    {o.page.name} ({PLATFORM[o.platform] ?? o.platform}) · posting {fmtWindow(o.campaign.launchFrom, o.campaign.launchTo)}
+                    {o.page.name} ({PLATFORM[o.platform] ?? o.platform}) · posting {o.campaign.postAt ? "at " : ""}{fmtWindow(o.campaign.launchFrom, o.campaign.launchTo, o.campaign.postAt)}
                   </p>
                   {o.canAccept && o.respondBy && <p className="text-[12px] text-attention mt-0.5">Answer by {fmtIst(o.respondBy)}</p>}
                 </div>

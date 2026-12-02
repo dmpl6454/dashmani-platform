@@ -25,6 +25,7 @@ vi.mock("../src/services/email.service", async (orig) => {
 });
 
 import app from "../src/app";
+import { resendToCreator } from "../src/services/campaign/creator-resend.service";
 import { encryptToken } from "../src/utils/token-crypto";
 import { invalidateCatalogueCache } from "../src/services/campaign/rate-card.service";
 import { renderTools } from "../src/services/campaign/render.service";
@@ -172,6 +173,8 @@ describe("creator WhatsApp booking requests", () => {
   beforeEach(async () => {
     vi.stubEnv("CREATORS_ENABLED", "1");
     vi.stubEnv("WHATSAPP_ENABLED", "1");
+    // These tests drive the send tick themselves; the immediate send has its own test.
+    vi.stubEnv("WHATSAPP_SEND_ON_QUEUE", "0");
     vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", PNID);
     vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "wa-token");
     vi.stubEnv("WHATSAPP_APP_SECRET", APP_SECRET);
@@ -248,7 +251,7 @@ describe("creator WhatsApp booking requests", () => {
       expect(c.whatsappOptInAt).not.toBeNull();
       expect(texts().at(-1)).toMatch(/^Connected/);
       const me = (await asCreator().get("/creator/me")).body.data;
-      expect(me.whatsapp).toEqual({ available: true, connected: true, numberHint: "••••5678" });
+      expect(me.whatsapp).toEqual({ available: true, connected: true, numberHint: "••••5678", signInHint: "••••5678" });
       expect(JSON.stringify(me)).not.toContain(NUMBER);
     });
 
@@ -260,7 +263,7 @@ describe("creator WhatsApp booking requests", () => {
       expect(await prisma.creator.count({ where: { whatsappNumber: "919700000002" } })).toBe(0);
     });
 
-    it("the number moves to whoever proves it last; STOP and Turn off both end it", async () => {
+    it("the number moves to whoever proves it last; STOP and Turn off both end booking requests", async () => {
       await connect();
       await connect(otherCreatorToken, NUMBER);
       expect((await prisma.creator.findUniqueOrThrow({ where: { id: creatorId } })).whatsappNumber).toBeNull();
@@ -308,6 +311,17 @@ describe("creator WhatsApp booking requests", () => {
       expect(fs.readdirSync(path.join(mediaDir, "tmp")).filter((f) => f.startsWith("wa-"))).toHaveLength(0);
       expect((await prisma.creatorWhatsappMessage.findFirstOrThrow({ where: { itemId, kind: "offer" } })).status).toBe("sent");
       expect(await prisma.campaignBookingEvent.count({ where: { bookingId, note: { contains: "on WhatsApp" } } })).toBe(1);
+    });
+
+    it("sends the request the moment it is offered — no waiting for the minute tick (2026-12-01)", async () => {
+      vi.stubEnv("WHATSAPP_SEND_ON_QUEUE", "1");
+      await connect();
+      const { bookingId, itemId } = await paidBooking();
+      sent = [];
+      expect((await approve(bookingId)).status).toBe(200);
+      // Nobody calls runWhatsappTick here: the queueing itself starts the send.
+      await vi.waitFor(async () => expect((await prisma.creatorWhatsappMessage.findFirstOrThrow({ where: { itemId, kind: "offer" } })).status).toBe("sent"), { timeout: 5000 });
+      expect(templates()).toHaveLength(1);
     });
 
     it("queues nothing for a creator who has not connected WhatsApp", async () => {
@@ -392,7 +406,7 @@ describe("creator WhatsApp booking requests", () => {
       expect(texts().at(-1)).toMatch(/^Declined: Asha Eats/);
     });
 
-    it("a Decline with no reason is recorded once the wait is over; Approve in between wins", async () => {
+    it("a Decline is never recorded without a reason: one reminder, the prompt stays open; Approve in between wins", async () => {
       const a = await offered();
       await tap(`decline:${a.itemId}`);
       await tap(`accept:${a.itemId}`);
@@ -401,14 +415,45 @@ describe("creator WhatsApp booking requests", () => {
       const b = await paidBooking();
       await approveAndSend(b.bookingId, b.itemId);
       await tap(`decline:${b.itemId}`);
-      expect((await runWhatsappTick()).declined).toBe(0);
+      expect((await runWhatsappTick()).reminded).toBe(0);
       await prisma.creatorWhatsappMessage.updateMany({ where: { itemId: b.itemId, kind: "decline_prompt" }, data: { createdAt: new Date(Date.now() - 3 * 3600_000) } });
-      expect((await runWhatsappTick()).declined).toBe(1);
+      sent = [];
+      expect((await runWhatsappTick()).reminded).toBe(1);
+      expect(texts().at(-1)).toMatch(/^Your decline isn't recorded yet/);
+      // Still open, no reason invented; a second tick does not remind again.
+      expect(await itemStatus(b.itemId)).toBe("awaiting_creator");
+      expect((await runWhatsappTick()).reminded).toBe(0);
+      // Hours later the reason still completes it.
+      await text("The caption names a rival brand, please remove it");
       const item = await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: b.itemId } });
       expect(item.status).toBe("creator_declined");
-      expect(item.creatorDeclineReason).toBe("Declined on WhatsApp");
+      expect(item.creatorDeclineReason).toBe("The caption names a rival brand, please remove it");
       // The earlier approval is untouched.
       expect(await itemStatus(a.itemId)).toBe("manual_pending");
+    });
+
+    it("a post the client fixed and sent back is a NEW request on WhatsApp", async () => {
+      const { bookingId, itemId } = await offered();
+      await tap(`decline:${itemId}`);
+      await text("The caption names a rival brand, please remove it");
+      expect(await itemStatus(itemId)).toBe("creator_declined");
+      await resendToCreator(clientId, bookingId, itemId, { caption: "Fixed caption", hashtags: [] });
+      expect(await itemStatus(itemId)).toBe("awaiting_creator");
+      await vi.waitFor(async () => expect(await prisma.creatorWhatsappMessage.count({ where: { itemId, kind: "offer" } })).toBe(2));
+      sent = [];
+      expect((await runWhatsappTick()).sent).toBe(1);
+      await tap(`accept:${itemId}`);
+      expect(await itemStatus(itemId)).toBe("manual_pending");
+    });
+
+    it("a reason too short to act on is asked for again", async () => {
+      const { itemId } = await offered();
+      await tap(`decline:${itemId}`);
+      await text("no");
+      expect(await itemStatus(itemId)).toBe("awaiting_creator");
+      expect(texts().at(-1)).toMatch(/^Please send the reason in a full sentence/);
+      await text("Not a fit for my page");
+      expect(await itemStatus(itemId)).toBe("creator_declined");
     });
 
     it("a button for someone else's post does nothing", async () => {

@@ -117,13 +117,13 @@ export interface SalesEvent { id: string; entityType: string; entityId: string; 
 export interface BookingInvoice { id: string; number: string | null; kind: string; status: string; companyKey: string; totalPaise: number }
 export interface BookingRow {
   id: string; name: string; brand: string; status: string; statusLabel: string; format: string | null; campaignType: string; totalPaise: number | null;
-  launchFrom: string | null; launchTo: string | null; submittedAt: string | null; paidOnline: boolean; approvedAt: string | null; createdAt: string;
+  launchFrom: string | null; launchTo: string | null; postTiming?: string; postAt?: string | null; submittedAt: string | null; paidOnline: boolean; approvedAt: string | null; createdAt: string;
   client: { id: string; companyName: string; billingProfile?: { legalName: string } | null };
   itemCount: number; liveCount: number; billablePaise: number; billable: boolean; invoiced: boolean; invoices: BookingInvoice[];
 }
 export interface BookingDetail {
   id: string; name: string; brand: string; objective: string | null; status: string; statusLabel: string; format: string | null; campaignType: string;
-  audioIntegration: boolean; audioTrack: string | null; totalPaise: number | null; launchFrom: string | null; launchTo: string | null;
+  audioIntegration: boolean; audioTrack: string | null; totalPaise: number | null; launchFrom: string | null; launchTo: string | null; postTiming?: string; postAt?: string | null;
   submittedAt: string | null; paidOnline: boolean; approvedAt: string | null; deliveredAt: string | null; createdAt: string; reviewNote: string | null;
   client: { id: string; companyName: string; contactName: string | null; email: string | null; billingProfile?: { legalName: string; gstin: string | null; stateCode: string | null } | null };
   items: Array<{

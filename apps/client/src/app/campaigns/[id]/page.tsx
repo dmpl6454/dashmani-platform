@@ -6,12 +6,13 @@ import { mutate as revalidate } from "swr";
 import { Topstrip } from "@/components/portal-topstrip";
 import { Button, PageError, Skeleton } from "@/components/portal-shared";
 import { Icon } from "@/components/portal-icons";
-import { CAMPAIGN_TYPE_LABELS, FORMAT_LABELS, formatLabelFor, type CampaignFormat } from "@dashmani/shared/src/validators/campaign";
+import { CAMPAIGN_TYPE_LABELS, FORMAT_LABELS, formatLabelFor, postingWhen, type CampaignFormat } from "@dashmani/shared/src/validators/campaign";
 import { todayIST } from "@dashmani/shared/src/utils/date";
 import { useAuth } from "@/lib/auth";
 import { compact, mutateJson, previewUrl, renderFailed, renderPending, renderPendingCounts, rupees, useCampaign, useResults, PLATFORM_LABEL, type Campaign, type CampaignListRow } from "@/lib/campaign";
 import { AccountsStep, CreativeStep, InfoForm } from "../_steps";
 import { ItemTextRow } from "../_item-text";
+import { CreatorDeclined } from "../_declined";
 import { StepNav, STEPS, type Step } from "../_step-nav";
 import { Card, CampaignStatus, CreatorTag, ErrorBanner, ItemStatus, PlatformDot, fmtDate, fmtDateTime } from "../_ui";
 import { InvoiceList } from "@/components/invoice-list";
@@ -332,7 +333,11 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
   // Only the campaign's own files (not per-account variants) are shown in the strip below.
   const defaultPending = (c.thumbnail ? [...c.media, c.thumbnail] : c.media).some((m) => m.renderStatus === "queued" || m.renderStatus === "rendering");
   // The window opened before the client got here (dates are IST day keys, so a string compare is exact).
-  const datePassed = !!c.launchFrom && c.launchFrom < todayIST();
+  // "Post now" re-anchors on submission, so it never passes; a scheduled time can.
+  const datePassed =
+    c.postTiming === "now" ? false
+    : c.postTiming === "schedule" ? !!c.postAt && Date.parse(c.postAt) < Date.now()
+    : !!c.launchFrom && c.launchFrom < todayIST();
 
   // "Text per account" is folded away unless something there needs the client's eye.
   const forced = c.items.some((i) => i.renderStatus === "queued" || i.renderStatus === "failed");
@@ -429,7 +434,7 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
           <Row k="Campaign type" v={CAMPAIGN_TYPE_LABELS[c.campaignType] ?? c.campaignType} />
           <Row k="Format" v={FORMAT_LABELS[c.format as CampaignFormat] ?? c.format ?? "—"} />
           {c.audioIntegration && <Row k="Song" v={<span className="break-words">{c.audioTrack}</span>} />}
-          <Row k="Post between" v={`${fmtDate(c.launchFrom)} – ${fmtDate(c.launchTo)}`} />
+          <Row k="Goes live" v={postingWhen(c) ?? "—"} />
           {c.superText && <Row k="Printed text" v={<span className="whitespace-pre-line">{c.superText}</span>} />}
           {c.caption && <Row k="Caption" v={<span className="whitespace-pre-line break-words">{c.caption}</span>} />}
           {c.hashtags.length > 0 && <Row k="Hashtags" v={c.hashtags.map((h) => `#${h}`).join(" ")} />}
@@ -484,8 +489,8 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
 
       {datePassed && (
         <ErrorBanner>
-          Your earliest posting date has passed — update the dates before submitting.{" "}
-          <button type="button" className="underline font-semibold" onClick={() => onEdit("info")}>Update dates</button>
+          {c.postTiming === "schedule" ? "The time you picked to post has passed — pick a new one before submitting." : "Your earliest posting date has passed — update the dates before submitting."}{" "}
+          <button type="button" className="underline font-semibold" onClick={() => onEdit("info")}>{c.postTiming === "schedule" ? "Change the time" : "Update dates"}</button>
         </ErrorBanner>
       )}
       {error && <ErrorBanner>{error}</ErrorBanner>}
@@ -594,7 +599,7 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
   // told it paid or that a refund is on its way.
   const paidOnline = Boolean(c.paidAt);
   const hasWindow = Boolean(c.launchFrom && c.launchTo);
-  const windowText = hasWindow ? `${fmtDate(c.launchFrom)} – ${fmtDate(c.launchTo)}` : null;
+  const windowText = hasWindow ? postingWhen(c) : null;
   const liveCount = c.items.filter((i) => i.status === "posted_manual" || i.status === "published").length;
   // A campaign where nothing went live settles as partially_published too (every post failed or
   // was dropped): it is not "done with some posts missing", it is not posted at all.
@@ -604,7 +609,11 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
     paid_pending_review: paidOnline
       ? "Payment received. Our team is reviewing your campaign — usually within one working day."
       : "Submitted. Our team is reviewing your campaign — usually within one working day — and will confirm the amount and payment details with you.",
-    approved: hasWindow
+    approved: c.postTiming === "now"
+      ? "Approved. We're posting it now; you'll get an email with each link as it goes live."
+      : c.postTiming === "schedule" && c.postAt
+      ? `Approved. Your posts go live at ${postingWhen(c)}; you'll get an email with each link as it goes live.`
+      : hasWindow
       ? `Approved. Your posts will go live between ${fmtDate(c.launchFrom)} and ${fmtDate(c.launchTo)}; you'll get an email with each link as it goes live.`
       : "Approved. Your posts are scheduled; you'll get an email with each link as it goes live.",
     publishing: "Your posts are going live. Links appear below as each one is posted.",
@@ -639,7 +648,7 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
             <a href={whatsappSupportUrl(`a change to my campaign "${c.name}"`)} target="_blank" rel="noopener noreferrer" className="underline font-semibold">WhatsApp {SUPPORT_WHATSAPP_DISPLAY}</a>.
           </p>
           <blockquote className="rounded-xl bg-attention-bg text-ink px-4 py-3 text-[13.5px] whitespace-pre-line">{c.reviewNote}</blockquote>
-          {windowText && <p className="text-[12.5px] text-ink-3 mt-3">Go-live window: {windowText}</p>}
+          {windowText && <p className="text-[12.5px] text-ink-3 mt-3">Goes live: {windowText}</p>}
           {windowPassed && (
             <p className="text-[13px] text-attention mt-2">
               Your posting window has passed — reply to the review email or write to{" "}
@@ -668,10 +677,10 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
               We&apos;re sending a confirmation to {user?.email ?? "your email"} — check your inbox (and spam). Our team replies from that thread.
             </p>
           )}
-          {showWindow && <p className="text-[12.5px] text-ink-3 mt-2">Go-live window: {windowText}</p>}
+          {showWindow && <p className="text-[12.5px] text-ink-3 mt-2">Goes live: {windowText}</p>}
           {declinedCount > 0 && ["approved", "publishing"].includes(c.status) && (
             <p className="text-[13px] text-attention mt-2">
-              {declinedCount === 1 ? "One creator couldn't take their post" : `${declinedCount} creators couldn't take their posts`} — our team will offer {declinedCount === 1 ? "it" : "them"} on another page or drop {declinedCount === 1 ? "it" : "them"}
+              {declinedCount === 1 ? "One creator couldn't take their post" : `${declinedCount} creators couldn't take their posts`} — see why under Your posts. Fix the caption and send {declinedCount === 1 ? "it" : "them"} back to the creator, or leave {declinedCount === 1 ? "it" : "them"} and our team will offer {declinedCount === 1 ? "it" : "them"} on another page or drop {declinedCount === 1 ? "it" : "them"}
               {paidOnline ? " (a dropped post is refunded)" : " (a dropped post isn't charged)"}. The rest of your campaign goes ahead.
             </p>
           )}
@@ -750,8 +759,15 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
 
       <Card title="Your posts" sub={live ? (results?.items ?? []).some((i) => i.metricsAvailable !== false) ? "Each post with its link once it's live. Views and likes appear after our next sync." : "Each post with its link once it's live." : undefined}>
         <ul className="divide-y divide-ink/5">
-          {(results?.items ?? c.items.map((i) => ({ ...i, metrics: null, metricsAvailable: undefined as boolean | undefined }))).map((i) => (
-            <li key={i.id} className="py-3 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
+          {(results?.items
+            // The results poll can lag the campaign (a post just sent back to its creator): the
+            // campaign's own item status is the fresher one.
+            ? results.items.map((r) => {
+                const f = c.items.find((x) => x.id === r.id);
+                return f ? { ...r, status: f.status, creatorRespondBy: f.creatorRespondBy ?? null } : r;
+              })
+            : c.items.map((i) => ({ ...i, metrics: null, metricsAvailable: undefined as boolean | undefined }))).map((i) => (
+            <li key={i.id} className="py-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-3">
               <div className="min-w-0 flex-1 flex items-center gap-2">
                 <PlatformDot platform={i.platform} />
                 <div className="min-w-0">
@@ -787,6 +803,10 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
                   </a>
                 )}
               </div>
+              {i.status === "creator_declined" && (() => {
+                const full = c.items.find((x) => x.id === i.id);
+                return full ? <div className="sm:basis-full w-full"><CreatorDeclined campaign={c} item={full} onSent={(n) => onChanged(n)} /></div> : null;
+              })()}
             </li>
           ))}
         </ul>

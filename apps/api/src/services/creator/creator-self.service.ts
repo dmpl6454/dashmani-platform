@@ -2,7 +2,7 @@ import { prisma } from "@dashmani/db";
 import { compare, hash } from "bcrypt";
 import { AppError } from "../../middleware/error-handler";
 import { scrubSecrets } from "../../utils/token-crypto";
-import { liveConnectionWhere, toCreatorMe } from "./creator-view";
+import { toCreatorMe, usablePageWhere } from "./creator-view";
 import { adminAlert } from "./creator-email";
 import { notifySalesTeamCreatorSubmitted } from "./creator-sales-alert";
 import { issueCreatorSession } from "./creator-auth.service";
@@ -19,10 +19,9 @@ const SUBMITTABLE = ["draft", "rejected"];
  */
 const publishableWhere = (creatorId: string) => ({
   creatorId,
-  canPublish: true,
   networkDuplicateOf: null,
   disconnectedAt: null,
-  connection: liveConnectionWhere,
+  ...usablePageWhere,
 });
 
 async function loadCreator(id: string) {
@@ -34,23 +33,31 @@ async function loadCreator(id: string) {
 /** CreatorMe plus the onboarding checklist the creators app renders. */
 export async function getCreatorMe(creatorId: string) {
   const c = await loadCreator(creatorId);
-  const [connections, publishablePages, enabledPages, pricedPages, networkPages] = await Promise.all([
+  const [connections, linkPages, publishablePages, pricedPublishablePages, connectedPages, networkPages, enabledPages, pricedPages] = await Promise.all([
     prisma.creatorConnection.count({ where: { creatorId, revokedAt: null, status: { not: "REVOKED" } } }),
+    prisma.creatorAsset.count({ where: { creatorId, source: "link", disconnectedAt: null } }),
     prisma.creatorAsset.count({ where: publishableWhere(creatorId) }),
+    // Onboarding step "Set your prices": pages we could book that carry at least one price.
+    prisma.creatorAsset.count({ where: { ...publishableWhere(creatorId), prices: { some: { creatorPricePaise: { not: null } } } } }),
+    // Why none can publish: the dashboard names "already on our network" when that is the reason
+    // (an employee who manages our pages, say), instead of blaming Facebook's permissions.
+    prisma.creatorAsset.count({ where: { creatorId, disconnectedAt: null } }),
+    prisma.creatorAsset.count({ where: { creatorId, disconnectedAt: null, networkDuplicateOf: { not: null } } }),
     // Pages our team switched on, and how many of those carry at least one price of the
     // creator's own: a switched-on page with no price is never offered to brands.
     prisma.creatorAsset.count({ where: { creatorId, enabled: true, disconnectedAt: null } }),
     prisma.creatorAsset.count({ where: { creatorId, enabled: true, disconnectedAt: null, prices: { some: { creatorPricePaise: { not: null } } } } }),
-    // Live pages that are already on our own network: never listable as creator pages. Lets the
-    // checklist say so instead of blaming Facebook's publishing permission.
-    prisma.creatorAsset.count({ where: { creatorId, disconnectedAt: null, networkDuplicateOf: { not: null } } }),
   ]);
   return {
     ...toCreatorMe(c),
     checklist: {
       emailVerified: c.emailVerifiedAt != null,
-      connected: connections > 0,
+      // Facebook connected, OR at least one page added by link (Instagram / YouTube / X).
+      connected: connections > 0 || linkPages > 0,
+      linkPages,
       publishablePages,
+      pricedPublishablePages,
+      connectedPages,
       networkPages,
       // "Submitted" means waiting on, or past, our review — a rejected creator must resubmit.
       submitted: c.status === "in_review" || c.status === "approved" || c.status === "suspended",
@@ -120,7 +127,13 @@ export async function submitCreatorForReview(creatorId: string) {
   }
   const publishable = await prisma.creatorAsset.count({ where: publishableWhere(creatorId) });
   if (publishable === 0) {
-    throw new AppError(409, "NO_PUBLISHABLE_PAGE", "Connect at least one Facebook Page or Instagram account we can publish to.");
+    throw new AppError(409, "NO_PUBLISHABLE_PAGE", "Add at least one page we can book: connect Facebook, or add your Instagram, YouTube or X and put the code in its bio.");
+  }
+  // Onboarding (owner, 2026-11-30): prices are set before review, so our team reviews a page
+  // together with what the creator wants for it.
+  const priced = await prisma.creatorAsset.count({ where: { ...publishableWhere(creatorId), prices: { some: { creatorPricePaise: { not: null } } } } });
+  if (priced === 0) {
+    throw new AppError(409, "NO_PRICES", "Set your price for at least one of your pages first (Prices).");
   }
 
   const moved = await prisma.creator.updateMany({

@@ -113,24 +113,47 @@ const YIELDING_CREATOR_STATUSES = ["rejected", "suspended"];
  *    lapsed (NEEDS_REAUTH: its token no longer works), or the holder's account is closed;
  *  • released to a claimant who can PUBLISH there — the holder cannot, or the holder's account
  *    is rejected or suspended;
+ *  • released to anyone when it is one of OUR network pages (`networkPage`): it can never be a
+ *    bookable creator page whoever holds it (always off, never offered), so one creator account
+ *    holding it must not hide it from the next person who manages it (owner report 2026-11-30:
+ *    staff test accounts held our pages and a new creator's connect "missed" them);
  *  • otherwise taken.
  * Mirrored by the WHERE in upsertAsset's take-over step; keep the two in step.
  */
-async function claimOf(kind: string, metaId: string, creatorId: string, iCanPublish: boolean): Promise<Claim> {
+/**
+ * A network page row may move to another creator only while nothing hangs off it: a booking line
+ * (recording a post checks the page is still that creator's) or the holder's own prices.
+ */
+async function networkRowMovable(assetId: string): Promise<boolean> {
+  const [items, prices] = await Promise.all([
+    prisma.campaignBookingItem.count({ where: { targetType: "creator_asset", targetId: assetId } }),
+    prisma.creatorPagePrice.count({ where: { assetId } }),
+  ]);
+  return items === 0 && prices === 0;
+}
+
+async function claimOf(kind: string, metaId: string, creatorId: string, iCanPublish: boolean, networkPage = false): Promise<Claim> {
   const row = await prisma.creatorAsset.findUnique({
     where: { kind_metaId: { kind, metaId } },
     select: {
+      id: true,
       creatorId: true,
       disconnectedAt: true,
       canPublish: true,
+      source: true,
+      verifiedAt: true,
       creator: { select: { status: true } },
       connection: { select: { revokedAt: true, status: true } },
     },
   });
   if (!row) return "free";
   if (row.creatorId === creatorId) return "ours";
+  if (networkPage && (await networkRowMovable(row.id))) return "free";
+  // A page added by link (2026-11-30): a proven one (bio code / staff check) is a live claim that a
+  // Facebook connect never takes over; one still waiting for its code is free.
+  if (row.source === "link") return !row.disconnectedAt && row.verifiedAt && row.creator.status !== "closed" ? "taken" : "free";
   const holderLive =
-    !row.disconnectedAt && !row.connection.revokedAt && LIVE.includes(row.connection.status) && row.creator.status !== "closed";
+    !row.disconnectedAt && !!row.connection && !row.connection.revokedAt && LIVE.includes(row.connection.status) && row.creator.status !== "closed";
   if (!holderLive) return "free";
   if (iCanPublish && (!row.canPublish || YIELDING_CREATOR_STATUSES.includes(row.creator.status))) return "free";
   return "taken";
@@ -151,30 +174,45 @@ async function upsertAsset(
   fields: Record<string, unknown>,
   iCanPublish: boolean,
 ): Promise<boolean> {
-  const data = { ...fields, creatorId, connectionId, disconnectedAt: null };
+  // source "meta": a creator's own page added by link becomes a Facebook-login page once their
+  // connect finds it (the token then publishes; the bio-code proof is no longer needed).
+  const data = { ...fields, creatorId, connectionId, source: "meta", disconnectedAt: null };
   // A page that is (now) on our network is never left switched on — also on our own row.
   const offIfDuplicate = fields.networkDuplicateOf ? { enabled: false, enabledById: null, enabledAt: null } : {};
   try {
     const own = await prisma.creatorAsset.updateMany({ where: { kind, metaId, creatorId }, data: { ...data, ...offIfDuplicate } as never });
     if (own.count > 0) return true;
 
+    // A network page moves to whoever connects it last (see claimOf); any other page only when
+    // the holder's claim can no longer be used.
+    const held = fields.networkDuplicateOf
+      ? await prisma.creatorAsset.findUnique({ where: { kind_metaId: { kind, metaId } }, select: { id: true, creatorId: true } })
+      : null;
+    const moveNetworkPage = !!held && held.creatorId !== creatorId && (await networkRowMovable(held.id));
     const took = await prisma.creatorAsset.updateMany({
-      where: {
+      where: moveNetworkPage ? { id: held!.id, creatorId: { not: creatorId } } : {
         kind,
         metaId,
         creatorId: { not: creatorId },
         OR: [
-          { disconnectedAt: { not: null } },
-          { connection: { revokedAt: { not: null } } },
-          { connection: { status: { notIn: LIVE } } },
-          { creator: { status: "closed" } },
-          ...(iCanPublish ? [{ canPublish: false }, { creator: { status: { in: YIELDING_CREATOR_STATUSES } } }] : []),
+          // Another creator's page added by link yields only while unproven, removed or closed (claimOf).
+          { source: "link", OR: [{ verifiedAt: null }, { disconnectedAt: { not: null } }, { creator: { status: "closed" } }] },
+          {
+            source: "meta",
+            OR: [
+              { disconnectedAt: { not: null } },
+              { connection: { is: { revokedAt: { not: null } } } },
+              { connection: { is: { status: { notIn: LIVE } } } },
+              { creator: { status: "closed" } },
+              ...(iCanPublish ? [{ canPublish: false }, { creator: { status: { in: YIELDING_CREATOR_STATUSES } } }] : []),
+            ],
+          },
         ],
       },
       data: { ...data, enabled: false, enabledById: null, enabledAt: null } as never,
     });
     if (took.count > 0) {
-      console.log(`[creator-discovery] ${kind} ${metaId} taken over by creator=${creatorId} (the previous claim could no longer be used)`);
+      console.log(`[creator-discovery] ${kind} ${metaId} taken over by creator=${creatorId} (${moveNetworkPage ? "a network page, which never stays with one creator" : "the previous claim could no longer be used"})`);
       return true;
     }
 
@@ -330,7 +368,7 @@ export async function discoverCreatorAssets(connectionId: string, budget?: CallB
       if (!pg.id || !pg.access_token || !Array.isArray(pg.tasks) || pg.tasks.length === 0) continue;
       seen.add(`facebook_page:${pg.id}`);
       const publish = canFbPublish && pg.tasks.some((t) => PUBLISH_TASKS.has(t));
-      if ((await claimOf("facebook_page", pg.id, creatorId, publish)) === "taken") { out.claimedElsewhere++; continue; }
+      if ((await claimOf("facebook_page", pg.id, creatorId, publish, fbDupes.has(pg.id))) === "taken") { out.claimedElsewhere++; continue; }
       const ok = await upsertAsset("facebook_page", pg.id, creatorId, connectionId, {
         name: clip(pg.name ?? pg.id, 300),
         username: pg.username ?? null,
@@ -418,7 +456,7 @@ export async function discoverCreatorAssets(connectionId: string, budget?: CallB
             ? "Instagram didn't answer when we checked publishing access — press “Check pages again” in a few minutes."
             : clip(scrubSecrets(probe.error ?? "Instagram did not confirm publishing access."), 300);
       }
-      const claim = await claimOf("instagram_account", igId, creatorId, canPublish);
+      const claim = await claimOf("instagram_account", igId, creatorId, canPublish, igDupes.has(igId));
       if (claim === "taken") { out.claimedElsewhere++; continue; }
 
       const p = prof.data;

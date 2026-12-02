@@ -78,7 +78,8 @@ router.post(`/sales/outreach/messages/:id${ID}/approve`, ...manage, validate(v.o
 router.post(`/sales/outreach/messages/:id${ID}/unapprove`, ...manage, asyncHandler(async (req, res) => success(res, await messages.unapproveMessage(req.params.id, staffId(req)))));
 router.post(`/sales/outreach/messages/:id${ID}/cancel`, ...manage, asyncHandler(async (req, res) => success(res, await messages.cancelMessage(req.params.id, staffId(req)))));
 router.post(`/sales/outreach/messages/:id${ID}/mark-sent`, ...manage, validate(v.outreachMarkSentSchema), asyncHandler(async (req, res) => success(res, await messages.markSent(req.params.id, req.body.note ?? null, staffId(req)))));
-router.post(`/sales/outreach/messages/:id${ID}/retry`, ...manage, asyncHandler(async (req, res) => success(res, await messages.retryMessage(req.params.id, staffId(req)))));
+router.post(`/sales/outreach/messages/:id${ID}/retry`, ...manage, validate(v.outreachRetrySchema), asyncHandler(async (req, res) => success(res, await messages.retryMessage(req.params.id, req.body.ack ?? [], staffId(req)))));
+router.post(`/sales/outreach/messages/:id${ID}/went-out`, ...manage, asyncHandler(async (req, res) => success(res, await messages.confirmWentOut(req.params.id, staffId(req)))));
 router.post(`/sales/outreach/messages/:id${ID}/reply`, ...manage, validate(v.outreachReplySchema), asyncHandler(async (req, res) => success(res, await messages.logReply(req.params.id, req.body, staffId(req)))));
 
 // ── Parties and contacts ──

@@ -62,7 +62,7 @@ export default function OutreachWatchPage() {
         Only business and creator accounts can be read (Meta does not describe personal accounts). Each account is read a few times a day; up to {OUTREACH_LIMITS.watchMax} accounts.
         {data?.reader ? ` ${data.reader.callsLastHour} of ${data.reader.maxCallsPerHour} lookups used this hour.` : ""}
       </p>
-      {error ? <LoadError error={error} retry={() => mutate()} /> : isLoading && !data ? <Loading /> : !data?.rows.length ? (
+      {error ? <LoadError error={error} retry={() => mutate()} /> : isLoading ? <Loading /> : !data?.rows.length ? (
         <Empty title="Nobody is on the watchlist yet." body="Add the creators and celebrities whose brand deals you want to hear about, and the brands that run them." />
       ) : (
         <div className="card overflow-x-auto">

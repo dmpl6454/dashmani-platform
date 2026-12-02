@@ -1,12 +1,13 @@
 "use client";
 import { useState, type ReactNode } from "react";
-import { apiFetch } from "@/lib/api";
+import { ApiError, apiFetch } from "@/lib/api";
 import { errorSentence } from "@/lib/messages";
 import { todayIST } from "@/lib/format";
 import { when } from "@/lib/links";
 import { MESSAGE_STATUS_LABEL, MESSAGE_STATUS_TONE, OUTREACH, copyText } from "@/lib/outreach";
 import { CHANNEL_LABEL, REPLY_OUTCOMES, REPLY_OUTCOME_LABEL, type OutreachCapabilities, type OutreachContactView, type OutreachMessageView, type ReplyOutcome } from "@dashmani/shared/src/outreach/types";
 import { igDmUrl, igProfileUrl } from "@dashmani/shared/src/outreach/handles";
+import { warningKey } from "@dashmani/shared/src/outreach/personalise";
 import { Check, Pill } from "./ui";
 
 // One message and everything a person can do with it in its current state. The rule on screen is
@@ -24,15 +25,18 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [ack, setAck] = useState<string[]>([]);
+  // Each warning is ticked on its own (its code AND its words). "Send again" starts from what was
+  // ticked at approval; a warning that appeared since has to be ticked now.
+  const [ack, setAck] = useState<string[]>(m.ackedWarnings ?? []);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ subject: m.subject ?? "", body: m.body, contactId: m.contactId ?? "" });
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState<{ note: string; outcome: ReplyOutcome; repliedOn: string; optOut: boolean }>({ note: "", outcome: "interested", repliedOn: todayIST(), optOut: false });
 
   const isEmail = m.channel === "email";
-  const codes = [...new Set(m.lint.warnings.map((w) => w.code))];
-  const allRead = codes.every((c) => ack.includes(c));
+  /** Handed to the mail server with no clear answer: it may have gone out. It stays a record. */
+  const mayHaveGone = isEmail && m.status !== "sent" && Boolean(m.sentAt);
+  const allRead = m.lint.warnings.every((w) => ack.includes(warningKey(w)));
   const to = isEmail ? m.toAddress ?? "no address yet" : m.toHandle ? `@${m.toHandle}` : "no handle";
 
   async function act(key: string, path: string, body?: unknown, method = "POST", after?: string) {
@@ -47,6 +51,9 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
       onChanged();
     } catch (e) {
       setErr(errorSentence(e));
+      // Refused because something changed (the draft, a new warning, its state): show it as it is now,
+      // so there is something new to read or tick instead of a button that keeps failing.
+      if (e instanceof ApiError && e.status === 409) onChanged();
     } finally {
       setBusy(null);
     }
@@ -70,13 +77,18 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
         <div className="grid grid-cols-1 gap-3">
           {isEmail && (
             <>
-              <label className="block">
-                <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Goes to</span>
-                <select className="input w-full" value={draft.contactId} onChange={(e) => setDraft((d) => ({ ...d, contactId: e.target.value }))}>
-                  <option value="">Choose a contact…</option>
-                  {(contacts ?? []).filter((c) => c.email).map((c) => <option key={c.id} value={c.id}>{c.name ? `${c.name} · ` : ""}{c.email}{c.status !== "verified" ? ` (${c.status})` : ""}</option>)}
-                </select>
-              </label>
+              {contacts ? (
+                <label className="block">
+                  <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Goes to</span>
+                  <select className="input w-full" value={draft.contactId} onChange={(e) => setDraft((d) => ({ ...d, contactId: e.target.value }))}>
+                    <option value="">Choose a contact…</option>
+                    {/* Only addresses that can be approved: not marked wrong, not on the do-not-contact list. */}
+                    {contacts.filter((c) => c.email && (c.status !== "invalid" && !c.suppressed || c.id === m.contactId)).map((c) => <option key={c.id} value={c.id}>{c.name ? `${c.name} · ` : ""}{c.email}{c.status !== "verified" ? ` (${c.status})` : ""}</option>)}
+                  </select>
+                </label>
+              ) : (
+                <p className="text-sm"><span className="text-ink-3">Goes to:</span> <span className="break-all">{m.contactName ? `${m.contactName} · ` : ""}{m.toAddress ?? "no address yet"}</span> <span className="text-ink-4">— change the contact on the lead's page</span></p>
+              )}
               <label className="block">
                 <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Subject</span>
                 <input className="input w-full" value={draft.subject} maxLength={150} onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))} />
@@ -88,7 +100,7 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
             <textarea className="input w-full font-mono text-[13px] leading-relaxed" rows={10} value={draft.body} onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))} />
           </label>
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn btn-sm" disabled={busy !== null || !draft.body.trim()} onClick={() => act("save", "", { body: draft.body, ...(isEmail ? { subject: draft.subject, contactId: draft.contactId || null } : {}) }, "PATCH", "Saved.")}>{busy === "save" ? "Saving…" : "Save"}</button>
+            <button type="button" className="btn btn-sm" disabled={busy !== null || !draft.body.trim()} onClick={() => act("save", "", { body: draft.body, ...(isEmail ? { subject: draft.subject, ...(contacts ? { contactId: draft.contactId || null } : {}) } : {}) }, "PATCH", "Saved.")}>{busy === "save" ? "Saving…" : "Save"}</button>
             <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => { setEditing(false); setDraft({ subject: m.subject ?? "", body: m.body, contactId: m.contactId ?? "" }); }}>Cancel</button>
           </div>
         </div>
@@ -104,11 +116,11 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
           {m.lint.errors.map((e) => <li key={`${e.code}${e.message}`}>✕ {e.message}</li>)}
         </ul>
       )}
-      {m.lint.warnings.length > 0 && m.status === "draft" && (
+      {m.lint.warnings.length > 0 && (m.status === "draft" || m.status === "failed") && (
         <div className="mt-3 grid grid-cols-1 gap-1.5">
           {m.lint.warnings.map((w) => (
             caps.canApprove ? (
-              <Check key={`${w.code}${w.message}`} checked={ack.includes(w.code)} onChange={(v) => setAck((a) => (v ? [...new Set([...a, w.code])] : a.filter((x) => x !== w.code)))}>
+              <Check key={`${w.code}${w.message}`} checked={ack.includes(warningKey(w))} onChange={(v) => setAck((a) => (v ? [...new Set([...a, warningKey(w)])] : a.filter((x) => x !== warningKey(w))))}>
                 <span className="text-attention">{w.message}</span> <span className="text-ink-4">— I've read this</span>
               </Check>
             ) : <p key={`${w.code}${w.message}`} className="text-sm text-attention">! {w.message}</p>
@@ -177,8 +189,9 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
               {isEmail ? (
                 <>
                   <span className="text-xs text-ink-3">{caps.emailConfigured ? "Queued: the outreach mailbox sends it in the sending hours." : "Email sending isn't set up here. Send it from your own mailbox, then mark it as sent."}</span>
-                  {!caps.emailConfigured && m.toAddress && <a className="btn btn-sm" href={`mailto:${m.toAddress}?subject=${encodeURIComponent(m.subject ?? "")}&body=${encodeURIComponent(m.body)}`}>Open in my mail app</a>}
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(m.body, "Message")}>Copy message</button>
+                  {!caps.emailConfigured && m.toAddress && <a className="btn btn-sm" href={`mailto:${m.toAddress}?subject=${encodeURIComponent(m.subject ?? "")}&body=${encodeURIComponent(m.emailText ?? m.body)}`}>Open in my mail app</a>}
+                  {/* With the line on how to stop and the postal address, exactly as the mailbox would send it. */}
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(m.emailText ?? m.body, "Message")}>Copy message</button>
                 </>
               ) : (
                 <>
@@ -193,15 +206,37 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
           )}
           {m.status === "sending" && <span className="inline-flex items-center gap-2 text-xs text-ink-3"><span className="spinner" aria-hidden /> Being sent…</span>}
           {m.status === "sent" && caps.canManage && !m.repliedAt && <button type="button" className="btn btn-sm" onClick={() => setReplying(true)}>Log a reply</button>}
-          {m.status === "sent" && caps.canManage && m.repliedAt && <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setReply((r) => ({ ...r, note: m.replyNote ?? "" })); setReplying(true); }}>Change the reply</button>}
-          {m.status === "failed" && caps.canManage && (
+          {m.status === "sent" && caps.canManage && m.repliedAt && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                // Start from the reply as logged — its outcome and its day — not from the defaults.
+                setReply({ note: m.replyNote ?? "", outcome: m.replyOutcome ?? "other", repliedOn: new Date(Date.parse(m.repliedAt!) + 330 * 60_000).toISOString().slice(0, 10), optOut: false });
+                setReplying(true);
+              }}
+            >
+              Change the reply
+            </button>
+          )}
+          {/* ⚠️ May have gone out: never back to a draft (its address could be changed) and never
+              deleted. A person checks the mailbox's Sent folder and records what happened. */}
+          {m.status === "failed" && caps.canManage && mayHaveGone && (
             <>
-              {caps.canApprove && <button type="button" className="btn btn-sm" disabled={busy !== null || m.lint.errors.length > 0} onClick={() => act("retry", "/retry", {}, "POST", "Queued again.")}>{busy === "retry" ? "Queuing…" : "Send again"}</button>}
+              <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => act("went", "/went-out", {}, "POST", "Recorded as sent.")}>{busy === "went" ? "Saving…" : "It went out"}</button>
+              {caps.canApprove && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null || m.lint.errors.length > 0 || !allRead} onClick={() => act("retry", "/retry", { ack }, "POST", "Queued again.")}>{busy === "retry" ? "Queuing…" : "It didn't — send again"}</button>}
+              <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("cancel", "/cancel", {}, "POST")}>Cancel it</button>
+            </>
+          )}
+          {m.status === "failed" && caps.canManage && !mayHaveGone && (
+            <>
+              {caps.canApprove && <button type="button" className="btn btn-sm" disabled={busy !== null || m.lint.errors.length > 0 || !allRead} onClick={() => act("retry", "/retry", { ack }, "POST", "Queued again.")}>{busy === "retry" ? "Queuing…" : "Send again"}</button>}
               <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("unapprove", "/unapprove", {}, "POST")}>Back to draft</button>
               <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("cancel", "/cancel", {}, "POST")}>Cancel it</button>
             </>
           )}
-          {m.status === "cancelled" && caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("delete", "", undefined, "DELETE")}>Delete</button>}
+          {m.status === "cancelled" && mayHaveGone && <span className="text-xs text-ink-3">It may have gone out {when(m.sentAt)}, so it is kept as a record.</span>}
+          {m.status === "cancelled" && caps.canManage && !mayHaveGone && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("delete", "", undefined, "DELETE")}>Delete</button>}
           {note && <span className="text-xs text-success" role="status">{note}</span>}
           {err && <span className="text-sm text-danger basis-full" role="alert">{err}</span>}
         </footer>

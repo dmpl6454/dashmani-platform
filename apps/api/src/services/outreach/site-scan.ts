@@ -305,6 +305,8 @@ const SHARED_HOSTS = new Set([
   "ajio.com", "tatacliq.com", "snapdeal.com", "jiomart.com", "purplle.com", "firstcry.com", "bigbasket.com", "blinkit.com", "swiggy.com", "zomato.com",
 ]);
 const MAX_HOPS = 3;
+/** The part of an address robots.txt rules are matched against: the path and the query. */
+const pathAndQuery = (u: URL) => `${u.pathname || "/"}${u.search}`;
 
 /** Read a party's own website for public business contacts. Never throws. */
 export async function scanSite(website: string, fetchText: FetchText = fetchPublicText, sleep: (ms: number) => Promise<void> = sleepFor, partyKind?: string | null): Promise<SiteScanResult> {
@@ -355,8 +357,10 @@ export async function scanSite(website: string, fetchText: FetchText = fetchPubl
       // A redirect to another site (a parked domain, a link-in-bio page) is not this party's website.
       if ((next.protocol !== "http:" && next.protocol !== "https:") || !sameSite(next)) return null;
       if (under && next.pathname !== under && !next.pathname.startsWith(`${under}/`)) return null;
-      if (!robots.allows(next.pathname || "/")) return "blocked";
-      url = `${next.protocol}//${next.host}${next.pathname || "/"}`;
+      // ⚠️ The query is part of the address (a site that sends "/" to "/?lang=en" looped on "/"
+      // until the hop limit), and robots.txt rules match it too (RFC 9309; review, 2026-12-02).
+      if (!robots.allows(pathAndQuery(next))) return "blocked";
+      url = `${next.protocol}//${next.host}${next.pathname || "/"}${next.search}`;
     }
   };
 
@@ -372,7 +376,7 @@ export async function scanSite(website: string, fetchText: FetchText = fetchPubl
     visited.add(url);
     let path = "/";
     try {
-      path = new URL(url).pathname || "/";
+      path = pathAndQuery(new URL(url));
     } catch {
       continue;
     }
@@ -391,8 +395,10 @@ export async function scanSite(website: string, fetchText: FetchText = fetchPubl
       blocked++;
       continue;
     }
+    // A page never read (a redirect loop, a redirect off the site) is not counted as read.
+    if (!page) continue;
     pages++;
-    if (!page || page.status < 200 || page.status >= 300 || !page.text) continue;
+    if (page.status < 200 || page.status >= 300 || !page.text) continue;
     let landed: URL;
     try {
       landed = new URL(page.url);

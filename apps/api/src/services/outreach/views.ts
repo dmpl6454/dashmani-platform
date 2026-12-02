@@ -4,6 +4,7 @@
 import { prisma, Prisma } from "@dashmani/db";
 import { outreach as O } from "@dashmani/shared";
 import { emailSuppressed, handleSuppressed, jobsFor, loadSuppressions, namesOf, type SuppressionIndex } from "./common";
+import { emailText } from "./mailer";
 
 export const partyInclude = { contacts: { orderBy: [{ isDecisionMaker: "desc" as const }, { createdAt: "asc" as const }] } } satisfies Prisma.OutreachPartyInclude;
 export type PartyRow = Prisma.OutreachPartyGetPayload<{ include: typeof partyInclude }>;
@@ -65,9 +66,10 @@ export function buildFacts(
   };
 }
 
-export function lintContext(links: LinkLike[], recipientPartyId: string, settings: Pick<O.OutreachSettings, "approvedClaims" | "senderName">, campaignUrl: string | null): O.LintContext {
+export function lintContext(links: LinkLike[], recipientPartyId: string, settings: Pick<O.OutreachSettings, "approvedClaims" | "senderName">, campaignUrl: string | null, contactNames: Array<string | null> = []): O.LintContext {
   return {
     campaignUrl,
+    contactNames: contactNames.filter((n): n is string => Boolean(n?.trim())),
     approvedClaims: settings.approvedClaims,
     senderName: settings.senderName,
     parties: links.map((l) => ({ name: l.party.displayName, nameVerified: l.party.nameVerified, handle: l.party.igHandle, linkVerified: l.verified, isRecipient: l.partyId === recipientPartyId })),
@@ -87,7 +89,11 @@ export interface SendFacts {
   repeatDays: number;
   /** Another email to this same address is already approved and waiting to go out. */
   alsoQueued?: boolean;
+  /** The lead's status: a closed lead (skipped, lost, won) sends nothing. */
+  leadStatus?: string | null;
 }
+
+const CLOSED_LEAD = new Set(["skipped", "lost", "won"]);
 
 /** "2 Dec" in India time. */
 export const fmtDay = (d: Date) => {
@@ -99,7 +105,7 @@ export const fmtDay = (d: Date) => {
  * Everything that decides whether a message may be approved: the text checks (shared with the
  * portal) plus what only the server knows — the address, the do-not-contact list, a recent email.
  */
-export function messageChecks(m: { channel: string; subject: string | null; body: string; toAddress: string | null; toHandle: string | null }, ctx: O.LintContext, send: SendFacts): O.LintResult {
+export function messageChecks(m: { channel: string; subject: string | null; body: string; toAddress: string | null; toHandle: string | null; contactId?: string | null }, ctx: O.LintContext, send: SendFacts): O.LintResult {
   const r = O.lintMessage({ channel: m.channel as O.Channel, subject: m.subject, body: m.body }, ctx);
   const errors = [...r.errors];
   const warnings = [...r.warnings];
@@ -107,10 +113,18 @@ export function messageChecks(m: { channel: string; subject: string | null; body
   // Instagram, or a person adding the handle): the party page shows both as "do not contact", so
   // both must stop its emails as well as its DMs (review, 2026-12-02).
   if (send.partyDoNotContact || handleSuppressed(send.partyHandle, send.suppress)) errors.push({ code: "DO_NOT_CONTACT", message: "This party is marked do-not-contact." });
+  // ⚠️ The email sender cancels a closed lead's emails, but a DM (and an email sent by hand) has no
+  // sender to re-check it: the check lives here, so the card stops offering Copy / Open chat.
+  if (send.leadStatus && CLOSED_LEAD.has(send.leadStatus)) {
+    errors.push({ code: "LEAD_CLOSED", message: `This lead is marked ${O.LEAD_STATUS_LABEL[send.leadStatus as O.LeadStatus]}. Reopen it to send anything.` });
+  }
   if (m.channel === "email") {
     if (!m.toAddress) errors.push({ code: "NO_ADDRESS", message: "Choose a contact with an email address." });
     else if (emailSuppressed(m.toAddress, send.suppress)) errors.push({ code: "SUPPRESSED", message: `${m.toAddress} is on the do-not-contact list.` });
     if (send.contact?.status === "invalid") errors.push({ code: "CONTACT_INVALID", message: "This contact's email address is marked invalid." });
+    // An email is written to a contact. Its contact removed (the link is set to null), the address it
+    // still holds belongs to nobody on the party any more.
+    if (m.toAddress && m.contactId === null) errors.push({ code: "CONTACT_REMOVED", message: "This email's contact was removed. Choose who it goes to, or cancel it." });
     // A draft follows its contact's address by itself; an approved message keeps the one it was
     // approved with, and must not go to an address its contact no longer has (changed OR removed).
     if (send.contact && m.toAddress && (send.contact.email ?? null) !== m.toAddress) {
@@ -137,6 +151,12 @@ export function messageChecks(m: { channel: string; subject: string | null; body
 }
 
 const EMPTY: O.LintResult = { errors: [], warnings: [] };
+
+/** The warning keys ticked at approval (stored as JSON). */
+export function ackedOf(raw: unknown): string[] {
+  const v = typeof raw === "string" ? (() => { try { return JSON.parse(raw) as unknown; } catch { return null; } })() : raw;
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
 /** Statuses whose checks still matter (a sent or cancelled message is history). */
 const LIVE = new Set(["draft", "approved", "failed"]);
 
@@ -144,9 +164,9 @@ const LIVE = new Set(["draft", "approved", "failed"]);
 export async function messageViews(
   messages: MessageRow[],
   links: LinkLike[],
-  contacts: Map<string, { id: string; name: string | null; status: string; email: string | null }>,
+  contacts: Map<string, { id: string; partyId: string; name: string | null; status: string; email: string | null }>,
   settings: O.OutreachSettings,
-  campaignUrl: string | null,
+  lead: { url: string | null; status: string },
   suppress?: SuppressionIndex,
 ): Promise<O.OutreachMessageView[]> {
   if (!messages.length) return [];
@@ -160,11 +180,21 @@ export async function messageViews(
     const contact = m.contactId ? contacts.get(m.contactId) ?? null : null;
     const last = m.toAddress ? recent.get(m.toAddress)?.find((r) => r.id !== m.id)?.sentAt ?? null : null;
     const lint = LIVE.has(m.status) && link
-      ? messageChecks(m, lintContext(links, m.partyId, settings, campaignUrl), {
-          suppress: idx, partyDoNotContact: Boolean(link.party.doNotContact), partyHandle: link.party.igHandle, contact, lastSentToAddress: last, repeatDays: settings.email.repeatDays,
+      ? messageChecks(m, lintContext(links, m.partyId, settings, lead.url, [...contacts.values()].filter((c) => c.partyId === m.partyId).map((c) => c.name)), {
+          suppress: idx, partyDoNotContact: Boolean(link.party.doNotContact), partyHandle: link.party.igHandle, contact, lastSentToAddress: last, repeatDays: settings.email.repeatDays, leadStatus: lead.status,
           alsoQueued: Boolean(m.toAddress && (queued.get(m.toAddress) ?? []).some((id) => id !== m.id)),
         })
       : EMPTY;
+    // ⚠️ An APPROVED message whose text has a warning nobody ticked (a handle it names was corrected,
+    // a party was unlinked, an approved claim was withdrawn) can't go out until it is read again.
+    // The email sender holds it back; a DM has no sender, so it becomes an error here and the card
+    // stops offering Copy / Open chat.
+    if (m.status === "approved" && lint !== EMPTY) {
+      const fresh = O.unackedTextWarnings(lint, ackedOf(m.ackWarnings));
+      if (fresh.length) {
+        lint.errors.push(...fresh.map((w) => ({ code: "NEW_WARNING", message: `Since it was approved: ${w.message} Take it back to a draft to read it again.` })));
+      }
+    }
     return {
       id: m.id,
       campaignId: m.campaignId,
@@ -178,6 +208,8 @@ export async function messageViews(
       toHandle: m.toHandle,
       subject: m.subject,
       body: m.body,
+      // Sent by hand (no outreach mailbox), an email must still carry how to stop and the postal address.
+      emailText: m.channel === "email" ? emailText(m.body, settings.email) : null,
       origin: m.origin as O.MessageOrigin,
       templateKey: m.templateKey,
       status: m.status as O.MessageStatus,
@@ -187,6 +219,7 @@ export async function messageViews(
       sentAt: m.sentAt?.toISOString() ?? null,
       sentBy: m.sentById ? names.get(m.sentById) ?? null : null,
       sentByHand: Boolean(m.sentById),
+      ackedWarnings: ackedOf(m.ackWarnings),
       attempts: m.attempts,
       lastError: m.lastError,
       repliedAt: m.repliedAt?.toISOString() ?? null,
@@ -218,16 +251,19 @@ export async function queuedTo(addresses: Array<string | null>): Promise<Map<str
 }
 
 /**
- * address → emails already sent to it inside the repeat window (newest first). A FAILED email that
- * may have gone out (a crash or a dropped connection mid-send) keeps a sentAt and counts as sent:
- * an unclear failure must never lead to a second email nobody noticed (review, 2026-12-02).
+ * address → emails already sent to it inside the repeat window (newest first). An email that may
+ * have gone out (a crash or a dropped connection mid-send) keeps a sentAt and counts as sent,
+ * whatever its status becomes: an unclear failure must never lead to a second email nobody
+ * noticed (review, 2026-12-02).
  */
 export async function recentlySent(addresses: Array<string | null>, repeatDays: number, now = new Date()): Promise<Map<string, Array<{ id: string; sentAt: Date }>>> {
   const wanted = [...new Set(addresses.filter((a): a is string => Boolean(a)))];
   const out = new Map<string, Array<{ id: string; sentAt: Date }>>();
   if (!wanted.length) return out;
   const rows = await prisma.outreachMessage.findMany({
-    where: { toAddress: { in: wanted }, channel: "email", status: { in: ["sent", "failed"] }, sentAt: { gte: new Date(now.getTime() - repeatDays * 86_400_000) } },
+    // Keyed on sentAt, not on the status: an email that may have gone out stays counted after it is
+    // cancelled (only an approver's "Send again" clears its sentAt, after checking the Sent folder).
+    where: { toAddress: { in: wanted }, channel: "email", sentAt: { gte: new Date(now.getTime() - repeatDays * 86_400_000) } },
     select: { id: true, toAddress: true, sentAt: true },
     orderBy: { sentAt: "desc" },
     take: 2000,

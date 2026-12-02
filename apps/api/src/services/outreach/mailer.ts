@@ -148,11 +148,17 @@ export async function sendOutreachMail(mail: OutreachMail): Promise<{ messageId:
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** The text every email carries: the approved body, then the line on how to stop and the postal address. */
+export function emailText(body: string, s: { footer: string; postalAddress: string }): string {
+  const tail = [s.footer.trim(), s.postalAddress.trim()].filter(Boolean).join("\n");
+  return tail ? `${body.trim()}\n\n--\n${tail}` : body.trim();
+}
+
 /** The email as sent: the approved text, then the footer and the postal address. Plain text first. */
 export function buildOutreachMail(m: { to: string; subject: string; body: string }, s: { senderName: string; footer: string; postalAddress: string; replyTo: string | null }): OutreachMail {
   const from = outreachConfig.fromAddress() ?? "";
   const tail = [s.footer.trim(), s.postalAddress.trim()].filter(Boolean).join("\n");
-  const text = tail ? `${m.body.trim()}\n\n--\n${tail}` : m.body.trim();
+  const text = emailText(m.body, s);
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#111">${esc(m.body.trim()).replace(/\n/g, "<br>")}${
     tail ? `<br><br><span style="color:#666;font-size:12px">${esc(tail).replace(/\n/g, "<br>")}</span>` : ""
   }</div>`;

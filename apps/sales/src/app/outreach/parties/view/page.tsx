@@ -19,7 +19,7 @@ function PartyView() {
   const router = useRouter();
   const [poll, setPoll] = useState(false);
   const { data, error, isLoading, mutate } = useParty(id, poll);
-  const { data: cfg } = useOutreachSettings();
+  const { data: cfg, error: cfgError, mutate: retryCfg } = useOutreachSettings();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [reason, setReason] = useState("");
@@ -28,7 +28,7 @@ function PartyView() {
   if (waiting !== poll) setPoll(waiting);
 
   if (!id) return <Empty title="No party chosen." action={<Link href="/outreach/parties" className="btn">All parties</Link>} />;
-  if (error) return <LoadError error={error} retry={() => mutate()} />;
+  if (error || cfgError) return <LoadError error={error ?? cfgError} retry={() => { mutate(); retryCfg(); }} />;
   if ((isLoading && !data) || !data || !cfg) return <Loading />;
   const { party } = data;
   const caps = cfg.capabilities;
@@ -133,6 +133,15 @@ function PartyView() {
   );
 }
 
+/**
+ * Keyed by the id: "Works with" moves to another party on the same page, and without a remount an
+ * Edit form or the do-not-contact reason typed for one party would be saved onto the next.
+ */
+function KeyedPartyView() {
+  const id = useSearchParams().get("id") ?? "";
+  return <PartyView key={id} />;
+}
+
 export default function OutreachPartyPage() {
-  return <Suspense fallback={<Loading />}><PartyView /></Suspense>;
+  return <Suspense fallback={<Loading />}><KeyedPartyView /></Suspense>;
 }

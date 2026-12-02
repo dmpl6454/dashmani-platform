@@ -18,6 +18,11 @@ import { canApprove, getOutreachSettings } from "./settings";
 import { LINK_ORDER, buildFacts, lintContext, messageChecks, messageViews, partyInclude, queuedTo, recentlySent, recipientTypeFor, type LinkLike, type MessageRow } from "./views";
 
 const MAX_MESSAGES_PER_LEAD = 100;
+/** Checks about the recipient rather than the text (the editor checks the text itself). */
+const RECIPIENT_CODES: ReadonlySet<string> = new Set([
+  "DO_NOT_CONTACT", "NO_ADDRESS", "SUPPRESSED", "CONTACT_INVALID", "CONTACT_CHANGED", "CONTACT_REMOVED", "NO_HANDLE", "HANDLE_CHANGED", "LEAD_CLOSED",
+  "CONTACT_UNVERIFIED", "RECENTLY_CONTACTED", "ALREADY_QUEUED",
+]);
 
 const leadForMessages = {
   links: { orderBy: LINK_ORDER, include: { party: { include: partyInclude } } },
@@ -30,7 +35,7 @@ async function loadLead(leadId: string): Promise<LeadRow> {
   return lead;
 }
 const linkLikes = (lead: LeadRow): LinkLike[] => lead.links.map((l) => ({ partyId: l.partyId, role: l.role, verified: l.verified, party: l.party }));
-const contactMap = (lead: LeadRow) => new Map(lead.links.flatMap((l) => l.party.contacts).map((c) => [c.id, { id: c.id, name: c.name, status: c.status, email: c.email }]));
+const contactMap = (lead: LeadRow) => new Map(lead.links.flatMap((l) => l.party.contacts).map((c) => [c.id, { id: c.id, partyId: c.partyId, name: c.name, status: c.status, email: c.email }]));
 
 /**
  * Who a message goes to. ⚠️ A contact belongs to an EMAIL only: an Instagram message goes to the
@@ -58,12 +63,13 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
   const type = recipientTypeFor(link);
   const to = { address: input.channel === "email" ? contact?.email ?? null : null, handle: link.party.igHandle };
   const [recent, queued] = await Promise.all([recentlySent([to.address], settings.email.repeatDays), queuedTo([to.address])]);
-  const ctx = lintContext(links, input.partyId, settings, lead.url);
+  const ctx = lintContext(links, input.partyId, settings, lead.url, link.party.contacts.map((c) => c.name));
   const check = (subject: string | null, body: string) =>
-    messageChecks({ channel: input.channel, subject, body, toAddress: to.address, toHandle: to.handle }, ctx, {
+    messageChecks({ channel: input.channel, subject, body, toAddress: to.address, toHandle: to.handle, contactId: contact?.id ?? null }, ctx, {
       suppress,
       partyDoNotContact: link.party.doNotContact,
       partyHandle: link.party.igHandle,
+      leadStatus: lead.status,
       contact: contact ? { status: contact.status, email: contact.email } : null,
       lastSentToAddress: to.address ? recent.get(to.address)?.[0]?.sentAt ?? null : null,
       repeatDays: settings.email.repeatDays,
@@ -100,7 +106,7 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
         // Machine-written text must be CLEAN: no error, no text warning, nothing that isn't in the facts.
         // Warnings about the ADDRESS, not the words, say nothing about the text the model wrote.
         const textWarnings = lint.warnings.filter((w) => !["CONTACT_UNVERIFIED", "RECENTLY_CONTACTED", "ALREADY_QUEUED"].includes(w.code));
-        const textErrors = lint.errors.filter((e) => !["NO_ADDRESS", "NO_HANDLE", "SUPPRESSED", "DO_NOT_CONTACT", "CONTACT_INVALID", "CONTACT_CHANGED", "HANDLE_CHANGED", "RECIPIENT_UNVERIFIED"].includes(e.code));
+        const textErrors = lint.errors.filter((e) => !["NO_ADDRESS", "NO_HANDLE", "SUPPRESSED", "DO_NOT_CONTACT", "CONTACT_INVALID", "CONTACT_CHANGED", "CONTACT_REMOVED", "HANDLE_CHANGED", "RECIPIENT_UNVERIFIED", "LEAD_CLOSED"].includes(e.code));
         if (textErrors.length || textWarnings.length) continue;
         if (O.unsupportedFacts(`${subject ?? ""}\n${v.body}`, allowed).length) continue;
         if (seen.has(v.body)) continue;
@@ -114,8 +120,14 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
     }
   }
 
+  // What only the server knows about the recipient, whatever the text: the editor shows these too,
+  // so it never says "Passes every check" for a message that can't be approved.
+  const neutral = check(input.channel === "email" ? "-" : null, "-");
+  const recipientChecks: O.LintResult = { errors: neutral.errors.filter((e) => RECIPIENT_CODES.has(e.code)), warnings: neutral.warnings.filter((w) => RECIPIENT_CODES.has(w.code)) };
+
   return {
     variables: Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, { value: v.value, why: v.why }])),
+    recipient: recipientChecks,
     variants,
     unusable: chosen.unusable.map((u) => ({ templateKey: u.template.key, name: u.template.name, missing: u.missing, why: [...new Set(u.why)] })),
     ai,
@@ -139,7 +151,7 @@ async function viewOne(id: string): Promise<O.OutreachMessageView> {
   if (!m) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
   const lead = await loadLead(m.campaignId);
   const settings = await getOutreachSettings();
-  return (await messageViews([m], linkLikes(lead), contactMap(lead), settings, lead.url))[0];
+  return (await messageViews([m], linkLikes(lead), contactMap(lead), settings, lead))[0];
 }
 
 export async function createMessage(leadId: string, input: MessageInput, actorId: string): Promise<O.OutreachMessageView> {
@@ -193,10 +205,14 @@ export async function updateMessage(id: string, input: { contactId?: string | nu
   return viewOne(id);
 }
 
+/** It may already have gone out: kept as the record that this address was written to. */
+const KEPT_AS_RECORD = "This email may already have gone out, so it stays as the record that this address was written to";
+
 export async function deleteMessage(id: string, actorId: string): Promise<void> {
-  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true, status: true } });
+  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true, status: true, sentAt: true } });
   if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
-  const done = await prisma.outreachMessage.deleteMany({ where: { id, status: { in: ["draft", "cancelled"] } } });
+  if (cur.sentAt) throw new AppError(409, "MESSAGE_IS_RECORD", KEPT_AS_RECORD);
+  const done = await prisma.outreachMessage.deleteMany({ where: { id, status: { in: ["draft", "cancelled"] }, sentAt: null } });
   if (!done.count) throw new AppError(409, "MESSAGE_LOCKED", "Only a draft or a cancelled message can be deleted");
   await logOutreachEvent(prisma, { campaignId: cur.campaignId, partyId: cur.partyId, actorId, action: "message_deleted" });
 }
@@ -220,10 +236,11 @@ async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
   const contact = msg.contactId ? link.party.contacts.find((c) => c.id === msg.contactId) ?? null : null;
   const [recent, queued] = await Promise.all([recentlySent([msg.toAddress], settings.email.repeatDays), msg.channel === "email" ? queuedTo([msg.toAddress]) : new Map<string, string[]>()]);
   const last = msg.toAddress ? recent.get(msg.toAddress)?.find((r) => r.id !== msg.id)?.sentAt ?? null : null;
-  const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings, lead.url), {
+  const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings, lead.url, link.party.contacts.map((c) => c.name)), {
     suppress: idx,
     partyDoNotContact: link.party.doNotContact,
     partyHandle: link.party.igHandle,
+    leadStatus: lead.status,
     contact: contact ? { status: contact.status, email: contact.email } : null,
     lastSentToAddress: last,
     repeatDays: settings.email.repeatDays,
@@ -238,7 +255,7 @@ function refusal(checks: O.LintResult, ack: readonly string[]): { status: number
     const more = checks.errors.length - 1;
     return { status: 422, code: "MESSAGE_NOT_READY", message: `${checks.errors[0].message}${more ? ` (and ${more} more)` : ""}` };
   }
-  const unread = checks.warnings.filter((w) => !ack.includes(w.code));
+  const unread = checks.warnings.filter((w) => !ack.includes(O.warningKey(w)));
   if (unread.length) return { status: 409, code: "WARNINGS_NOT_ACKNOWLEDGED", message: `Read and tick each warning first: ${unread.map((w) => w.message).join(" ")}` };
   return null;
 }
@@ -261,7 +278,9 @@ async function approveLoaded(l: Loaded, ack: readonly string[], seen: string, ac
     data: {
       // sentAt is cleared: a failed email sent again by an approver (after checking the Sent folder) starts over.
       status: "approved", approvedById: actorId, approvedAt: now, attempts: 0, nextAttemptAt: now, lockedUntil: null, lastError: null, sentAt: null,
-      ackWarnings: [...new Set(l.checks.warnings.map((w) => w.code))] as unknown as Prisma.InputJsonValue,
+      // Each warning ticked, by its code AND its words: a text warning that isn't in this list at send
+      // time appeared after approval, and stops the message (the sender, the approved card).
+      ackWarnings: [...new Set(l.checks.warnings.map(O.warningKey))] as unknown as Prisma.InputJsonValue,
     },
   });
   if (!done.count) throw new AppError(409, "MESSAGE_CHANGED", CHANGED);
@@ -306,10 +325,13 @@ export async function bulkApprove(items: Array<{ id: string; seen: string }>, ac
 
 /** Take an approval back (before the email has left). */
 export async function unapproveMessage(id: string, actorId: string): Promise<O.OutreachMessageView> {
-  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true } });
+  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true, status: true, sentAt: true } });
   if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  // ⚠️ A failed email that may have gone out never becomes a draft: a draft can be edited and
+  // pointed at another address, and the record of where it may have gone would be lost.
+  if (cur.status === "failed" && cur.sentAt) throw new AppError(409, "MAY_HAVE_GONE_OUT", "It may already have gone out. Check the Sent folder, then mark that it went out, send it again, or cancel it");
   const done = await prisma.outreachMessage.updateMany({
-    where: { id, status: { in: ["approved", "failed"] } },
+    where: { id, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
     data: { status: "draft", approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull },
   });
   if (!done.count) throw new AppError(409, "BAD_STATE", "It is being sent right now, or has already gone");
@@ -348,14 +370,32 @@ export async function markSent(id: string, note: string | null, actorId: string)
   return viewOne(id);
 }
 
+/**
+ * A failed email that MAY have gone out did go out (a person found it in the Sent folder): it
+ * becomes sent, at the moment it was handed to the mail server, as sent by the mailbox.
+ */
+export async function confirmWentOut(id: string, actorId: string): Promise<O.OutreachMessageView> {
+  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true, status: true, sentAt: true, toAddress: true } });
+  if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  if (cur.status !== "failed" || !cur.sentAt) throw new AppError(409, "BAD_STATE", "Only an email that may have gone out can be marked as gone");
+  await prisma.$transaction(async (tx) => {
+    const done = await tx.outreachMessage.updateMany({ where: { id, status: "failed", sentAt: { not: null } }, data: { status: "sent", lastError: null, nextAttemptAt: null, lockedUntil: null } });
+    if (!done.count) throw new AppError(409, "BAD_STATE", "It changed a moment ago — reload it");
+    await markContacted(tx, cur.campaignId);
+    await logOutreachEvent(tx, { campaignId: cur.campaignId, partyId: cur.partyId, messageId: id, actorId, action: "message_sent", note: `Email to ${cur.toAddress}: checked in the Sent folder, it went out` });
+  });
+  return viewOne(id);
+}
+
 /** A failed email goes back to the queue. An approver decides, after checking it did not already go out. */
-export async function retryMessage(id: string, actorId: string): Promise<O.OutreachMessageView> {
+export async function retryMessage(id: string, ack: string[], actorId: string): Promise<O.OutreachMessageView> {
   const l = await load(id);
   if (l.msg.status !== "failed") throw new AppError(409, "BAD_STATE", "Only a failed message can be sent again");
   if (!(await canApprove(actorId, l.settings))) throw new AppError(403, "CANNOT_APPROVE", "Only an admin can approve a message for sending (Settings decides who may)");
   const acked = Array.isArray(l.msg.ackWarnings) ? (l.msg.ackWarnings as unknown[]).filter((x): x is string => typeof x === "string") : [];
-  // A failed message can't be edited, so its text is still the text that was approved.
-  await approveLoaded(l, acked, l.msg.updatedAt.toISOString(), actorId);
+  // A failed message can't be edited, so its text is still the text that was approved. What was
+  // ticked then still counts; a warning that appeared since must be ticked now (`ack`).
+  await approveLoaded(l, [...acked, ...ack], l.msg.updatedAt.toISOString(), actorId);
   return viewOne(id);
 }
 
@@ -365,7 +405,11 @@ export async function logReply(id: string, input: { note: string; repliedOn?: st
   if (cur.status !== "sent") throw new AppError(409, "BAD_STATE", "A reply can only be logged on a message that was sent");
   const today = istDay(new Date());
   if (input.repliedOn && input.repliedOn > today) throw new AppError(400, "FUTURE_DATE", "The reply date can't be in the future");
-  const repliedAt = input.repliedOn && input.repliedOn !== today ? new Date(istStart(input.repliedOn).getTime() + 12 * 3600_000) : new Date();
+  // Correcting a logged reply keeps WHEN it came unless its day is changed: otherwise fixing a typo
+  // moved it to now (and into "replies this week").
+  const repliedAt = cur.repliedAt && istDay(cur.repliedAt) === (input.repliedOn ?? today)
+    ? cur.repliedAt
+    : input.repliedOn && input.repliedOn !== today ? new Date(istStart(input.repliedOn).getTime() + 12 * 3600_000) : new Date();
   await prisma.$transaction(async (tx) => {
     await tx.outreachMessage.update({ where: { id }, data: { repliedAt, replyNote: input.note, replyOutcome: input.outcome ?? "other" } });
     await tx.outreachCampaign.updateMany({ where: { id: cur.campaignId, status: { in: ["new", "contacted"] } }, data: { status: "replied" } });
@@ -401,7 +445,7 @@ export async function listQueue(q: { status?: string; channel?: string }): Promi
   const out: O.OutreachQueueRow[] = [];
   for (const lead of leads) {
     const mine = messages.filter((m) => m.campaignId === lead.id);
-    const views = await messageViews(mine, linkLikes(lead), contactMap(lead), settings, lead.url, suppress);
+    const views = await messageViews(mine, linkLikes(lead), contactMap(lead), settings, lead, suppress);
     const party = (role: string) => {
       const l = lead.links.find((x) => x.role === role && x.verified) ?? lead.links.find((x) => x.role === role);
       return l ? { id: l.party.id, name: l.party.displayName, handle: l.party.igHandle } : null;
@@ -414,9 +458,9 @@ export async function listQueue(q: { status?: string; channel?: string }): Promi
   return out.filter((r) => byId.has(r.campaignId)).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 }
 
-/** Emails the worker sent today (IST) — what the daily cap counts (including ones that may have gone out). Hand-sent ones don't use the mailbox. */
+/** Emails the worker sent today (IST) — what the daily cap counts (including ones that may have gone out, whatever their status now). Hand-sent ones don't use the mailbox. */
 export async function workerSentToday(now = new Date()): Promise<number> {
-  return prisma.outreachMessage.count({ where: { channel: "email", status: { in: ["sent", "failed"] }, sentById: null, sentAt: { gte: istStart(istDay(now)) } } });
+  return prisma.outreachMessage.count({ where: { channel: "email", sentById: null, sentAt: { gte: istStart(istDay(now)) } } });
 }
 
 export async function getSummary(emailHold: string | null): Promise<O.OutreachSummary> {

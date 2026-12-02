@@ -49,10 +49,15 @@ export const useOutreachSummary = () => useSWR<OutreachSummary & { reader: Reade
 export const useOutreachSettings = () => useSWR<SettingsResponse>(`${OUTREACH}/settings`, fetcher, { ...opts, revalidateOnFocus: false });
 export const useLeads = (f: { status?: string; classification?: string; q?: string; page?: number }) =>
   useSWR<Paged<OutreachLeadRow>>(`${OUTREACH}/leads${qs(f)}`, fetcher, { ...opts, refreshInterval: 60_000 });
-/** Polls every 5 s while a background read is queued, so its result appears without a reload. */
-export const useLead = (id: string | null, busy: boolean) => useSWR<OutreachLead>(id ? `${OUTREACH}/leads/${id}` : null, fetcher, { ...opts, refreshInterval: busy ? 5_000 : 0 });
+/**
+ * One record: never show the previous id's record while the next one loads (keepPreviousData off),
+ * or a form open on one party could be saved onto the next. Polls every 5 s while a background read
+ * is queued, so its result appears without a reload.
+ */
+const one = { revalidateOnFocus: true, dedupingInterval: 2_000 };
+export const useLead = (id: string | null, busy: boolean) => useSWR<OutreachLead>(id ? `${OUTREACH}/leads/${id}` : null, fetcher, { ...one, refreshInterval: busy ? 5_000 : 0 });
 export const useParties = (f: { kind?: string; q?: string; page?: number }) => useSWR<Paged<OutreachPartyRow>>(`${OUTREACH}/parties${qs(f)}`, fetcher, opts);
-export const useParty = (id: string | null, busy: boolean) => useSWR<OutreachPartyPage>(id ? `${OUTREACH}/parties/${id}` : null, fetcher, { ...opts, refreshInterval: busy ? 5_000 : 0 });
+export const useParty = (id: string | null, busy: boolean) => useSWR<OutreachPartyPage>(id ? `${OUTREACH}/parties/${id}` : null, fetcher, { ...one, refreshInterval: busy ? 5_000 : 0 });
 export const useQueue = (status: string) => useSWR<OutreachQueueRow[]>(`${OUTREACH}/messages${qs({ status })}`, fetcher, { ...opts, refreshInterval: 30_000 });
 export const useWatch = () => useSWR<{ rows: OutreachWatchRow[]; reader: ReaderStatus }>(`${OUTREACH}/watch`, fetcher, { ...opts, refreshInterval: 30_000 });
 export const useSuppressions = () => useSWR<OutreachSuppressionRow[]>(`${OUTREACH}/suppressions`, fetcher, opts);

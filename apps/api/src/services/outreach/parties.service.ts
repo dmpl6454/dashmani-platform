@@ -230,6 +230,11 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
       const taken = await prisma.outreachParty.findUnique({ where: { igHandle: input.igHandle }, select: { id: true, displayName: true } });
       if (taken && taken.id !== id) throw new AppError(409, "HANDLE_TAKEN", `@${input.igHandle} already belongs to ${taken.displayName ?? "another party"} — open that one instead`);
     }
+    // ⚠️ A handle on the do-not-contact list closes the whole party. Changing it would reopen the
+    // party without anyone taking the entry off the list, so it is an approver's call too.
+    if (cur.igHandle && handleSuppressed(cur.igHandle, await loadSuppressions()) && !(await hasPermission(actorId, "sales", "approve"))) {
+      throw new AppError(403, "HANDLE_ON_DO_NOT_CONTACT", `@${cur.igHandle} is on the do-not-contact list. Only an admin can change this party's handle`);
+    }
     data.igHandle = input.igHandle ?? null;
     // The stored profile described the OLD account.
     data.profile = Prisma.DbNull;
@@ -252,6 +257,26 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
     notes.push(input.doNotContact ? "marked do-not-contact" : "do-not-contact lifted");
   } else if (input.doNotContactReason !== undefined && cur.doNotContact) data.doNotContactReason = input.doNotContactReason ?? null;
 
+  // ⚠️ Approved messages that NAME the old handle or the old name (to this party or to anyone else in
+  // its campaigns) would go out naming an account or a name a person just corrected. They go back
+  // to be read again (the sender and the card also stop any that a new warning catches later).
+  const oldName = cur.displayName?.trim() ?? "";
+  const renamed = data.displayName !== undefined && oldName.length >= 3;
+  const oldHandle = handleChanged ? cur.igHandle : null;
+  let namingOld: string[] = [];
+  if (renamed || oldHandle) {
+    const leadIds = (await prisma.outreachCampaignParty.findMany({ where: { partyId: id }, select: { campaignId: true } })).map((l) => l.campaignId);
+    const live = leadIds.length
+      ? await prisma.outreachMessage.findMany({ where: { campaignId: { in: leadIds }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] }, select: { id: true, subject: true, body: true }, take: 2000 })
+      : [];
+    namingOld = live
+      .filter((m) => {
+        const text = `${m.subject ?? ""}\n${m.body}`;
+        return Boolean(oldHandle && O.extractMentions(text).includes(oldHandle)) || (renamed && O.containsWord(text.toLowerCase(), oldName.toLowerCase()));
+      })
+      .map((m) => m.id);
+  }
+
   if (Object.keys(data).length) {
     const ops: Prisma.PrismaPromise<unknown>[] = [prisma.outreachParty.update({ where: { id }, data })];
     if (handleChanged) {
@@ -263,6 +288,15 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
         prisma.outreachMessage.updateMany({
           where: { partyId: id, channel: "instagram_dm", status: { in: ["approved", "failed"] } },
           data: { status: "draft", toHandle, approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: "The party's Instagram handle changed, so it went back to a draft. Read it again before approving." },
+        }),
+      );
+    }
+    if (namingOld.length) {
+      const what = oldHandle ? `@${oldHandle}, a handle this party no longer has` : `“${oldName}”, a name this party no longer has`;
+      ops.push(
+        prisma.outreachMessage.updateMany({
+          where: { id: { in: namingOld }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
+          data: { status: "draft", approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: `This message names ${what}, so it went back to a draft. Read it again before approving.` },
         }),
       );
     }
@@ -357,8 +391,10 @@ export async function updateContact(id: string, input: ContactInput, actorId: st
     const toAddress = input.email ?? null;
     ops.push(
       prisma.outreachMessage.updateMany({ where: { contactId: id, channel: "email", status: "draft" }, data: { toAddress } }),
+      // ⚠️ Not an email that may already have gone out (failed with a sentAt): it keeps the address
+      // it may have reached and its "check the Sent folder" note; CONTACT_CHANGED stops it being sent again.
       prisma.outreachMessage.updateMany({
-        where: { contactId: id, channel: "email", status: { in: ["approved", "failed"] } },
+        where: { contactId: id, channel: "email", OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
         data: { status: "draft", toAddress, approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: "Its contact's address changed, so it went back to a draft. Read it again before approving." },
       }),
     );
@@ -381,8 +417,9 @@ export async function deleteContact(id: string): Promise<O.OutreachPartyPage> {
   // would otherwise still go out to someone a person just removed. It goes back to a draft.
   await prisma.$transaction([
     prisma.outreachMessage.updateMany({ where: { contactId: id, channel: "email", status: "draft" }, data: { toAddress: null } }),
+    // An email that may already have gone out keeps its address and note (CONTACT_REMOVED stops a resend).
     prisma.outreachMessage.updateMany({
-      where: { contactId: id, channel: "email", status: { in: ["approved", "failed"] } },
+      where: { contactId: id, channel: "email", OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
       data: { status: "draft", toAddress: null, approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: "Its contact was removed, so it went back to a draft. Choose who it goes to." },
     }),
     prisma.outreachContact.delete({ where: { id } }),

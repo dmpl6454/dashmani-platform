@@ -62,7 +62,8 @@ export interface SuppressionIndex {
 export async function loadSuppressions(db: Db = prisma): Promise<SuppressionIndex> {
   const rows = await db.outreachSuppression.findMany({ select: { kind: true, value: true }, take: 20_000 });
   const idx: SuppressionIndex = { emails: new Set(), domains: new Set(), handles: new Set() };
-  for (const r of rows) (r.kind === "email" ? idx.emails : r.kind === "domain" ? idx.domains : idx.handles).add(r.value);
+  // A domain row is matched without "www." (the form now refuses to store one; this covers older rows).
+  for (const r of rows) (r.kind === "email" ? idx.emails : r.kind === "domain" ? idx.domains : idx.handles).add(r.kind === "domain" ? r.value.replace(/^www\./, "") : r.value);
   return idx;
 }
 

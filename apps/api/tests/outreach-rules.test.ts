@@ -110,6 +110,16 @@ describe("outreach: campaign classifier", () => {
   });
 });
 
+describe("outreach: classifier wording", () => {
+  it("a negated or casual phrase is not a paid signal", () => {
+    expect(O.classifyCampaign({ caption: "Not sponsored by anyone, I just love this chai" }).classification).not.toBe("likely_paid");
+    expect(O.classifyCampaign({ caption: "Non-sponsored by choice. Morning chai." }).classification).not.toBe("likely_paid");
+    expect(O.classifyCampaign({ caption: "Morning run, powered by coffee" }).classification).not.toBe("likely_paid");
+    expect(O.classifyCampaign({ caption: "Powered by @drools, our new range" }).classification).toBe("likely_paid");
+    expect(O.classifyCampaign({ caption: "Sponsored by @drools" }).classification).toBe("likely_paid");
+  });
+});
+
 describe("outreach: personalisation", () => {
   it("renders the PRD's own example for Drools, word for word", () => {
     const vars = O.resolveVariables(facts({ recipient: { kind: "brand", name: null, nameVerified: false, handle: null, contactName: null } }));
@@ -251,6 +261,47 @@ describe("outreach: message checks", () => {
     expect(withLink(`${good.body}\n\nhttps://digitalsukoon.com and https://www.instagram.com/droolsindia/`).errors).toEqual([]);
   });
 
+  it("a DM greets the account, never one of the party's contacts by name", () => {
+    const withContacts = { ...ctx(parties), contactNames: ["Rahul Sharma"] };
+    const dm = (body: string) => O.lintMessage({ channel: "instagram_dm", body }, withContacts);
+    expect(dm("Hi Rahul,\n\nWe saw your Drools placement.\n\nKapil").errors.map((e) => e.code)).toEqual(["DM_GREETS_CONTACT"]);
+    expect(dm("Hi Drools Team,\n\nWe saw your Drools placement.\n\nKapil").errors).toEqual([]);
+    // Named later in the text is not a greeting.
+    expect(dm("Hi Drools Team,\n\nRahul from your team asked us to write.\n\nKapil").errors).toEqual([]);
+    // The same opening in an email to Rahul is right.
+    expect(O.lintMessage({ ...good, body: "Hi Rahul,\n\nWe saw your Drools placement.\n\nKapil" }, withContacts).errors).toEqual([]);
+  });
+
+  it("any unfilled {…} and a bracketed placeholder with punctuation is caught (rule 9)", () => {
+    for (const body of ["We saw your {brand-name} placement.\n\nKapil", "Hi {{brand.name}},\n\nKapil", "Hi [Recipient's Name],\n\nKapil", "About [brand name/handle]\n\nKapil", "Hi <first-name>,\n\nKapil"]) {
+      expect(O.lintMessage({ ...good, body }, ctx(parties)).errors.map((e) => e.code)).toContain("UNRESOLVED");
+    }
+    const typo = { ...tpl("brand-placement"), subject: "Your {brand-name} placement", body: "We saw your {brand-name} placement on {campaign_date}." };
+    expect(O.templateProblems(typo)).toContain("{brand-name} is not a variable.");
+  });
+
+  it("claims with a word in between, a different time frame, two-letter names and bare post links are caught", () => {
+    expect(O.claimsIn("We reach 10M monthly views and 50 crore+ monthly viewers")).toEqual(["10M monthly views", "50 crore+ monthly viewers"]);
+    expect(O.unapprovedClaims("Our pages get 300M+ views an hour", ["300M+ views a day"])).toEqual(["300M+ views an hour"]);
+    expect(O.unapprovedClaims("Our pages get 300M+ views every day", ["300M+ views a day"])).toEqual([]);
+    // A year is not a claim.
+    expect(O.claimsIn("In 2026 our followers grew")).toEqual([]);
+    const short: O.LintParty[] = [...parties, { name: "LG", nameVerified: false, handle: "lgindia", linkVerified: true }];
+    expect(O.lintMessage({ ...good, body: `${good.body}\n\nP.S. LG loved it.` }, ctx(short)).errors.map((e) => e.code)).toEqual(["UNVERIFIED_NAME"]);
+    expect(O.lintMessage({ ...good, body: `${good.body}\n\nP.S. We are LGBT-friendly.` }, ctx(short)).errors).toEqual([]);
+    const withLink = (body: string) => O.lintMessage({ ...good, body }, { ...ctx(parties), campaignUrl: "https://www.instagram.com/reel/ABC123xyz/" });
+    expect(withLink(`${good.body}\n\nsee instagram.com/reel/ZZZ999ZZZ`).errors.map((e) => e.code)).toEqual(["OTHER_POST"]);
+  });
+
+  it("the greeting skips honorifics, and never greets an initial", () => {
+    const g = (contactName: string) => O.greetingFor({ ...facts().recipient, contactName });
+    expect(g("Mr. Rahul Sharma")).toBe("Hi Rahul,");
+    expect(g("Dr Priya")).toBe("Hi Priya,");
+    expect(g("Shri Amit Kumar")).toBe("Hi Amit,");
+    expect(g("R. K. Singh")).toBe("Hi R. K. Singh,");
+    expect(g("Mr.")).not.toBe("Hi ,");
+  });
+
   it("naming a party whose link is not verified, or using a name nobody verified, is an error; an unknown handle is a warning", () => {
     const withCeleb: O.LintParty[] = [...parties, { name: "Asha Rao", nameVerified: true, handle: "asharao", linkVerified: false }];
     const r = O.lintMessage({ ...good, body: `Hi Drools Team,\n\nLoved the film with @asharao and Asha Rao.\n\nKapil` }, ctx(withCeleb));
@@ -286,6 +337,19 @@ describe("outreach: message checks", () => {
     O.unsupportedFacts(hostile, { handles: [], urls: [], texts: [] });
     O.templatize(hostile.slice(0, 20_000), O.resolveVariables(facts()));
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("outreach: do-not-contact entries", () => {
+  it("a domain is stored as the part after the @, whatever was pasted", () => {
+    const dom = (value: string) => V.outreachSuppressionCreateSchema.safeParse({ kind: "domain", value });
+    for (const v of ["drools.com", "www.Drools.com", "https://www.drools.com/in/", "@drools.com", "drools.com."]) {
+      const r = dom(v);
+      expect(r.success ? r.data.value : r.error.issues[0].message).toBe("drools.com");
+    }
+    const email = dom("rahul@drools.com");
+    expect(email.success).toBe(false);
+    expect(email.success ? "" : email.error.issues[0].message).toMatch(/part after the @/);
   });
 });
 

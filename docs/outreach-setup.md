@@ -82,9 +82,14 @@ number. Check the mailbox's Sent folder before pressing **Send again**.
 
 If the mail server refuses one email (for example Gmail's "552 5.7.0 … content presents a
 potential security issue"), that email is marked failed with the server's reason and the others
-carry on. If it refuses three in a row for policy reasons, sending pauses for an hour and the
-Outreach page says so: the mailbox itself is probably being blocked. Look at the outreach
-mailbox in Gmail before sending more.
+carry on. If it refuses three different emails in a row for policy reasons, sending pauses for an
+hour and the Outreach page says so: the mailbox itself is probably being blocked. Look at the
+outreach mailbox in Gmail before sending more. One email refused on every try just uses its tries
+and is marked failed.
+
+Without the mailbox, approved emails are sent by hand: **Copy message** and **Open in my mail
+app** include the line on how to stop and the postal address, exactly as the mailbox would add
+them.
 
 To stop sending at once: `OUTREACH_EMAIL_ENABLED=0` and `pm2 restart api`. Approved emails wait.
 

@@ -199,7 +199,11 @@ export const outreachMessageUpdateSchema = z.object({
  * approver reads it again. Required, so no caller can approve words it never showed.
  */
 const seen = z.string().datetime({ message: "Reload the message and read it again before approving" });
-export const outreachApproveSchema = z.object({ ack: z.array(z.string().max(40)).max(20).optional(), seen });
+/** The warnings the approver ticked, each as "CODE:its message" (outreach.warningKey). */
+const ack = z.array(z.string().max(700)).max(40).optional();
+export const outreachApproveSchema = z.object({ ack, seen });
+/** "Send again": the warnings ticked now, on top of the ones ticked at approval. */
+export const outreachRetrySchema = z.object({ ack });
 export const outreachBulkApproveSchema = z.object({ items: z.array(z.object({ id: uuid, seen })).min(1).max(50) });
 export const outreachMarkSentSchema = z.object({ note: optText(500) });
 export const outreachReplySchema = z.object({
@@ -267,15 +271,40 @@ export const outreachSettingsSchema = z
 export type OutreachSettingsInput = z.infer<typeof outreachSettingsSchema>;
 
 // ── Do-not-contact list and watchlist ─────────────────────────────────────────────────────
+/**
+ * A do-not-contact domain as it is matched: the part after the "@". A pasted website
+ * ("https://www.drools.com/in/"), "@drools.com" or "www.drools.com" is reduced to "drools.com".
+ * ⚠️ "www.drools.com" used to be stored as typed and never matched an address at drools.com, so the
+ * list showed the brand blocked while its addresses stayed emailable (review, 2026-12-02).
+ */
+export function suppressionDomain(raw: string): string {
+  let s = raw.trim().toLowerCase();
+  const scheme = s.indexOf("://");
+  if (scheme >= 0 && scheme < 12) s = s.slice(scheme + 3);
+  while (s.startsWith("@")) s = s.slice(1);
+  const cut = s.search(/[/?#]/);
+  if (cut >= 0) s = s.slice(0, cut);
+  s = s.replace(/:\d{1,5}$/, "");
+  while (s.endsWith(".")) s = s.slice(0, -1);
+  if (s.startsWith("www.")) s = s.slice(4);
+  return s;
+}
+
 export const outreachSuppressionCreateSchema = z
   .object({ kind: z.enum(SUPPRESSION_KINDS), value: z.string().max(254).transform((v) => v.trim().toLowerCase()), reason: optText(200) })
   .superRefine((v, ctx) => {
     const bad = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message, path: ["value"] });
     if (v.kind === "email" && !z.string().email().safeParse(v.value).success) bad("That isn't an email address");
-    if (v.kind === "domain" && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(v.value)) bad("Use a domain like example.com");
+    if (v.kind === "domain") {
+      const d = suppressionDomain(v.value);
+      if (d.includes("@")) bad("Use the part after the @, like example.com");
+      else if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(d)) bad("Use a domain like example.com");
+    }
     if (v.kind === "handle" && !normalizeIgHandle(v.value)) bad("That isn't an Instagram handle");
   })
-  .transform((v) => (v.kind === "handle" ? { ...v, value: normalizeIgHandle(v.value) ?? v.value } : v));
+  .transform((v) =>
+    v.kind === "handle" ? { ...v, value: normalizeIgHandle(v.value) ?? v.value } : v.kind === "domain" ? { ...v, value: suppressionDomain(v.value) } : v,
+  );
 
 export const outreachWatchCreateSchema = z.object({ igHandle: handle, label: optText(120), kind: z.enum(WATCH_KINDS).optional() });
 export const outreachWatchUpdateSchema = z.object({ label: optText(120).optional(), kind: z.enum(WATCH_KINDS).optional(), active: z.boolean().optional() });

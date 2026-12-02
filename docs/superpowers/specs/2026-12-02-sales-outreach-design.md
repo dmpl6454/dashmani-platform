@@ -79,12 +79,17 @@ A message may state only what a person has confirmed.
   *this* campaign is ticked as verified.
 - An account that was only **tagged in the caption** is "not classified". It fills no variable,
   and screens show "Not classified", never a guess.
-- A message with an unfilled `{placeholder}` cannot be approved. Nor can one that names an
-  unverified party, uses a name nobody has verified, or links to another Instagram or Facebook
-  post than this campaign's.
+- A message with anything left in `{…}`, or a bracketed placeholder such as "[Recipient's Name]",
+  cannot be approved, and a template with a `{…}` that is not exactly a variable cannot be saved.
+  Nor can a message that names an unverified party, uses a name nobody has verified (a
+  two-letter name such as "LG" is checked as written), links to another Instagram or Facebook
+  post than this campaign's (with or without https://), or, as a DM, greets one of the party's
+  contacts.
 - Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
-  number-with-a-claim is flagged for the approver. A claim must match an approved one as a whole:
-  "50 million followers" is not covered by an approved "250 million followers".
+  number-with-a-claim is flagged for the approver, with up to two describing words in between
+  ("10M monthly views"). A claim must match an approved one as a whole, time frame included:
+  "50 million followers" is not covered by an approved "250 million followers", and "300M+ views
+  an hour" is not "300M+ views a day" ("every day" and "daily" read as "a day").
 - A generic opener ("Hope you are doing well") is flagged.
 
 Every check has a code. **Errors** block approval. **Warnings** must each be ticked by the
@@ -101,7 +106,7 @@ Four helpers that make the rules above automatic:
 
 | Helper | Becomes |
 |--------|---------|
-| `{greeting}` | "Hi Rahul," (an email to a named contact) · "Hi Drools Team," (verified name) · "Hi Team @droolsindia," (handle only) · "Hi," |
+| `{greeting}` | "Hi Rahul," (an email to a named contact; titles such as Mr or Dr are skipped, and "R. K. Singh" is greeted in full) · "Hi Drools Team," (verified name) · "Hi Team @droolsindia," (handle only) · "Hi," |
 | `{brand_ref}` | the verified brand name, else its handle |
 | `{celebrity_ref}` | the verified celebrity name, else the handle |
 | `{network_reach}` | the approved reach claim from Settings |
@@ -153,7 +158,8 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
   recipient (a reply at RCPT TO or DATA, including Gmail's content and policy refusals), that
   email fails with the server's reason and the next one goes. Only a refusal of the mailbox
   itself (the login, the sender, "try again later", the daily limit) pauses sending, and the email
-  that met it waits behind the others. Three policy refusals in a row pause sending for an hour.
+  that met it waits behind the others. Three different emails refused for policy in a row pause
+  sending for an hour; one email refused on every try uses its tries and fails.
 - Every email ends with a line saying how to stop further messages and the company's postal
   address (both set in Settings), and carries a `List-Unsubscribe` header. The templates end
   with the sender's name and phone; a message without the sender's name is flagged.
@@ -191,8 +197,10 @@ marketplace (beacons.ai/name, a brand page on a marketplace) has only that page 
 under it read, and the host's own mailboxes are never credited to the party. A social profile is
 never a website.
 
-- It obeys robots.txt, including `*` and `$` in its rules, for every page and every redirect. If
-  robots.txt cannot be read because the server errors, the site is skipped.
+- It obeys robots.txt, including `*` and `$` in its rules, for every page and every redirect,
+  matched against the path and the query. A redirect keeps its query, and a page it never read
+  (a redirect loop) is not counted as read. If robots.txt cannot be read because the server
+  errors, the site is skipped.
 - It keeps the addresses published on those pages. It drops careers@, support@, privacy@,
   grievance@ and similar mailboxes that are not for business proposals.
 - It does not undo an address the owner obscured ("name [at] brand"), does not guess addresses,

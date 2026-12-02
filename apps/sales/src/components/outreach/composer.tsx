@@ -36,23 +36,38 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
   const [saving, setSaving] = useState(false);
   const typed = useRef(false);
   const request = useRef(0);
+  /** Who the editor's text was written for: a recipient, a channel and (for an email) a contact. */
+  const sel = `${partyId}|${channel}|${channel === "email" ? contactId : ""}`;
+  const [writtenFor, setWrittenFor] = useState(sel);
+  // ⚠️ Text typed for one recipient or channel and then carried to another (an email's "Hi Rahul,"
+  // saved as a DM to the brand) passes every text check. Save waits until it is replaced by a
+  // variation for the new choice, or a person says it is meant for it.
+  const stale = Boolean(body.trim()) && writtenFor !== sel;
 
-  // A sensible default recipient: a decision-maker with an address, else the first address.
+  // A sensible default recipient: a decision-maker with an address, else the first address. Chosen
+  // again only when the party or the channel changes, or the chosen contact is gone: the lead page
+  // refreshes while lookups run, and a refresh must not swap the contact a person picked.
+  const lastChoice = useRef("");
   useEffect(() => {
+    const choice = `${partyId}|${channel}`;
+    if (choice === lastChoice.current && (contactId === "" || emailContacts.some((c) => c.id === contactId))) return;
+    lastChoice.current = choice;
     const best = emailContacts.find((c) => c.isDecisionMaker && c.status === "verified") ?? emailContacts.find((c) => c.status === "verified") ?? emailContacts[0];
     setContactId(channel === "email" ? best?.id ?? "" : "");
-  }, [partyId, channel, emailContacts]);
+  }, [partyId, channel, emailContacts]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function use(v: VariantView) {
+  function use(v: VariantView, forSel = sel) {
     setPicked(v);
     setSubject(v.subject ?? "");
     setBody(v.body);
+    setWrittenFor(forSel);
     typed.current = false;
   }
 
   async function load(ai: boolean) {
     if (!partyId) return;
     const mine = ++request.current;
+    const forSel = `${partyId}|${channel}|${channel === "email" ? contactId : ""}`;
     setErr(null);
     if (ai) setAiBusy(true);
     else setLoading(true);
@@ -60,8 +75,8 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
       const r = await apiFetch<VariantsResponse>(`${OUTREACH}/leads/${lead.id}/variants`, { method: "POST", body: JSON.stringify({ partyId, contactId: channel === "email" ? contactId || null : null, channel, ai }) });
       if (mine !== request.current) return;
       setResp(r.data);
-      // Never overwrite what a person has typed.
-      if (!typed.current && r.data.variants[0] && !ai) use(r.data.variants[0]);
+      // Never overwrite what a person has typed (if it was written for another choice, Save waits — see `stale`).
+      if (!typed.current && r.data.variants[0] && !ai) use(r.data.variants[0], forSel);
       if (!r.data.variants.length && !typed.current) {
         setPicked(null);
         setSubject("");
@@ -81,15 +96,26 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
     // `load` reads the latest state itself; only a change of recipient or channel asks again.
   }, [partyId, channel, contactId]); // eslint-disable-line
 
-  const lint = useMemo(
+  const textLint = useMemo(
     () => lintMessage({ channel, subject, body }, {
       campaignUrl: lead.url,
       approvedClaims: settings.approvedClaims,
       senderName: settings.senderName,
       parties: lead.links.map((l) => ({ name: l.party.displayName, nameVerified: l.party.nameVerified, handle: l.party.igHandle, linkVerified: l.verified, isRecipient: l.party.id === partyId })),
+      contactNames: (link?.party.contacts ?? []).map((c) => c.name).filter((n): n is string => Boolean(n)),
     }),
-    [channel, subject, body, settings, lead.links, lead.url, partyId],
+    [channel, subject, body, settings, lead.links, lead.url, partyId, link],
   );
+  // The text checks run here on every keystroke; what only the server knows about the recipient (the
+  // do-not-contact list, the address, a recent email, a closed lead) comes with the variations.
+  const lint = useMemo(() => {
+    const extra = resp && !loading ? resp.recipient : { errors: [], warnings: [] };
+    const has = (list: Array<{ code: string; message: string }>, x: { code: string; message: string }) => list.some((y) => y.code === x.code && y.message === x.message);
+    return {
+      errors: [...textLint.errors, ...extra.errors.filter((x) => !has(textLint.errors, x))],
+      warnings: [...textLint.warnings, ...extra.warnings.filter((x) => !has(textLint.warnings, x))],
+    };
+  }, [textLint, resp, loading]);
 
   async function save() {
     setSaving(true);
@@ -192,8 +218,14 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
               <label htmlFor="outreach-body">Message</label>
               <span id="outreach-body-count" className={`tabular-nums ${body.length > limit ? "text-danger" : ""}`}>{body.length} / {limit}</span>
             </div>
-            <textarea id="outreach-body" aria-describedby="outreach-body-count" className="input w-full font-mono text-[13px] leading-relaxed" rows={12} value={body} onChange={(e) => { typed.current = true; setBody(e.target.value); }} />
+            <textarea id="outreach-body" aria-describedby="outreach-body-count" className="input w-full font-mono text-[13px] leading-relaxed" rows={12} value={body} onChange={(e) => { typed.current = true; if (!body.trim()) setWrittenFor(sel); setBody(e.target.value); }} />
           </div>
+          {stale && !loading && (
+            <div className="card-inset p-3 text-sm text-attention" role="status">
+              This text was written for another recipient or channel. Pick a variation on the left, or keep it if it is meant for this one.
+              <button type="button" className="btn btn-ghost btn-sm ml-2" onClick={() => setWrittenFor(sel)}>Keep my text</button>
+            </div>
+          )}
           {lint.errors.length > 0 && <ul className="grid grid-cols-1 gap-1 text-sm text-danger" role="alert">{lint.errors.map((e) => <li key={`${e.code}${e.message}`}>✕ {e.message}</li>)}</ul>}
           {lint.warnings.length > 0 && <ul className="grid grid-cols-1 gap-1 text-sm text-attention">{lint.warnings.map((w) => <li key={`${w.code}${w.message}`}>! {w.message}</li>)}</ul>}
           {body.trim() && !lint.errors.length && !lint.warnings.length && <p className="text-sm text-success">Passes every check.</p>}
@@ -214,7 +246,7 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
       {err && <p className="text-sm text-danger" role="alert">{err}</p>}
       <div className="flex flex-wrap gap-2">
         {/* Not while the variations for a new recipient or channel are on their way: the text still on screen was written for the previous one. */}
-        <button type="button" className="btn" disabled={saving || loading || !body.trim() || !partyId} onClick={save} aria-live="polite">{saving ? "Saving…" : "Save draft"}</button>
+        <button type="button" className="btn" disabled={saving || loading || stale || !body.trim() || !partyId} onClick={save} aria-live="polite">{saving ? "Saving…" : "Save draft"}</button>
         <button type="button" className="btn btn-ghost" disabled={saving} onClick={onClose}>Cancel</button>
       </div>
     </WideModal>

@@ -219,6 +219,26 @@ describe("outreach site scan: reading a site", () => {
     expect(nykaa.contacts.map((c) => c.email)).toEqual(["partnerships@nykaa.com"]);
   });
 
+  it("keeps the query when it follows a redirect, and a page it never read is not counted", async () => {
+    const seen: string[] = [];
+    const r = await scanSite(
+      "https://brand.com",
+      site({ "https://brand.com/robots.txt": { text: "" }, "https://brand.com/": { status: 302, location: "/?lang=en" }, "https://brand.com/?lang=en": { text: "marketing@brand.com" } }, seen),
+      noSleep,
+    );
+    expect(r.contacts.map((c) => c.email)).toEqual(["marketing@brand.com"]);
+    // robots.txt matches the query too.
+    const blocked = await scanSite(
+      "https://brand.com",
+      site({ "https://brand.com/robots.txt": { text: "User-agent: *\nDisallow: /*?" }, "https://brand.com/": { status: 302, location: "/?lang=en" }, "https://brand.com/?lang=en": { text: "marketing@brand.com" } }),
+      noSleep,
+    );
+    expect(blocked.contacts).toEqual([]);
+    // A redirect loop never reads a page: the site "couldn't be reached", it was not read.
+    const loop = await scanSite("https://brand.com", site({ "https://brand.com/robots.txt": { text: "" }, "https://brand.com/": { status: 302, location: "/" } }), noSleep);
+    expect(loop).toMatchObject({ ok: false, pages: 0 });
+  });
+
   it("ignores a page that redirected to another site (a parked domain, a link-in-bio page)", async () => {
     const r = await scanSite("https://brand.com", site({ "https://brand.com/": { url: "https://parking.example/landing", text: "sales@parking.example" } }), noSleep);
     expect(r.contacts).toEqual([]);

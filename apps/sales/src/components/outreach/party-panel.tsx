@@ -90,6 +90,21 @@ export function PartyPanel({ party, caps, onChanged, linkToPage = true }: { part
   // An unclassified account starts with NO kind chosen: saving another field must not quietly confirm the placeholder.
   const formOf = () => ({ displayName: party.displayName ?? "", nameVerified: party.nameVerified, igHandle: party.igHandle ?? "", website: party.website ?? "", category: party.category ?? "", kind: (party.kindConfirmed ? party.kind : "") as PartyKind | "" });
   const [f, setF] = useState(formOf);
+  // What the form showed when Edit was pressed: Save sends only what changed, so a lookup that filled
+  // the name or the website meanwhile is never erased by an untouched empty field.
+  const [snap, setSnap] = useState(formOf);
+  const partyChanges = () => {
+    const body: Record<string, unknown> = {};
+    if (f.displayName !== snap.displayName) body.displayName = f.displayName || null;
+    // A renamed party starts unverified (the box is cleared when the name is typed); the tick is sent
+    // whenever the name or the tick changed, so ticking it again verifies the NEW name.
+    if (f.displayName !== snap.displayName || f.nameVerified !== snap.nameVerified) body.nameVerified = f.nameVerified && Boolean(f.displayName.trim());
+    if (f.igHandle !== snap.igHandle) body.igHandle = f.igHandle || null;
+    if (f.website !== snap.website) body.website = f.website || null;
+    if (f.category !== snap.category) body.category = f.category || null;
+    if (f.kind && f.kind !== snap.kind) body.kind = f.kind;
+    return body;
+  };
   const [c, setC] = useState({ name: "", role: "", email: "", phone: "", isDecisionMaker: false });
   // A queued lookup only runs while the reader is on and Meta is connected: say so instead of spinning.
   const metaWait = metaWaitReason(caps);
@@ -114,8 +129,8 @@ export function PartyPanel({ party, caps, onChanged, linkToPage = true }: { part
   return (
     <div className="min-w-0">
       {editing ? (
-        <form className="grid grid-cols-1 sm:grid-cols-2 gap-3" onSubmit={async (e) => { e.preventDefault(); if (await call("save", "", "PATCH", { displayName: f.displayName || null, nameVerified: f.nameVerified && Boolean(f.displayName.trim()), igHandle: f.igHandle || null, website: f.website || null, category: f.category || null, ...(f.kind ? { kind: f.kind } : {}) })) setEditing(false); }}>
-          <label className="block min-w-0"><span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Name as you would say it</span><input className="input w-full" value={f.displayName} maxLength={160} onChange={(e) => setF({ ...f, displayName: e.target.value })} placeholder="e.g. Drools" /></label>
+        <form className="grid grid-cols-1 sm:grid-cols-2 gap-3" onSubmit={async (e) => { e.preventDefault(); const body = partyChanges(); if (!Object.keys(body).length || (await call("save", "", "PATCH", body))) setEditing(false); }}>
+          <label className="block min-w-0"><span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Name as you would say it</span><input className="input w-full" value={f.displayName} maxLength={160} onChange={(e) => setF({ ...f, displayName: e.target.value, nameVerified: e.target.value === snap.displayName ? snap.nameVerified : false })} placeholder="e.g. Drools" /></label>
           <label className="block min-w-0"><span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Instagram handle</span><input className="input w-full" value={f.igHandle} onChange={(e) => setF({ ...f, igHandle: e.target.value })} placeholder="@droolsindia" /></label>
           <label className="block min-w-0"><span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Website</span><input className="input w-full" value={f.website} onChange={(e) => setF({ ...f, website: e.target.value })} placeholder="drools.com" /></label>
           <label className="block min-w-0"><span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">What it is</span>
@@ -156,7 +171,7 @@ export function PartyPanel({ party, caps, onChanged, linkToPage = true }: { part
             {caps.canManage && (
               <>
                 {!party.nameVerified && party.displayName && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => call("verify", "", "PATCH", { nameVerified: true })}>Verify name</button>}
-                <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => { setF(formOf()); setEditing(true); }}>Edit</button>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => { const s0 = formOf(); setSnap(s0); setF(s0); setEditing(true); }}>Edit</button>
                 {party.igHandle && caps.discoveryEnabled && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null || party.lookup?.state === "queued"} onClick={() => call("lookup", "/lookup", "POST")}>Look up</button>}
                 {party.website && caps.siteScanEnabled && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null || party.siteScan?.state === "queued"} onClick={() => call("scan", "/scan-site", "POST")}>Scan website</button>}
               </>

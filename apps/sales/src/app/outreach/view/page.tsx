@@ -32,11 +32,18 @@ const EVENT_LABEL: Record<string, string> = {
   reply_logged: "Reply", post_read: "Post read", note: "Note",
 };
 
-function CampaignCard({ lead, canManage, save, busy, readWait }: { lead: OutreachLead; canManage: boolean; save: Save; busy: boolean; readWait: string | null }) {
+const campaignForm = (l: OutreachLead) => ({ postedOn: l.postedOn ?? "", campaignName: l.campaignName ?? "", productName: l.productName ?? "", caption: l.caption ?? "", notes: l.notes ?? "", ownerHandle: l.ownerHandle ?? "" });
+
+function CampaignCard({ lead, canManage, discovery, save, busy, readWait }: { lead: OutreachLead; canManage: boolean; discovery: boolean; save: Save; busy: boolean; readWait: string | null }) {
   const [editing, setEditing] = useState(false);
   const [open, setOpen] = useState(false);
-  const [f, setF] = useState({ postedOn: lead.postedOn ?? "", campaignName: lead.campaignName ?? "", productName: lead.productName ?? "", caption: lead.caption ?? "", notes: lead.notes ?? "", ownerHandle: lead.ownerHandle ?? "" });
-  const start = () => { setF({ postedOn: lead.postedOn ?? "", campaignName: lead.campaignName ?? "", productName: lead.productName ?? "", caption: lead.caption ?? "", notes: lead.notes ?? "", ownerHandle: lead.ownerHandle ?? "" }); setEditing(true); };
+  const [f, setF] = useState(() => campaignForm(lead));
+  // What the form showed when Edit was pressed: Save sends only what the person CHANGED. Re-sending
+  // every field erased what the background reader filled in meanwhile (caption, date) and
+  // re-classified the lead on an empty caption (review, 2026-12-02).
+  const [snap, setSnap] = useState(() => campaignForm(lead));
+  const start = () => { const s = campaignForm(lead); setSnap(s); setF(s); setEditing(true); };
+  const changes = () => Object.fromEntries((Object.keys(f) as Array<keyof typeof f>).filter((k) => f[k] !== snap[k]).map((k) => [k, f[k] || null]));
   const readable = lead.platform === "instagram" && Boolean(lead.url);
   return (
     <section className="card p-4 min-w-0" aria-labelledby="lead-campaign">
@@ -44,12 +51,12 @@ function CampaignCard({ lead, canManage, save, busy, readWait }: { lead: Outreac
         <h2 id="lead-campaign" className="text-[11px] uppercase tracking-[0.12em] text-ink-3 font-bold">Campaign</h2>
         <div className="flex flex-wrap gap-2">
           {lead.url && <a className="btn btn-ghost btn-sm" href={lead.url} target="_blank" rel="noopener noreferrer">Open the post ↗</a>}
-          {canManage && readable && <button type="button" className="btn btn-ghost btn-sm" disabled={busy || lead.postRead?.state === "queued"} onClick={() => save("/refresh", "POST")}>Read from Meta</button>}
+          {canManage && readable && discovery && lead.ownerHandle && <button type="button" className="btn btn-ghost btn-sm" disabled={busy || lead.postRead?.state === "queued"} onClick={() => save("/refresh", "POST")}>Read from Meta</button>}
           {canManage && !editing && <button type="button" className="btn btn-ghost btn-sm" onClick={start}>Edit</button>}
         </div>
       </div>
       {editing ? (
-        <form className="grid grid-cols-1 md:grid-cols-2 gap-3" onSubmit={async (e) => { e.preventDefault(); if (await save("", "PATCH", { postedOn: f.postedOn || null, campaignName: f.campaignName || null, productName: f.productName || null, caption: f.caption || null, notes: f.notes || null, ownerHandle: f.ownerHandle || null })) setEditing(false); }}>
+        <form className="grid grid-cols-1 md:grid-cols-2 gap-3" onSubmit={async (e) => { e.preventDefault(); const body = changes(); if (!Object.keys(body).length || (await save("", "PATCH", body))) setEditing(false); }}>
           <Field label="Campaign date"><input type="date" className="input w-full" value={f.postedOn} onChange={(e) => setF({ ...f, postedOn: e.target.value })} /></Field>
           <Field label="Posted by (handle)"><input className="input w-full" value={f.ownerHandle} onChange={(e) => setF({ ...f, ownerHandle: e.target.value })} placeholder="@creator" /></Field>
           <Field label="Campaign name"><input className="input w-full" value={f.campaignName} maxLength={160} onChange={(e) => setF({ ...f, campaignName: e.target.value })} /></Field>
@@ -221,7 +228,7 @@ function LeadView() {
   const id = params.get("id");
   const [poll, setPoll] = useState(false);
   const { data: lead, error, isLoading, mutate } = useLead(id, poll);
-  const { data: cfg } = useOutreachSettings();
+  const { data: cfg, error: cfgError, mutate: retryCfg } = useOutreachSettings();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [composeFor, setComposeFor] = useState<string | null>(null);
@@ -232,7 +239,7 @@ function LeadView() {
   if (waiting !== poll) setPoll(waiting);
 
   if (!id) return <Empty title="No lead chosen." action={<Link href="/outreach" className="btn">All leads</Link>} />;
-  if (error) return <LoadError error={error} retry={() => mutate()} />;
+  if (error || cfgError) return <LoadError error={error ?? cfgError} retry={() => { mutate(); retryCfg(); }} />;
   if (isLoading && !lead) return <Loading />;
   if (!lead || !cfg) return <Loading />;
   const caps = cfg.capabilities;
@@ -277,7 +284,7 @@ function LeadView() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
         <div className="lg:col-span-2 grid grid-cols-1 gap-4 min-w-0">
-          <CampaignCard lead={lead} canManage={caps.canManage} save={save} busy={busy} readWait={metaWaitReason(caps)} />
+          <CampaignCard lead={lead} canManage={caps.canManage} discovery={caps.discoveryEnabled} save={save} busy={busy} readWait={metaWaitReason(caps)} />
           <PartiesCard lead={lead} caps={caps} save={save} busy={busy} onChanged={() => mutate()} onWrite={setComposeFor} />
           <section className="min-w-0" aria-labelledby="lead-messages">
             <h2 id="lead-messages" className="text-[11px] uppercase tracking-[0.12em] text-ink-3 font-bold mb-2">Messages ({lead.messages.length})</h2>
@@ -324,6 +331,12 @@ function LeadView() {
   );
 }
 
+/** Keyed by the id: moving to another lead starts with fresh state (no form carried over). */
+function KeyedLeadView() {
+  const id = useSearchParams().get("id") ?? "";
+  return <LeadView key={id} />;
+}
+
 export default function OutreachLeadPage() {
-  return <Suspense fallback={<Loading />}><LeadView /></Suspense>;
+  return <Suspense fallback={<Loading />}><KeyedLeadView /></Suspense>;
 }

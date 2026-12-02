@@ -118,17 +118,32 @@ export function formatCampaignDate(day: string | null | undefined, today: string
   return `${d} ${MONTHS[m - 1]}${sameYear ? "" : ` ${y}`}`;
 }
 
+/** Titles that come before a name and are never what a person is called by on their own. */
+const HONORIFICS = new Set(["mr", "mrs", "ms", "miss", "mx", "dr", "prof", "sir", "madam", "shri", "sri", "smt", "shrimati", "kumari", "sh"]);
+
+/**
+ * The name to greet a person by: the first word that is not a title ("Mr. Rahul Sharma" → "Rahul").
+ * When the name starts with initials ("R. K. Singh") the whole name is used, never "R". Empty when
+ * nothing is left ("Mr.").
+ */
 function firstName(full: string): string {
-  const t = full.trim().split(/\s+/)[0] ?? "";
-  return t.replace(/[,.;:]+$/, "");
+  const words = full.trim().split(/\s+/).filter(Boolean);
+  let i = 0;
+  while (i < words.length && HONORIFICS.has(words[i].replace(/[.,;:]+$/, "").toLowerCase())) i++;
+  const rest = words.slice(i);
+  if (!rest.length) return "";
+  const head = rest[0];
+  const initial = /^(?:[A-Za-z]\.?){1,3}$/.test(head) && (head.length === 1 || head.includes("."));
+  if (initial) return rest.join(" ").replace(/[,;:]+$/, "");
+  return head.replace(/[,.;:]+$/, "");
 }
 
 /** Rules 1 and 2 for the opening line. */
 export function greetingFor(r: OutreachFacts["recipient"]): string {
-  const contact = r.contactName?.trim();
-  if (contact) return `Hi ${firstName(contact)},`;
+  const contact = r.contactName?.trim() ? firstName(r.contactName) : "";
+  if (contact) return `Hi ${contact},`;
   const name = r.nameVerified ? r.name?.trim() || null : null;
-  if (r.kind === "creator") return name ? `Hi ${firstName(name)},` : "Hi,";
+  if (r.kind === "creator") return name && firstName(name) ? `Hi ${firstName(name)},` : "Hi,";
   const team = (n: string) => (/\bteam$/i.test(n) ? `Hi ${n},` : `Hi ${n} Team,`);
   if (r.kind === "brand") return name ? team(name) : r.handle ? `Hi Team @${r.handle},` : "Hi,";
   return name ? team(name) : r.handle ? `Hi @${r.handle} Team,` : "Hi,";
@@ -186,6 +201,8 @@ export function resolveVariables(f: OutreachFacts): ResolvedVariables {
 }
 
 const TOKEN = /\{([A-Za-z_][A-Za-z0-9_]{0,39})\}/g;
+/** Any {…} on one line: a template holds nothing in braces but a variable. */
+const BRACED = /\{([^{}\n]{0,60})\}/g;
 
 /** The variable names a text uses (known or not), in order, without duplicates. */
 export function tokensIn(textIn: string | null | undefined): string[] {
@@ -244,7 +261,9 @@ export function templateProblems(t: Pick<OutreachTemplate, "subject" | "body" | 
   if (t.channel === "instagram_dm" && t.body.length > OUTREACH_LIMITS.dmMax) out.push(`An Instagram message can be at most ${OUTREACH_LIMITS.dmMax} characters.`);
   if (t.channel !== "instagram_dm" && !t.subject.trim()) out.push("Add a subject line (used when this goes by email).");
   if (t.subject.length > OUTREACH_LIMITS.subjectMax) out.push(`The subject is longer than ${OUTREACH_LIMITS.subjectMax} characters.`);
-  const unknown = [...tokensIn(t.subject), ...tokensIn(t.body), ...(t.requires ?? [])].filter((n) => !KNOWN.has(n));
+  // Every {…} that is not exactly a variable, whatever is inside it ({brand-name}, {{name}}).
+  const braced = [...`${t.subject}\n${t.body}`.slice(0, 20_000).matchAll(BRACED)].map((m) => m[1]);
+  const unknown = [...braced, ...(t.requires ?? [])].filter((n) => !KNOWN.has(n));
   for (const u of [...new Set(unknown)]) out.push(`{${u}} is not a variable.`);
   const opener = genericOpener(t.body);
   if (opener) out.push(`It opens with “${opener}” — start with the campaign instead.`);
@@ -357,19 +376,35 @@ export function genericOpener(body: string): string | null {
   return null;
 }
 
-// A number, an optional size word, then an audience word: "300M+ views", "1 million followers".
-const CLAIM = /\d[\d,.]{0,12}\s?(?:\+|k|m|b|mn|bn|cr|million|billion|lakhs?|crores?)?\+?\s{0,2}(?:views?|followers|reach|impressions|audience|subscribers|people|users)/gi;
+// A size ("300M+", "1 million", "25,000"), up to two words that describe the audience ("monthly",
+// "organic"), what it counts, and the time frame when one is given ("a day", "every month",
+// "daily"): the time frame is part of the claim, so "300M+ views an hour" is not the approved
+// "300M+ views a day" (review, 2026-12-02). Every part is a bounded alternation: no backtracking blow-up.
+const CLAIM_SIZE = "\\d[\\d,.]{0,12}\\s?(?:\\+|k|m|b|mn|bn|cr|million|billion|lakhs?|crores?)?\\+?";
+const CLAIM_QUALIFIER = "monthly|daily|weekly|yearly|annual|organic|unique|total|active|engaged|combined|average|avg|loyal|real|genuine|verified|potential|estimated|video|reel|reels|story|page|network|social|instagram|youtube|facebook|plus";
+const CLAIM_AUDIENCE = "views?|viewers?|followers?|reach|impressions|audience|subscribers?|people|users|fans|readers|listeners|visitors|downloads|streams|plays";
+const CLAIM_FRAME = "\\s{1,2}(?:a|an|per|every|each)\\s{1,2}(?:day|week|month|year|hour|minute)\\b|\\s{1,2}(?:daily|weekly|monthly|yearly|hourly|annually)\\b";
+const CLAIM = new RegExp(`(${CLAIM_SIZE})\\s{0,2}(?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,2}(?:${CLAIM_AUDIENCE})\\b(?:${CLAIM_FRAME})?`, "gi");
 
-/** Audience / performance claims in a text: a size ("300M+", "1 million", "25,000") and what it counts. */
+/** Audience / performance claims in a text: a size and what it counts (with its time frame). */
 export function claimsIn(textIn: string): string[] {
   const out: string[] = [];
   for (const m of textIn.slice(0, 8000).matchAll(CLAIM)) {
     const phrase = m[0].trim();
-    const digits = phrase.replace(/\D/g, "").length;
-    const sized = /\+|[kmb]\b|mn|bn|cr|million|billion|lakh|crore/i.test(phrase.replace(/(views?|followers|reach|impressions|audience|subscribers|people|users)$/i, ""));
+    const digits = m[1].replace(/\D/g, "").length;
+    // "+", "k", "M", "million", "crore": a size word makes it a claim; a bare number needs 4 digits.
+    const sized = /[^\d,.\s]/.test(m[1]);
     if (digits >= 4 || sized) out.push(phrase);
   }
   return out;
+}
+
+const FRAME_OF: Record<string, string> = { daily: "day", weekly: "week", monthly: "month", yearly: "year", hourly: "hour", annually: "year" };
+/** One spelling per time frame ("every day", "per day", "daily" → "a day"), on both sides of a comparison. */
+function claimKey(textIn: string): string {
+  return normalise(textIn)
+    .replace(/\b(?:an?|per|every|each) (day|week|month|year|hour|minute)\b/g, "a $1")
+    .replace(/\b(daily|weekly|monthly|yearly|hourly|annually)\b/g, (w) => `a ${FRAME_OF[w]}`);
 }
 
 const isDigitOrSep = (c: number) => (c >= 48 && c <= 57) || c === 44 || c === 46; // 0-9 , .
@@ -396,14 +431,14 @@ function claimIn(approved: string, claim: string): boolean {
  * because "250 million followers" was approved (review, 2026-12-02).
  */
 export function unapprovedClaims(textIn: string, approved: readonly string[]): string[] {
-  const ok = approved.map(normalise).filter(Boolean);
-  return claimsIn(textIn).filter((c) => !ok.some((a) => claimIn(a, normalise(c))));
+  const ok = approved.map(claimKey).filter(Boolean);
+  return claimsIn(textIn).filter((c) => !ok.some((a) => claimIn(a, claimKey(c))));
 }
 
 const PLACEHOLDERS = [
-  /\{\{?\s*[A-Za-z_][A-Za-z0-9_ ]{0,40}\s*\}?\}/, // {brand_name}, {{name}}
-  /\[[A-Za-z][A-Za-z _]{1,30}\]/, //                [Brand name]
-  /<[A-Za-z][A-Za-z _]{1,30}>/, //                  <brand name>
+  /\{[^{}\n]{1,60}\}/, //                             any {…}: {brand_name}, {{name}}, {brand-name}
+  /\[[A-Za-z][A-Za-z0-9 _'’./-]{1,40}\]/, //        [Brand name], [Recipient's Name], [brand name/handle]
+  /<[A-Za-z][A-Za-z0-9 _'’./-]{1,40}>/, //          <brand name>, <first-name>
 ];
 
 /** The first unfilled placeholder in a text (rule 9), or null. */
@@ -416,8 +451,8 @@ export function unresolvedPlaceholder(textIn: string): string | null {
 }
 
 const isWord = (c: number) => (c >= 48 && c <= 57) || (c >= 97 && c <= 122);
-/** Whole-word, case-insensitive containment (no regex built from data). */
-function containsWord(hayLower: string, needleLower: string): boolean {
+/** Whole-word containment of a lowercase needle in a lowercase text (no regex built from data). */
+export function containsWord(hayLower: string, needleLower: string): boolean {
   let from = 0;
   for (;;) {
     const i = hayLower.indexOf(needleLower, from);
@@ -426,6 +461,23 @@ function containsWord(hayLower: string, needleLower: string): boolean {
     const before = i === 0 || !isWord(hayLower.charCodeAt(i - 1));
     const after = end >= hayLower.length || !isWord(hayLower.charCodeAt(end));
     if (before && after) return true;
+    from = i + 1;
+  }
+}
+
+const isAnyWord = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+/**
+ * Is a party's name used in the text? A whole word, ignoring case; a two-letter name ("LG", "Mi")
+ * only as written, so "go" in a sentence is not the brand "Go". One letter is never checked.
+ */
+function nameIn(text: string, lower: string, name: string): boolean {
+  if (name.length >= 3) return containsWord(lower, name.toLowerCase());
+  if (name.length < 2) return false;
+  for (let from = 0; ; ) {
+    const i = text.indexOf(name, from);
+    if (i < 0) return false;
+    const end = i + name.length;
+    if ((i === 0 || !isAnyWord(text.charCodeAt(i - 1))) && (end >= text.length || !isAnyWord(text.charCodeAt(end)))) return true;
     from = i + 1;
   }
 }
@@ -446,9 +498,12 @@ export interface LintContext {
   parties: readonly LintParty[];
   /** The campaign's own post. When given, a link to any OTHER Instagram / Facebook post is an error. */
   campaignUrl?: string | null;
+  /** The recipient party's contacts (their names): a DM goes to the account, so it never greets one of them. */
+  contactNames?: readonly string[];
 }
 
-const URL_IN_TEXT = /(?:https?:\/\/|www\.)[^\s<>"']{3,300}/gi;
+// A link with a scheme or "www.", or a bare Instagram / Facebook link ("instagram.com/reel/…").
+const URL_IN_TEXT = /(?:https?:\/\/|www\.|(?:m\.)?(?:instagram\.com|instagr\.am|facebook\.com|fb\.watch|fb\.com)\/)[^\s<>"']{3,300}/gi;
 
 /**
  * Check a message as it would be sent. Errors block approval; each warning must be acknowledged
@@ -492,13 +547,26 @@ export function lintMessage(m: { channel: Channel; subject?: string | null; body
   // 2026-12-02). The fix is one click on the party: Verify name.
   for (const p of ctx.parties) {
     const name = p.name?.trim();
-    if (!name || name.length < 3 || p.isRecipient) continue;
-    if (!containsWord(lower, name.toLowerCase())) continue;
+    if (!name || p.isRecipient || !nameIn(all, lower, name)) continue;
     if (!p.linkVerified) errors.push({ code: "UNVERIFIED_LINK", message: `${name} is named, but its link to this campaign isn't verified.` });
     else if (!p.nameVerified) errors.push({ code: "UNVERIFIED_NAME", message: `“${name}” is used as a name, but nobody has verified it. Verify the name on the party first.` });
   }
-  if (recipient?.name && !recipient.nameVerified && recipient.name.trim().length >= 3 && containsWord(lower, recipient.name.trim().toLowerCase())) {
+  if (recipient?.name && !recipient.nameVerified && nameIn(all, lower, recipient.name.trim())) {
     errors.push({ code: "UNVERIFIED_NAME", message: `“${recipient.name.trim()}” is used as a name, but nobody has verified it. Verify the name on the party first.` });
+  }
+  // ⚠️ A DM goes to the party's ACCOUNT and is read by whoever runs it: it never greets one of the
+  // party's contacts by name (text written for an email, then switched to a DM, did exactly that).
+  if (m.channel === "instagram_dm" && ctx.contactNames?.length) {
+    const opening = body.trim().split("\n")[0].toLowerCase();
+    const recipientName = (recipient?.name ?? "").toLowerCase();
+    for (const full of ctx.contactNames) {
+      const first = firstName(full).toLowerCase();
+      if (first.length < 3 || (recipientName && containsWord(recipientName, first))) continue;
+      if (containsWord(opening, first)) {
+        errors.push({ code: "DM_GREETS_CONTACT", message: `A DM goes to the account, not to ${full.trim()}: greet the account instead.` });
+        break;
+      }
+    }
   }
   // A link to another Instagram / Facebook post is a different campaign (a pasted wrong link).
   // Other links (our own site, a profile) are left to the approver, who reads every message.
@@ -530,8 +598,26 @@ export function lintMessage(m: { channel: Channel; subject?: string | null; body
   return { errors: dedupe(errors), warnings: dedupe(warnings) };
 }
 
-/** Warning codes of a result, for the "acknowledged" check. */
+/** Warning codes of a result. */
 export const warningCodes = (r: LintResult): string[] => [...new Set(r.warnings.map((w) => w.code))];
+
+/**
+ * What an approver ticks: ONE warning, by its code and its words. Ticking by code alone let one
+ * tick cover every claim, or every unknown handle, in the message (review, 2026-12-02).
+ */
+export const warningKey = (w: LintIssue): string => `${w.code}:${w.message}`;
+
+/**
+ * Warnings about the ADDRESS rather than the words. The sender handles these itself (a repeat
+ * email is held back; an unverified contact doesn't change). Every other warning is about the
+ * text, and one that wasn't there at approval stops an approved message until it is read.
+ */
+export const ADDRESS_WARNING_CODES: ReadonlySet<string> = new Set(["RECENTLY_CONTACTED", "ALREADY_QUEUED", "CONTACT_UNVERIFIED"]);
+
+/** Text warnings in `r` that the approver did not tick (by warningKey) when approving. */
+export function unackedTextWarnings(r: LintResult, acked: readonly string[]): LintIssue[] {
+  return r.warnings.filter((w) => !ADDRESS_WARNING_CODES.has(w.code) && !acked.includes(warningKey(w)));
+}
 
 /**
  * Rule 8 for machine-written text: everything concrete in it must come from the facts. Returns

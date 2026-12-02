@@ -195,7 +195,7 @@ export function PageHead({ kicker, title, children }: { kicker: string; title: R
     <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
       <div className="min-w-0">
         <p className="text-[11px] uppercase tracking-[0.12em] text-ink-3 mb-1">{kicker}</p>
-        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">{title}</h1>
+        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight [overflow-wrap:anywhere]">{title}</h1>
       </div>
       {children && <div className="flex flex-wrap gap-2">{children}</div>}
     </div>

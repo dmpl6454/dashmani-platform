@@ -313,11 +313,16 @@ export interface OutreachMessageView {
   toHandle: string | null;
   subject: string | null;
   body: string;
+  /** For an email: the text exactly as the mailbox would send it (with the footer and the postal
+   *  address), for sending it by hand. Null for a DM. */
+  emailText: string | null;
   origin: MessageOrigin;
   templateKey: string | null;
   status: MessageStatus;
   /** Computed on read from the current facts — so verifying a link clears its error at once. */
   lint: LintResult;
+  /** The warnings the approver ticked (outreach.warningKey), for "Send again" to start from. */
+  ackedWarnings: string[];
   approvedBy: string | null;
   approvedAt: string | null;
   sentAt: string | null;
@@ -442,6 +447,11 @@ export interface VariantsResponse {
   ai: { status: "ok" | "off" | "failed" | "none"; note: string | null };
   /** Who the message would go to. */
   to: { address: string | null; handle: string | null };
+  /**
+   * What only the server knows about the RECIPIENT (the do-not-contact list, the address, a recent
+   * email, a closed lead), whatever the text says. The editor shows these with its own text checks.
+   */
+  recipient: LintResult;
 }
 
 export interface OutreachPartyRow {

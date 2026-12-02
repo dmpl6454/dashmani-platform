@@ -23,7 +23,7 @@ const TABS: Array<[string, string, string]> = [
 export default function OutreachQueuePage() {
   const [tab, setTab] = useState("draft");
   const { data, error, isLoading, mutate } = useQueue(tab);
-  const { data: cfg } = useOutreachSettings();
+  const { data: cfg, error: cfgError, mutate: retryCfg } = useOutreachSettings();
   const { data: summary, mutate: mutateSummary } = useOutreachSummary();
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -72,7 +72,7 @@ export default function OutreachQueuePage() {
       {note && <p className={`card p-3 mb-4 text-sm ${note.bad ? "text-danger border-danger" : "text-success"}`} role="status">{note.text}</p>}
       {tab === "draft" && caps && !caps.canApprove && <p className="card p-3 mb-4 text-sm text-ink-3">You can write and edit drafts. An admin approves them for sending.</p>}
 
-      {error ? <LoadError error={error} retry={() => mutate()} /> : (isLoading && !data) || !caps ? <Loading /> : !data?.length ? (
+      {error || cfgError ? <LoadError error={error ?? cfgError} retry={() => { mutate(); retryCfg(); }} /> : isLoading || !caps ? <Loading /> : !data?.length ? (
         <Empty title={TABS.find((t) => t[0] === tab)![2]} body={tab === "draft" ? "Open a lead and write a message to see it here." : undefined} action={tab === "draft" ? <Link href="/outreach" className="btn">Leads</Link> : undefined} />
       ) : (
         <div className="grid grid-cols-1 gap-3">

@@ -71,7 +71,7 @@ export default function OutreachPartiesPage() {
         </div>
         <input className="input ml-auto w-full sm:w-64" type="search" placeholder="Search name, handle, website" aria-label="Search parties" value={typed} onChange={(e) => setTyped(e.target.value)} />
       </div>
-      {error ? <LoadError error={error} retry={() => mutate()} /> : isLoading && !data ? <Loading /> : !data?.rows.length ? (
+      {error ? <LoadError error={error} retry={() => mutate()} /> : isLoading ? <Loading /> : !data?.rows.length ? (
         <Empty title={q || kind ? "No party matches." : "No parties yet."} body={q || kind ? "Change the filter or the search." : "Parties appear here as leads are added: the brand, who posted, and the accounts tagged in the caption."} />
       ) : (
         <>

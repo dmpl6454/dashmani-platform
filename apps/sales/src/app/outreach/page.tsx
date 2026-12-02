@@ -8,7 +8,7 @@ import { fmtDate } from "@/lib/format";
 import { ago } from "@/lib/links";
 import { CLASSIFICATION_TONE, LEAD_STATUS_TONE, OUTREACH, partyName, useLeads, useOutreachSettings, useOutreachSummary } from "@/lib/outreach";
 import { CLASSIFICATIONS, CLASSIFICATION_LABEL, LEAD_SOURCE_LABEL, LEAD_STATUSES, LEAD_STATUS_LABEL, OUTREACH_LIMITS } from "@dashmani/shared/src/outreach/types";
-import { adLibrarySearchUrl, parseCampaignUrl } from "@dashmani/shared/src/outreach/handles";
+import { adLibrarySearchUrl, isAdLibraryUrl, normalizeIgHandle, parseCampaignUrl } from "@dashmani/shared/src/outreach/handles";
 import { classifyCampaign } from "@dashmani/shared/src/outreach/classify";
 import { Empty, Field, LoadError, Loading, PageHead, Stat } from "@/components/sales-ui";
 import { Check, OutreachNotices, OutreachTabs, Pill } from "@/components/outreach/ui";
@@ -31,7 +31,16 @@ function AddLead({ onClose }: { onClose: () => void }) {
   // The same rules the server applies, shown while typing.
   const parsed = useMemo(() => (f.url.trim() ? parseCampaignUrl(f.url) : null), [f.url]);
   const preview = useMemo(
-    () => classifyCampaign({ caption: f.caption, ownerHandle: f.creatorHandle || parsed?.ownerHandle || null, paidLabelSeen: f.paidLabelSeen, adLibraryUrl: f.adLibraryUrl }),
+    // Exactly the inputs the server keeps: a handle as it is stored (no "@", lowercased) and only a
+    // real Ad Library link (anything else is refused, so it can't make a lead "Confirmed").
+    () =>
+      classifyCampaign({
+        caption: f.caption,
+        ownerHandle: normalizeIgHandle(f.creatorHandle) ?? (parsed?.ok ? parsed.ownerHandle : null),
+        campaignUrl: parsed?.ok ? parsed.url : null,
+        paidLabelSeen: f.paidLabelSeen,
+        adLibraryUrl: isAdLibraryUrl(f.adLibraryUrl) ? f.adLibraryUrl.trim() : null,
+      }),
     [f.caption, f.creatorHandle, f.paidLabelSeen, f.adLibraryUrl, parsed],
   );
   const lines = text.split(/\r?\n/).filter((l) => l.trim()).length;
@@ -173,7 +182,7 @@ export default function OutreachPage() {
         </div>
       </div>
 
-      {error ? <LoadError error={error} retry={() => mutate()} /> : isLoading && !data ? <Loading /> : !data?.rows.length ? (
+      {error ? <LoadError error={error} retry={() => mutate()} /> : isLoading ? <Loading /> : !data?.rows.length ? (
         <Empty
           title={q || classification || (status && status !== "open") ? "No lead matches." : "No leads yet."}
           body={q || classification || (status && status !== "open") ? "Change the filter or the search." : "Add a campaign by its link, or put creators on the watchlist and paid-looking posts arrive here by themselves."}

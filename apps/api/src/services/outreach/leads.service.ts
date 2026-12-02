@@ -291,8 +291,8 @@ export async function getLead(id: string): Promise<O.OutreachLead> {
   ]);
   const parties = await partyViews(c.links.map((l) => l.party), suppress);
   const linkLikes: LinkLike[] = c.links.map((l) => ({ partyId: l.partyId, role: l.role, verified: l.verified, party: l.party }));
-  const contacts = new Map(c.links.flatMap((l) => l.party.contacts).map((x) => [x.id, { id: x.id, name: x.name, status: x.status, email: x.email }]));
-  const messages = await messageViews(c.messages, linkLikes, contacts, settings, c.url, suppress);
+  const contacts = new Map(c.links.flatMap((l) => l.party.contacts).map((x) => [x.id, { id: x.id, partyId: x.partyId, name: x.name, status: x.status, email: x.email }]));
+  const messages = await messageViews(c.messages, linkLikes, contacts, settings, c, suppress);
   const count = (status?: string) => c.messages.filter((m) => !status || m.status === status).length;
   return {
     id: c.id,
@@ -459,7 +459,7 @@ export async function deleteLead(id: string): Promise<void> {
   // ⚠️ Anything but a draft or a cancelled message keeps the lead: a FAILED email may have gone out
   // (a crash or a dropped connection mid-send), and its row is the only record that this address
   // was written to — deleting the lead would delete it too (review, 2026-12-02).
-  const gone = await prisma.outreachMessage.count({ where: { campaignId: id, status: { notIn: ["draft", "cancelled"] } } });
+  const gone = await prisma.outreachMessage.count({ where: { campaignId: id, OR: [{ status: { notIn: ["draft", "cancelled"] } }, { sentAt: { not: null } }] } });
   if (gone) throw new AppError(409, "LEAD_HAS_MESSAGES", "Messages for this lead were approved, sent or tried — mark it Skipped or Lost instead of deleting it");
   await prisma.$transaction([
     prisma.outreachJob.deleteMany({ where: { kind: "post", refId: id } }),
@@ -530,10 +530,11 @@ export async function updateLink(leadId: string, linkId: string, input: { role?:
 export async function removeLink(leadId: string, linkId: string, actorId: string): Promise<O.OutreachLead> {
   const cur = await prisma.outreachCampaignParty.findFirst({ where: { id: linkId, campaignId: leadId } });
   if (!cur) throw new AppError(404, "NOT_FOUND", "That party isn't part of this lead");
-  const kept = await prisma.outreachMessage.count({ where: { campaignId: leadId, partyId: cur.partyId, status: { notIn: ["draft", "cancelled"] } } });
+  // A cancelled email that may have gone out (it keeps a sentAt) is a record too.
+  const kept = await prisma.outreachMessage.count({ where: { campaignId: leadId, partyId: cur.partyId, OR: [{ status: { notIn: ["draft", "cancelled"] } }, { sentAt: { not: null } }] } });
   if (kept) throw new AppError(409, "PARTY_HAS_MESSAGES", "Messages to this party were approved or sent, so it stays on the lead");
   await prisma.$transaction(async (tx) => {
-    await tx.outreachMessage.deleteMany({ where: { campaignId: leadId, partyId: cur.partyId, status: { in: ["draft", "cancelled"] } } });
+    await tx.outreachMessage.deleteMany({ where: { campaignId: leadId, partyId: cur.partyId, status: { in: ["draft", "cancelled"] }, sentAt: null } });
     await tx.outreachCampaignParty.delete({ where: { id: linkId } });
     await logOutreachEvent(tx, { campaignId: leadId, partyId: cur.partyId, actorId, action: "party_unlinked" });
   });

@@ -42,8 +42,10 @@ const MEDIUM_TAGS = new Set([
 ]);
 
 const STRONG_PHRASES = [
-  "paid partnership", "in partnership with", "partnered with", "sponsored by", "in association with", "brought to you by", "powered by", "this is an ad",
+  "paid partnership", "in partnership with", "partnered with", "sponsored by", "in association with", "brought to you by", "this is an ad",
 ];
+/** Paid wording only when an account is tagged right after it ("powered by @brand"); "powered by coffee" is not. */
+const TAGGED_PHRASES = ["powered by"];
 const MEDIUM_PHRASES = [
   "in collaboration with", "collaboration with", "collab with", "teamed up with", "brand ambassador", "proud to be the face of",
 ];
@@ -79,12 +81,25 @@ function squash(text: string): string {
 
 const isWordChar = (c: number) => (c >= 48 && c <= 57) || (c >= 97 && c <= 122);
 
+/** Words that turn the phrase after them around: "not sponsored by", "non-sponsored", "never paid partnership". */
+const NEGATIONS = new Set(["not", "no", "non", "isn't", "isnt", "never", "without", "nobody", "zero"]);
+
+/** The word just before position `i` ("not" in "not sponsored by"), skipping spaces and hyphens. */
+function wordBefore(hay: string, i: number): string {
+  let end = i;
+  while (end > 0 && (hay[end - 1] === " " || hay[end - 1] === "-")) end--;
+  let start = end;
+  while (start > 0 && start > end - 12 && (isWordChar(hay.charCodeAt(start - 1)) || hay[start - 1] === "'")) start--;
+  return hay.slice(start, end);
+}
+
 /**
- * Does `hay` contain `phrase` as whole words? No regex: the phrase list is fixed and the scan is
- * indexOf. A boundary is only required on a side where the phrase itself starts or ends with a
- * letter or digit, so "% off" still matches inside "20% off".
+ * Does `hay` contain `phrase` as whole words, not negated ("not sponsored by anyone" is not a
+ * disclosure)? No regex: the phrase list is fixed and the scan is indexOf. A boundary is only
+ * required on a side where the phrase itself starts or ends with a letter or digit, so "% off"
+ * still matches inside "20% off". `tagAfter`: an @account must follow the phrase.
  */
-function hasPhrase(hay: string, phrase: string): boolean {
+function hasPhrase(hay: string, phrase: string, tagAfter = false): boolean {
   const needBefore = isWordChar(phrase.charCodeAt(0));
   const needAfter = isWordChar(phrase.charCodeAt(phrase.length - 1));
   let from = 0;
@@ -94,7 +109,9 @@ function hasPhrase(hay: string, phrase: string): boolean {
     const end = i + phrase.length;
     const before = !needBefore || i === 0 || !isWordChar(hay.charCodeAt(i - 1));
     const after = !needAfter || end >= hay.length || !isWordChar(hay.charCodeAt(end));
-    if (before && after) return true;
+    const negated = NEGATIONS.has(wordBefore(hay, i));
+    const tagged = !tagAfter || hay.slice(end, end + 3).trimStart().startsWith("@");
+    if (before && after && !negated && tagged) return true;
     from = i + 1;
   }
 }
@@ -124,6 +141,12 @@ export function classifyCampaign(input: ClassifyInput): Classified {
     if (hasPhrase(text, p)) {
       strong++;
       evidence.push({ kind: "disclosure", label: "Partnership wording in the caption", detail: p, url, weight: STRONG });
+    }
+  }
+  for (const p of TAGGED_PHRASES) {
+    if (hasPhrase(text, p, true)) {
+      strong++;
+      evidence.push({ kind: "disclosure", label: "Partnership wording in the caption", detail: `${p} @…`, url, weight: STRONG });
     }
   }
   for (const p of MEDIUM_PHRASES) {

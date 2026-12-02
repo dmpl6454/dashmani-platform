@@ -6,7 +6,7 @@ import { apiFetch } from "@/lib/api";
 import { errorSentence } from "@/lib/messages";
 import { fmtCompact } from "@/lib/format";
 import { OUTREACH, partyName, useOutreachSettings, useParties } from "@/lib/outreach";
-import { PARTY_KINDS, PARTY_KIND_LABEL, type OutreachPartyPage, type PartyKind } from "@dashmani/shared/src/outreach/types";
+import { PARTY_KINDS, PARTY_KIND_LABEL, UNCLASSIFIED_LABEL, partyKindLabel, type OutreachPartyPage, type PartyKind } from "@dashmani/shared/src/outreach/types";
 import { Empty, Field, LoadError, Loading, PageHead } from "@/components/sales-ui";
 import { OutreachTabs, Pill } from "@/components/outreach/ui";
 
@@ -65,7 +65,7 @@ export default function OutreachPartiesPage() {
       )}
       <div className="flex flex-wrap items-end gap-3 mb-3">
         <div className="flex flex-wrap gap-1" role="tablist" aria-label="Kind">
-          {[["", "All"], ...PARTY_KINDS.map((k) => [k, PARTY_KIND_LABEL[k]])].map(([k, label]) => (
+          {[["", "All"], ...PARTY_KINDS.map((k) => [k, PARTY_KIND_LABEL[k]]), ["unclassified", UNCLASSIFIED_LABEL]].map(([k, label]) => (
             <button key={k || "all"} type="button" role="tab" aria-selected={kind === k} onClick={() => { setKind(k); setPage(1); }} className={`px-3 py-1.5 text-[12px] uppercase tracking-[0.08em] border-2 ${kind === k ? "bg-indigo border-indigo text-white font-bold" : "border-transparent text-ink-3 hover:border-border hover:text-white"}`}>{label}</button>
           ))}
         </div>
@@ -91,7 +91,7 @@ export default function OutreachPartiesPage() {
                         {p.doNotContact && <Pill tone="border-danger text-danger">Do not contact</Pill>}
                       </div>
                     </td>
-                    <td className="p-3 text-xs">{PARTY_KIND_LABEL[p.kind]}{p.category ? <div className="text-ink-4">{p.category}</div> : null}</td>
+                    <td className="p-3 text-xs"><span className={p.kindConfirmed ? undefined : "text-attention"}>{partyKindLabel(p)}</span>{p.category ? <div className="text-ink-4">{p.category}</div> : null}</td>
                     <td className="p-3 text-right tabular-nums">{fmtCompact(p.followers)}</td>
                     <td className="p-3 text-right tabular-nums">{p.contacts}</td>
                     <td className="p-3 text-right tabular-nums">{p.campaigns}</td>

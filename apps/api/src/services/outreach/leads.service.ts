@@ -7,7 +7,7 @@ import { dateToDay, dayToDate, jobView, loadSuppressions, logOutreachEvent, name
 import { outreachConfig } from "./config";
 import { findOrCreateParty, queueProfileIfNeeded, type PartyInput } from "./parties.service";
 import { getOutreachSettings } from "./settings";
-import { messageViews, partyInclude, partyViews, type LinkLike } from "./views";
+import { LINK_ORDER, messageViews, partyInclude, partyViews, type LinkLike } from "./views";
 
 const isUnique = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 const ROLE_ORDER: Record<string, number> = { brand: 0, creator: 1, agency: 2, production_house: 3, management: 4, pr_agency: 5, mentioned: 6 };
@@ -69,7 +69,7 @@ export async function insertLead(core: LeadCore): Promise<{ id: string; created:
   const wanted: LeadParty[] = [...core.parties];
   const named = new Set(wanted.map((w) => w.party.igHandle).filter(Boolean));
   for (const m of cls.mentions.slice(0, MAX_MENTION_PARTIES)) {
-    if (!named.has(m)) wanted.push({ party: { kind: "brand", igHandle: m }, role: "mentioned", verified: false, source: "caption_mention" });
+    if (!named.has(m)) wanted.push({ party: { kind: "brand", kindGuess: true, igHandle: m }, role: "mentioned", verified: false, source: "caption_mention" });
   }
   const links: Array<{ partyId: string; role: string; verified: boolean; source: string }> = [];
   const fresh: string[] = [];
@@ -274,7 +274,7 @@ export async function listLeads(q: LeadQuery): Promise<O.Paged<O.OutreachLeadRow
 }
 
 const leadInclude = {
-  links: { orderBy: { createdAt: "asc" as const }, include: { party: { include: partyInclude } } },
+  links: { orderBy: LINK_ORDER, include: { party: { include: partyInclude } } },
   messages: { orderBy: { createdAt: "desc" as const }, take: 100 },
   events: { orderBy: { createdAt: "desc" as const }, take: 60 },
 } satisfies Prisma.OutreachCampaignInclude;
@@ -372,7 +372,7 @@ export async function linkMentions(leadId: string, caption: string | null, owner
   const room = O.OUTREACH_LIMITS.partiesPerLead - have.length;
   const added: string[] = [];
   for (const m of mentions.filter((x) => !haveHandles.has(x)).slice(0, Math.max(0, room))) {
-    const { id, created } = await findOrCreateParty({ kind: "brand", igHandle: m }, actorId);
+    const { id, created } = await findOrCreateParty({ kind: "brand", kindGuess: true, igHandle: m }, actorId);
     try {
       await prisma.outreachCampaignParty.create({ data: { campaignId: leadId, partyId: id, role: "mentioned", verified: false, source: "caption_mention" } });
       added.push(id);
@@ -494,6 +494,8 @@ export async function addLink(leadId: string, input: { partyId?: string; party?:
     await prisma.$transaction(async (tx) => {
       // What a person adds by hand is taken as verified unless they say otherwise.
       await tx.outreachCampaignParty.create({ data: { campaignId: leadId, partyId: partyId!, role: input.role, verified: input.verified ?? input.role !== "mentioned", source: "manual" } });
+      // Linking a so-far-unclassified account with a role says what it is.
+      if (input.role !== "mentioned") await tx.outreachParty.updateMany({ where: { id: partyId!, kindConfirmed: false }, data: { kind: input.role, kindConfirmed: true } });
       await logOutreachEvent(tx, { campaignId: leadId, partyId, actorId, action: "party_linked", note: O.LINK_ROLE_LABEL[input.role] });
     });
   } catch (e) {
@@ -512,11 +514,8 @@ export async function updateLink(leadId: string, linkId: string, input: { role?:
   const verified = role === "mentioned" ? false : input.verified ?? cur.verified;
   await prisma.$transaction(async (tx) => {
     await tx.outreachCampaignParty.update({ where: { id: linkId }, data: { role, verified } });
-    if (cur.role === "mentioned" && role !== "mentioned") {
-      // The party's kind was only a guess made from a caption tag: now a person has said what it is.
-      const others = await tx.outreachCampaignParty.count({ where: { partyId: cur.partyId, role: { not: "mentioned" }, id: { not: linkId } } });
-      if (!others) await tx.outreachParty.update({ where: { id: cur.partyId }, data: { kind: role } });
-    }
+    // The party's kind was only a placeholder from a caption tag: now a person has said what it is.
+    if (role !== "mentioned") await tx.outreachParty.updateMany({ where: { id: cur.partyId, kindConfirmed: false }, data: { kind: role, kindConfirmed: true } });
     const notes: string[] = [];
     if (role !== cur.role) notes.push(`role: ${O.LINK_ROLE_LABEL[role]}`);
     if (verified !== cur.verified) notes.push(verified ? "link verified" : "link marked unverified");

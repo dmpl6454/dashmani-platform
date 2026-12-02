@@ -57,7 +57,7 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
     if (ai) setAiBusy(true);
     else setLoading(true);
     try {
-      const r = await apiFetch<VariantsResponse>(`${OUTREACH}/leads/${lead.id}/variants`, { method: "POST", body: JSON.stringify({ partyId, contactId: contactId || null, channel, ai }) });
+      const r = await apiFetch<VariantsResponse>(`${OUTREACH}/leads/${lead.id}/variants`, { method: "POST", body: JSON.stringify({ partyId, contactId: channel === "email" ? contactId || null : null, channel, ai }) });
       if (mine !== request.current) return;
       setResp(r.data);
       // Never overwrite what a person has typed.
@@ -97,7 +97,7 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
       const unchanged = picked && picked.body === body && (picked.subject ?? "") === subject;
       await apiFetch(`${OUTREACH}/leads/${lead.id}/messages`, {
         method: "POST",
-        body: JSON.stringify({ partyId, contactId: contactId || null, channel, subject: channel === "email" ? subject : null, body, origin: unchanged ? picked!.origin : "manual", templateKey: unchanged ? picked!.templateKey : null }),
+        body: JSON.stringify({ partyId, contactId: channel === "email" ? contactId || null : null, channel, subject: channel === "email" ? subject : null, body, origin: unchanged ? picked!.origin : "manual", templateKey: unchanged ? picked!.templateKey : null }),
       });
       onSaved();
     } catch (e) {
@@ -151,7 +151,8 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
             </button>
           </div>
           {loading && !resp ? <p className="text-sm text-ink-3 flex items-center gap-2"><span className="spinner" aria-hidden /> Looking at what is verified…</p> : null}
-          <ul className="grid grid-cols-1 gap-2">
+          {/* On a phone the list scrolls inside its own box, so the editor below is never a dozen cards away. */}
+          <ul className="grid grid-cols-1 gap-2 max-h-[44vh] overflow-y-auto lg:max-h-none lg:overflow-visible">
             {resp?.variants.map((v, i) => {
               const on = picked?.body === v.body && picked?.name === v.name;
               return (
@@ -177,17 +178,21 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
           )}
         </section>
 
-        <section className="lg:col-span-3 min-w-0 grid grid-cols-1 gap-3 content-start" aria-label="Message">
+        <section className="lg:col-span-3 min-w-0 grid grid-cols-1 gap-3 content-start" aria-label="Editor">
           {channel === "email" && (
             <label className="block">
               <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Subject</span>
               <input className="input w-full" value={subject} maxLength={OUTREACH_LIMITS.subjectMax} onChange={(e) => { typed.current = true; setSubject(e.target.value); }} />
             </label>
           )}
-          <label className="block">
-            <span className="flex justify-between text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1"><span>Message</span><span className={`tabular-nums ${body.length > limit ? "text-danger" : ""}`}>{body.length} / {limit}</span></span>
-            <textarea className="input w-full font-mono text-[13px] leading-relaxed" rows={12} value={body} onChange={(e) => { typed.current = true; setBody(e.target.value); }} />
-          </label>
+          {/* The counter sits beside the label, not inside it: a screen reader should hear "Message", not "Message 193 / 4000". */}
+          <div className="block">
+            <div className="flex justify-between text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">
+              <label htmlFor="outreach-body">Message</label>
+              <span id="outreach-body-count" className={`tabular-nums ${body.length > limit ? "text-danger" : ""}`}>{body.length} / {limit}</span>
+            </div>
+            <textarea id="outreach-body" aria-describedby="outreach-body-count" className="input w-full font-mono text-[13px] leading-relaxed" rows={12} value={body} onChange={(e) => { typed.current = true; setBody(e.target.value); }} />
+          </div>
           {lint.errors.length > 0 && <ul className="grid grid-cols-1 gap-1 text-sm text-danger" role="alert">{lint.errors.map((e) => <li key={`${e.code}${e.message}`}>✕ {e.message}</li>)}</ul>}
           {lint.warnings.length > 0 && <ul className="grid grid-cols-1 gap-1 text-sm text-attention">{lint.warnings.map((w) => <li key={`${w.code}${w.message}`}>! {w.message}</li>)}</ul>}
           {body.trim() && !lint.errors.length && !lint.warnings.length && <p className="text-sm text-success">Passes every check.</p>}
@@ -207,7 +212,8 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
 
       {err && <p className="text-sm text-danger" role="alert">{err}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn" disabled={saving || !body.trim() || !partyId} onClick={save} aria-live="polite">{saving ? "Saving…" : "Save draft"}</button>
+        {/* Not while the variations for a new recipient or channel are on their way: the text still on screen was written for the previous one. */}
+        <button type="button" className="btn" disabled={saving || loading || !body.trim() || !partyId} onClick={save} aria-live="polite">{saving ? "Saving…" : "Save draft"}</button>
         <button type="button" className="btn btn-ghost" disabled={saving} onClick={onClose}>Cancel</button>
       </div>
     </WideModal>

@@ -17,6 +17,13 @@ export interface LinkLike {
 }
 
 /** What a party IS in this campaign: its link's role, or (for an unclassified mention) its own kind. */
+/**
+ * ONE order for a lead's parties, for every reader (the page, the variations, the approval check).
+ * ⚠️ Links made together in one transaction share a timestamp, so `createdAt` alone shuffles them
+ * between requests — and "the first brand" would change with it. The id settles ties.
+ */
+export const LINK_ORDER = [{ createdAt: "asc" as const }, { id: "asc" as const }];
+
 export const kindInCampaign = (l: LinkLike): O.PartyKind => (l.role !== "mentioned" ? l.role : l.party.kind) as O.PartyKind;
 export const recipientTypeFor = (l: LinkLike): O.RecipientType => O.recipientTypeOf(kindInCampaign(l));
 export const partyLabel = (p: { displayName: string | null; igHandle: string | null }): string => p.displayName?.trim() || (p.igHandle ? `@${p.igHandle}` : "Unnamed");
@@ -196,6 +203,7 @@ export async function partyViews(parties: PartyRow[], suppress?: SuppressionInde
     out.set(p.id, {
       id: p.id,
       kind: p.kind as O.PartyKind,
+      kindConfirmed: p.kindConfirmed,
       displayName: p.displayName,
       nameVerified: p.nameVerified,
       igHandle: p.igHandle,

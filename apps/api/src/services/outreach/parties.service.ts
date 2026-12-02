@@ -12,6 +12,8 @@ const isUnique = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestErr
 
 export interface PartyInput {
   kind: O.PartyKind;
+  /** `kind` is only a placeholder: the account was seen tagged in a caption and nobody has said what it is. */
+  kindGuess?: boolean;
   displayName?: string | null;
   nameVerified?: boolean;
   igHandle?: string | null;
@@ -37,6 +39,11 @@ export async function findOrCreateParty(input: PartyInput, actorId: string | nul
       : null;
   if (existing) {
     const patch: Prisma.OutreachPartyUpdateInput = {};
+    // A stated kind replaces a placeholder; a placeholder never replaces anything.
+    if (!existing.kindConfirmed && !input.kindGuess) {
+      patch.kind = input.kind;
+      patch.kindConfirmed = true;
+    }
     if (!existing.displayName && name) patch.displayName = name;
     if (input.nameVerified && !existing.nameVerified && name && (!existing.displayName || existing.displayName.toLowerCase() === name.toLowerCase())) patch.nameVerified = true;
     if (!existing.website && input.website) patch.website = input.website;
@@ -48,6 +55,7 @@ export async function findOrCreateParty(input: PartyInput, actorId: string | nul
     const row = await prisma.outreachParty.create({
       data: {
         kind: input.kind,
+        kindConfirmed: !input.kindGuess,
         displayName: name,
         nameVerified: Boolean(input.nameVerified && name),
         igHandle: handle,
@@ -77,7 +85,8 @@ export async function listParties(q: { kind?: string; q?: string; page?: number;
   const page = Math.max(1, q.page ?? 1);
   const term = q.q?.trim().replace(/^@/, "");
   const where: Prisma.OutreachPartyWhereInput = {
-    ...(q.kind && (O.PARTY_KINDS as readonly string[]).includes(q.kind) ? { kind: q.kind } : {}),
+    // A kind filter lists the parties somebody classified; "unclassified" lists the ones only seen tagged.
+    ...(q.kind === "unclassified" ? { kindConfirmed: false } : q.kind && (O.PARTY_KINDS as readonly string[]).includes(q.kind) ? { kind: q.kind, kindConfirmed: true } : {}),
     ...(term
       ? { OR: [{ displayName: { contains: term, mode: "insensitive" } }, { igHandle: { contains: term.toLowerCase() } }, { website: { contains: term, mode: "insensitive" } }] }
       : {}),
@@ -90,7 +99,7 @@ export async function listParties(q: { kind?: string; q?: string; page?: number;
       skip: (page - 1) * pageSize,
       take: pageSize,
       select: {
-        id: true, kind: true, displayName: true, nameVerified: true, igHandle: true, website: true, category: true, followers: true, doNotContact: true, updatedAt: true,
+        id: true, kind: true, kindConfirmed: true, displayName: true, nameVerified: true, igHandle: true, website: true, category: true, followers: true, doNotContact: true, updatedAt: true,
         _count: { select: { contacts: true, links: true } },
       },
     }),
@@ -100,7 +109,7 @@ export async function listParties(q: { kind?: string; q?: string; page?: number;
     page,
     pageSize,
     rows: rows.map((r) => ({
-      id: r.id, kind: r.kind as O.PartyKind, displayName: r.displayName, nameVerified: r.nameVerified, igHandle: r.igHandle, website: r.website, category: r.category,
+      id: r.id, kind: r.kind as O.PartyKind, kindConfirmed: r.kindConfirmed, displayName: r.displayName, nameVerified: r.nameVerified, igHandle: r.igHandle, website: r.website, category: r.category,
       followers: r.followers, doNotContact: r.doNotContact, contacts: r._count.contacts, campaigns: r._count.links, updatedAt: r.updatedAt.toISOString(),
     })),
   };
@@ -122,7 +131,7 @@ export async function getParty(id: string): Promise<O.OutreachPartyPage> {
         campaign: {
           select: {
             id: true, postedOn: true, campaignName: true, classification: true, status: true,
-            links: { select: { role: true, verified: true, party: { select: { id: true, kind: true, displayName: true, igHandle: true } } } },
+            links: { select: { role: true, verified: true, party: { select: { id: true, kind: true, kindConfirmed: true, displayName: true, igHandle: true } } } },
           },
         },
       },
@@ -134,11 +143,11 @@ export async function getParty(id: string): Promise<O.OutreachPartyPage> {
       select: { id: true, campaignId: true, channel: true, status: true, subject: true, sentAt: true, repliedAt: true, createdAt: true },
     }),
   ]);
-  const related = new Map<string, { id: string; kind: O.PartyKind; name: string | null; handle: string | null; campaigns: number }>();
+  const related = new Map<string, O.OutreachPartyPage["related"][number]>();
   for (const l of links) {
     for (const other of l.campaign.links) {
       if (other.party.id === id) continue;
-      const cur = related.get(other.party.id) ?? { id: other.party.id, kind: other.party.kind as O.PartyKind, name: other.party.displayName, handle: other.party.igHandle, campaigns: 0 };
+      const cur = related.get(other.party.id) ?? { id: other.party.id, kind: other.party.kind as O.PartyKind, kindConfirmed: other.party.kindConfirmed, name: other.party.displayName, handle: other.party.igHandle, campaigns: 0 };
       cur.campaigns++;
       related.set(other.party.id, cur);
     }
@@ -190,7 +199,14 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
   if (!cur) throw new AppError(404, "NOT_FOUND", "That party doesn't exist");
   const data: Prisma.OutreachPartyUpdateInput = {};
   const notes: string[] = [];
-  if (input.kind !== undefined && input.kind !== cur.kind) data.kind = input.kind;
+  if (input.kind !== undefined) {
+    if (input.kind !== cur.kind) data.kind = input.kind;
+    // A person saying what it is settles it, even when they pick what the placeholder happened to be.
+    if (!cur.kindConfirmed) {
+      data.kindConfirmed = true;
+      notes.push(`classified: ${O.PARTY_KIND_LABEL[input.kind]}`);
+    }
+  }
   if (input.displayName !== undefined && (input.displayName ?? null) !== cur.displayName) {
     data.displayName = input.displayName ?? null;
     // A changed name is a new, unconfirmed name unless this same save verifies it.

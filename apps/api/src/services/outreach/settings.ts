@@ -64,6 +64,7 @@ export async function capabilitiesFor(userId: string, settings: O.OutreachSettin
     emailConfigured: outreachConfig.emailConfigured(),
     emailFrom: outreachConfig.emailConfigured() ? outreachConfig.fromAddress() : null,
     discoveryEnabled: outreachConfig.discoveryEnabled(),
+    siteScanEnabled: outreachConfig.discoveryEnabled() && outreachConfig.siteScanEnabled(),
     metaConnected: igAssets > 0,
     brandedContentEnabled: outreachConfig.brandedContentEnabled(),
     aiConfigured: outreachConfig.aiConfigured(),

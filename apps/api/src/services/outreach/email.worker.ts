@@ -27,7 +27,7 @@ import { outreachConfig } from "./config";
 import { buildOutreachMail, classifySendFailure, sendOutreachMail } from "./mailer";
 import { markContacted } from "./messages.service";
 import { getOutreachSettings } from "./settings";
-import { lintContext, type LinkLike } from "./views";
+import { LINK_ORDER, lintContext, type LinkLike } from "./views";
 
 const LOCK_MINUTES = 5;
 const RETRY_MINUTES = [5, 20, 60];
@@ -183,7 +183,7 @@ async function blocker(m: Claimed, settings: O.OutreachSettings): Promise<{ reas
   const [lead, suppress, contact] = await Promise.all([
     prisma.outreachCampaign.findUnique({
       where: { id: m.campaign_id },
-      select: { status: true, links: { select: { partyId: true, role: true, verified: true, party: { select: { id: true, kind: true, displayName: true, nameVerified: true, igHandle: true, doNotContact: true } } } } },
+      select: { status: true, links: { orderBy: LINK_ORDER, select: { partyId: true, role: true, verified: true, party: { select: { id: true, kind: true, displayName: true, nameVerified: true, igHandle: true, doNotContact: true } } } } },
     }),
     loadSuppressions(),
     m.contact_id ? prisma.outreachContact.findUnique({ where: { id: m.contact_id }, select: { status: true, email: true } }) : null,

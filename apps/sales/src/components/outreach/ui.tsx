@@ -81,8 +81,10 @@ export function WideModal({ title, onClose, children }: { title: string; onClose
 }
 
 /** The state of a background read: nothing when it has never been asked for. */
-export function JobNote({ job, queued, done }: { job: JobView | null; queued: string; done?: string }) {
+/** The state of a background read. `waiting` = why a queued one can't run right now (shown instead of a spinner that would never stop). */
+export function JobNote({ job, queued, done, waiting }: { job: JobView | null; queued: string; done?: string; waiting?: string | null }) {
   if (!job) return null;
+  if (job.state === "queued" && waiting) return <span className="text-xs text-attention">{waiting}</span>;
   if (job.state === "queued") return <span className="inline-flex items-center gap-1.5 text-xs text-ink-3"><span className="spinner" aria-hidden /> {queued}</span>;
   if (job.state === "failed") return <span className="text-xs text-attention">{job.error ?? "Couldn't be read."}</span>;
   return done ? <span className="text-xs text-ink-4">{done}</span> : null;

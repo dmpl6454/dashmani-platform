@@ -14,6 +14,9 @@ export const PARTY_KIND_LABEL: Record<PartyKind, string> = {
   management: "Talent management",
   pr_agency: "PR agency",
 };
+/** What to call a party on screen: its kind, or "Not classified" while the kind is only a placeholder. */
+export const UNCLASSIFIED_LABEL = "Not classified";
+export const partyKindLabel = (p: { kind: PartyKind; kindConfirmed: boolean }): string => (p.kindConfirmed ? PARTY_KIND_LABEL[p.kind] : UNCLASSIFIED_LABEL);
 
 /**
  * A party's role in ONE campaign. "mentioned" = tagged in the caption and not yet classified by a
@@ -228,6 +231,8 @@ export interface OutreachCapabilities {
   emailFrom: string | null;
   /** The background reader (profiles, posts, watchlist) is switched on. */
   discoveryEnabled: boolean;
+  /** Website contact scans are on (they also need `discoveryEnabled`). */
+  siteScanEnabled: boolean;
   /** A Meta account with an Instagram business account is connected. */
   metaConnected: boolean;
   brandedContentEnabled: boolean;
@@ -261,6 +266,8 @@ export interface OutreachContactView {
 export interface OutreachPartyView {
   id: string;
   kind: PartyKind;
+  /** False while `kind` is only a placeholder (seen tagged in a caption, never classified): show "Not classified". */
+  kindConfirmed: boolean;
   displayName: string | null;
   nameVerified: boolean;
   igHandle: string | null;
@@ -435,6 +442,7 @@ export interface VariantsResponse {
 export interface OutreachPartyRow {
   id: string;
   kind: PartyKind;
+  kindConfirmed: boolean;
   displayName: string | null;
   nameVerified: boolean;
   igHandle: string | null;
@@ -452,7 +460,7 @@ export interface OutreachPartyPage {
   /** Every campaign this party took part in. */
   campaigns: Array<{ id: string; role: LinkRole; verified: boolean; postedOn: string | null; campaignName: string | null; classification: Classification; status: LeadStatus; brand: PartyRef | null; creator: PartyRef | null }>;
   /** The relationship map: who else appears in those campaigns, and how often. */
-  related: Array<{ id: string; kind: PartyKind; name: string | null; handle: string | null; campaigns: number }>;
+  related: Array<{ id: string; kind: PartyKind; kindConfirmed: boolean; name: string | null; handle: string | null; campaigns: number }>;
   messages: Array<{ id: string; campaignId: string; channel: Channel; status: MessageStatus; subject: string | null; sentAt: string | null; repliedAt: string | null; createdAt: string }>;
 }
 

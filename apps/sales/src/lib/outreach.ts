@@ -57,6 +57,21 @@ export const useQueue = (status: string) => useSWR<OutreachQueueRow[]>(`${OUTREA
 export const useWatch = () => useSWR<{ rows: OutreachWatchRow[]; reader: ReaderStatus }>(`${OUTREACH}/watch`, fetcher, { ...opts, refreshInterval: 30_000 });
 export const useSuppressions = () => useSWR<OutreachSuppressionRow[]>(`${OUTREACH}/suppressions`, fetcher, opts);
 
+/**
+ * Whether a queued background read can run right now. A page polls only for reads that can:
+ * with the reader switched off a queued job would otherwise keep the page refetching for ever.
+ */
+type Queued = { state: string } | null | undefined;
+export function readsPending(caps: OutreachCapabilities | undefined, meta: Queued[], site: Queued[]): boolean {
+  if (!caps?.discoveryEnabled) return false;
+  const queued = (j: Queued) => j?.state === "queued";
+  return meta.some(queued) || (caps.siteScanEnabled && site.some(queued));
+}
+/** Why a queued Instagram read / website scan is not running, or null when it will run by itself. */
+export const metaWaitReason = (caps: OutreachCapabilities): string | null =>
+  !caps.discoveryEnabled ? "Waiting — automatic lookups are switched off" : !caps.metaConnected ? "Waiting — no Meta account is connected" : null;
+export const siteWaitReason = (caps: OutreachCapabilities): string | null => (caps.siteScanEnabled ? null : "Waiting — website scans are switched off");
+
 // ── Display ───────────────────────────────────────────────────────────────────────────────
 const SUCCESS = "border-success text-success";
 const INFO = "border-indigo-light text-indigo-light";

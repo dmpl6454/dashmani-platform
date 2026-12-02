@@ -4606,6 +4606,9 @@ model OutreachParty {
   id                 String    @id @default(uuid())
   /// brand | creator | agency | production_house | management | pr_agency
   kind               String    @db.VarChar(20)
+  /// False while `kind` is only a placeholder: the account was seen tagged in a caption and
+  /// nobody has said what it is yet. Screens then show "Not classified", never the placeholder.
+  kindConfirmed      Boolean   @default(true) @map("kind_confirmed")
   displayName        String?   @map("display_name") @db.VarChar(160)
   /// A person confirmed the display name. Until then messages use the handle.
   nameVerified       Boolean   @default(false) @map("name_verified")

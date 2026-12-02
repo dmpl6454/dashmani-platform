@@ -7,7 +7,7 @@ import { errorSentence } from "@/lib/messages";
 import { fmtDate } from "@/lib/format";
 import { when } from "@/lib/links";
 import { useClients } from "@/lib/hooks";
-import { CLASSIFICATION_TONE, LEAD_STATUS_TONE, OUTREACH, partyName, useLead, useOutreachSettings } from "@/lib/outreach";
+import { CLASSIFICATION_TONE, LEAD_STATUS_TONE, OUTREACH, metaWaitReason, partyName, readsPending, useLead, useOutreachSettings } from "@/lib/outreach";
 import {
   CLASSIFICATIONS, CLASSIFICATION_LABEL, LEAD_SOURCE_LABEL, LEAD_STATUSES, LEAD_STATUS_LABEL, LINK_ROLES, LINK_ROLE_LABEL, OUTREACH_LIMITS, PARTY_KINDS, PARTY_KIND_LABEL,
   type Classification, type LeadStatus, type LinkRole, type OutreachCapabilities, type OutreachLead, type OutreachLinkView, type PartyKind,
@@ -16,7 +16,7 @@ import { adLibrarySearchUrl } from "@dashmani/shared/src/outreach/handles";
 import { Confirm, Empty, Field, LoadError, Loading, PageHead } from "@/components/sales-ui";
 import { NewClientDialog } from "@/components/client-select";
 import { Check, JobNote, OutreachNotices, OutreachTabs, Pill } from "@/components/outreach/ui";
-import { PartyPanel } from "@/components/outreach/party-panel";
+import { ContactRoleOptions, PartyPanel } from "@/components/outreach/party-panel";
 import { MessageCard } from "@/components/outreach/message-card";
 import { Composer } from "@/components/outreach/composer";
 
@@ -32,7 +32,7 @@ const EVENT_LABEL: Record<string, string> = {
   reply_logged: "Reply", post_read: "Post read", note: "Note",
 };
 
-function CampaignCard({ lead, canManage, save, busy }: { lead: OutreachLead; canManage: boolean; save: Save; busy: boolean }) {
+function CampaignCard({ lead, canManage, save, busy, readWait }: { lead: OutreachLead; canManage: boolean; save: Save; busy: boolean; readWait: string | null }) {
   const [editing, setEditing] = useState(false);
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ postedOn: lead.postedOn ?? "", campaignName: lead.campaignName ?? "", productName: lead.productName ?? "", caption: lead.caption ?? "", notes: lead.notes ?? "", ownerHandle: lead.ownerHandle ?? "" });
@@ -69,7 +69,7 @@ function CampaignCard({ lead, canManage, save, busy }: { lead: OutreachLead; can
             <div className="min-w-0"><dt className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Campaign</dt><dd className="break-words">{lead.campaignName || "—"}</dd></div>
             <div className="min-w-0"><dt className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Product</dt><dd className="break-words">{lead.productName || "—"}</dd></div>
           </dl>
-          <div className="mt-2"><JobNote job={lead.postRead} queued="Reading the post from Meta…" /></div>
+          <div className="mt-2"><JobNote job={lead.postRead} queued="Reading the post from Meta…" waiting={readWait} /></div>
           {lead.caption ? (
             <div className="mt-3">
               <p className={`text-sm text-ink-2 whitespace-pre-wrap break-words ${open ? "" : "line-clamp-3"}`}>{lead.caption}</p>
@@ -149,6 +149,7 @@ function PartiesCard({ lead, caps, save, busy, onChanged, onWrite }: { lead: Out
         </form>
       )}
       {!lead.links.length && !adding && <p className="text-sm text-ink-3">Nobody is linked to this campaign yet. Add the brand to write to it.</p>}
+      <ContactRoleOptions />
       <ul className="grid grid-cols-1 gap-4">
         {lead.links.map((l) => (
           <li key={l.id} className="border-t border-rule pt-4 first:border-0 first:pt-0 min-w-0">
@@ -226,8 +227,8 @@ function LeadView() {
   const [composeFor, setComposeFor] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // Poll while a background read is still queued (the post, a profile, a website).
-  const waiting = Boolean(lead && (lead.postRead?.state === "queued" || lead.links.some((l) => l.party.lookup?.state === "queued" || l.party.siteScan?.state === "queued") || lead.messages.some((m) => m.status === "sending")));
+  // Poll while a background read that CAN run is still queued (the post, a profile, a website), or an email is going out.
+  const waiting = Boolean(lead && (readsPending(cfg?.capabilities, [lead.postRead, ...lead.links.map((l) => l.party.lookup)], lead.links.map((l) => l.party.siteScan)) || lead.messages.some((m) => m.status === "sending")));
   if (waiting !== poll) setPoll(waiting);
 
   if (!id) return <Empty title="No lead chosen." action={<Link href="/outreach" className="btn">All leads</Link>} />;
@@ -276,7 +277,7 @@ function LeadView() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
         <div className="lg:col-span-2 grid grid-cols-1 gap-4 min-w-0">
-          <CampaignCard lead={lead} canManage={caps.canManage} save={save} busy={busy} />
+          <CampaignCard lead={lead} canManage={caps.canManage} save={save} busy={busy} readWait={metaWaitReason(caps)} />
           <PartiesCard lead={lead} caps={caps} save={save} busy={busy} onChanged={() => mutate()} onWrite={setComposeFor} />
           <section className="min-w-0" aria-labelledby="lead-messages">
             <h2 id="lead-messages" className="text-[11px] uppercase tracking-[0.12em] text-ink-3 font-bold mb-2">Messages ({lead.messages.length})</h2>

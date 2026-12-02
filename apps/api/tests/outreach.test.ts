@@ -204,6 +204,37 @@ describe("outreach", () => {
     expect(((await get("/leads?status=won")).body.data as O.Paged<O.OutreachLeadRow>).total).toBe(0);
   });
 
+  it("an account only seen tagged in a caption is 'not classified' until a person says what it is", async () => {
+    const lead = await newLead({ caption: "Shoot day with @the.agency and @later.brand #ad" });
+    const tagged = (l: O.OutreachLead, h: string) => l.links.find((x) => x.party.igHandle === h)!;
+    // The brand and the creator were named by a person; the tags are placeholders, not facts.
+    expect(lead.links.map((l) => `${l.party.igHandle}:${l.party.kindConfirmed}`).sort()).toEqual(["droolsindia:true", "later.brand:false", "someactor:true", "the.agency:false"]);
+    // Tags made in one go share a timestamp: their order must still be the same on every read.
+    const orderOf = async () => ((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).links.map((l) => l.party.igHandle).join();
+    expect(new Set(await Promise.all([orderOf(), orderOf(), orderOf(), orderOf()])).size).toBe(1);
+    const dir = async (kind: string) => ((await get(`/parties?kind=${kind}`)).body.data as O.Paged<O.OutreachPartyRow>).rows.map((r) => r.igHandle).sort();
+    expect(await dir("brand")).toEqual(["droolsindia"]);
+    expect(await dir("unclassified")).toEqual(["later.brand", "the.agency"]);
+
+    // Editing another field leaves it unclassified: nothing confirms a placeholder by accident.
+    const page = (await patch(`/parties/${tagged(lead, "the.agency").party.id}`, { website: "https://agency.example" })).body.data as O.OutreachPartyPage;
+    expect(page.party).toMatchObject({ kindConfirmed: false, website: "https://agency.example" });
+
+    // Saying what it is on the lead settles the party's kind.
+    const after = (await patch(`/leads/${lead.id}/parties/${tagged(lead, "the.agency").id}`, { role: "agency" })).body.data as O.OutreachLead;
+    expect(tagged(after, "the.agency").party).toMatchObject({ kind: "agency", kindConfirmed: true });
+    expect(await dir("agency")).toEqual(["the.agency"]);
+
+    // Naming a so-far-tagged account as the brand of another campaign settles it too.
+    const second = await post("/leads", { url: "https://www.instagram.com/someactor/reel/SECOND12345/", brandHandle: "@later.brand" });
+    expect(second.status).toBe(201);
+    expect(await dir("unclassified")).toEqual([]);
+    expect(await dir("brand")).toEqual(["droolsindia", "later.brand"]);
+    // …and a later tag never un-settles it or changes what it is.
+    await post("/leads", { url: "https://www.instagram.com/someactor/reel/THIRD123456/", caption: "With @the.agency again #ad" });
+    expect(await dir("agency")).toEqual(["the.agency"]);
+  });
+
   it("refuses a profile link as a campaign, and adds several links at once", async () => {
     const bad = await post("/leads", { url: "https://www.instagram.com/droolsindia/" });
     expect(bad.status).toBe(400);
@@ -457,6 +488,24 @@ describe("outreach", () => {
     expect(sent).toMatchObject({ status: "sent", sentByHand: true, sentBy: "Sales Person" });
     expect(((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).status).toBe("contacted");
     expect((await post(`/messages/${id}/mark-sent`, {})).status).toBe(409);
+  });
+
+  it("an Instagram DM goes to the account: a contact's name never greets it and no contact is stored", async () => {
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    const contact = { id: await withContact(lead, "rahul@drools.test") };
+    // By email the contact is greeted by name…
+    const email = (await post(`/leads/${lead.id}/variants`, { partyId, contactId: contact.id, channel: "email" })).body.data as O.VariantsResponse;
+    expect(email.variants[0].body.startsWith("Hi Rahul,\n\n")).toBe(true);
+    expect(email.to).toEqual({ address: "rahul@drools.test", handle: "droolsindia" });
+    // …but the same request for Instagram greets the brand: whoever runs @droolsindia reads it.
+    const dm = (await post(`/leads/${lead.id}/variants`, { partyId, contactId: contact.id, channel: "instagram_dm" })).body.data as O.VariantsResponse;
+    expect(dm.variants[0].body).toBe(PRD_MESSAGE);
+    expect(dm.variables.contact_name.value).toBeNull();
+    const saved = (await post(`/leads/${lead.id}/messages`, { partyId, contactId: contact.id, channel: "instagram_dm", body: PRD_MESSAGE })).body.data as O.OutreachMessageView;
+    expect(saved).toMatchObject({ contactId: null, contactName: null, toHandle: "droolsindia", toAddress: null });
+    const edited = (await patch(`/messages/${saved.id}`, { contactId: contact.id })).body.data as O.OutreachMessageView;
+    expect(edited.contactId).toBeNull();
   });
 
   it("logging a reply moves the lead on; an opt-out closes the address, the handle and the party", async () => {

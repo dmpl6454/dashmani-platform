@@ -15,12 +15,12 @@ import { dateToDay, istDay, istStart, loadSuppressions, logOutreachEvent, type S
 import { outreachConfig } from "./config";
 import { addSuppression } from "./parties.service";
 import { canApprove, getOutreachSettings } from "./settings";
-import { buildFacts, lintContext, messageChecks, messageViews, partyInclude, recentlySent, recipientTypeFor, type LinkLike, type MessageRow } from "./views";
+import { LINK_ORDER, buildFacts, lintContext, messageChecks, messageViews, partyInclude, recentlySent, recipientTypeFor, type LinkLike, type MessageRow } from "./views";
 
 const MAX_MESSAGES_PER_LEAD = 100;
 
 const leadForMessages = {
-  links: { include: { party: { include: partyInclude } } },
+  links: { orderBy: LINK_ORDER, include: { party: { include: partyInclude } } },
 } satisfies Prisma.OutreachCampaignInclude;
 type LeadRow = Prisma.OutreachCampaignGetPayload<{ include: typeof leadForMessages }>;
 
@@ -32,9 +32,15 @@ async function loadLead(leadId: string): Promise<LeadRow> {
 const linkLikes = (lead: LeadRow): LinkLike[] => lead.links.map((l) => ({ partyId: l.partyId, role: l.role, verified: l.verified, party: l.party }));
 const contactMap = (lead: LeadRow) => new Map(lead.links.flatMap((l) => l.party.contacts).map((c) => [c.id, { id: c.id, name: c.name, status: c.status, email: c.email }]));
 
-function recipient(lead: LeadRow, partyId: string, contactId: string | null | undefined) {
+/**
+ * Who a message goes to. ⚠️ A contact belongs to an EMAIL only: an Instagram message goes to the
+ * party's ACCOUNT and is read by whoever runs it, so a contact's name must never greet it ("Hi
+ * Rahul," in the brand's inbox). For a DM the contact is dropped, whatever the client sent.
+ */
+function recipient(lead: LeadRow, partyId: string, contactId: string | null | undefined, channel: O.Channel) {
   const link = lead.links.find((l) => l.partyId === partyId);
   if (!link) throw new AppError(400, "BAD_PARTY", "That party isn't part of this lead — add it to the lead first");
+  if (channel !== "email") return { link, contact: null };
   const contact = contactId ? link.party.contacts.find((c) => c.id === contactId) ?? null : null;
   if (contactId && !contact) throw new AppError(400, "BAD_CONTACT", "That contact doesn't belong to this party");
   return { link, contact };
@@ -43,7 +49,7 @@ function recipient(lead: LeadRow, partyId: string, contactId: string | null | un
 // ── Variations ────────────────────────────────────────────────────────────────────────────
 export async function getVariants(leadId: string, input: { partyId: string; contactId?: string | null; channel: O.Channel; ai?: boolean }): Promise<O.VariantsResponse> {
   const lead = await loadLead(leadId);
-  const { link, contact } = recipient(lead, input.partyId, input.contactId);
+  const { link, contact } = recipient(lead, input.partyId, input.contactId, input.channel);
   const [settings, suppress] = await Promise.all([getOutreachSettings(), loadSuppressions()]);
   const links = linkLikes(lead);
   const today = istDay(new Date());
@@ -135,7 +141,7 @@ async function viewOne(id: string): Promise<O.OutreachMessageView> {
 
 export async function createMessage(leadId: string, input: MessageInput, actorId: string): Promise<O.OutreachMessageView> {
   const lead = await loadLead(leadId);
-  const { link, contact } = recipient(lead, input.partyId, input.contactId);
+  const { link, contact } = recipient(lead, input.partyId, input.contactId, input.channel);
   if ((await prisma.outreachMessage.count({ where: { campaignId: leadId } })) >= MAX_MESSAGES_PER_LEAD) {
     throw new AppError(409, "TOO_MANY_MESSAGES", `A lead can hold at most ${MAX_MESSAGES_PER_LEAD} messages — delete old drafts first`);
   }
@@ -171,7 +177,7 @@ export async function updateMessage(id: string, input: { contactId?: string | nu
   if (input.subject !== undefined && cur.channel === "email") data.subject = input.subject ?? null;
   if (input.contactId !== undefined) {
     const lead = await loadLead(cur.campaignId);
-    const { contact } = recipient(lead, cur.partyId, input.contactId);
+    const { contact } = recipient(lead, cur.partyId, input.contactId, cur.channel as O.Channel);
     data.contactId = contact?.id ?? null;
     if (cur.channel === "email") data.toAddress = contact?.email ?? null;
   }

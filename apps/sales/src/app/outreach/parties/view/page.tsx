@@ -5,11 +5,11 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { errorSentence } from "@/lib/messages";
 import { fmtDate } from "@/lib/format";
-import { CLASSIFICATION_TONE, LEAD_STATUS_TONE, MESSAGE_STATUS_LABEL, MESSAGE_STATUS_TONE, OUTREACH, partyName, useOutreachSettings, useParty } from "@/lib/outreach";
-import { CHANNEL_LABEL, CLASSIFICATION_LABEL, LEAD_STATUS_LABEL, LINK_ROLE_LABEL, PARTY_KIND_LABEL } from "@dashmani/shared/src/outreach/types";
+import { CLASSIFICATION_TONE, LEAD_STATUS_TONE, MESSAGE_STATUS_LABEL, MESSAGE_STATUS_TONE, OUTREACH, partyName, readsPending, useOutreachSettings, useParty } from "@/lib/outreach";
+import { CHANNEL_LABEL, CLASSIFICATION_LABEL, LEAD_STATUS_LABEL, LINK_ROLE_LABEL, partyKindLabel } from "@dashmani/shared/src/outreach/types";
 import { Confirm, Empty, LoadError, Loading, PageHead } from "@/components/sales-ui";
 import { Check, OutreachTabs, Pill } from "@/components/outreach/ui";
-import { PartyPanel } from "@/components/outreach/party-panel";
+import { ContactRoleOptions, PartyPanel } from "@/components/outreach/party-panel";
 
 // One party: who it is, its contacts, every campaign it took part in, and who it works with
 // (the relationship map). Static export → ?id=.
@@ -24,7 +24,7 @@ function PartyView() {
   const [err, setErr] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const waiting = Boolean(data && (data.party.lookup?.state === "queued" || data.party.siteScan?.state === "queued"));
+  const waiting = Boolean(data && readsPending(cfg?.capabilities, [data.party.lookup], [data.party.siteScan]));
   if (waiting !== poll) setPoll(waiting);
 
   if (!id) return <Empty title="No party chosen." action={<Link href="/outreach/parties" className="btn">All parties</Link>} />;
@@ -48,14 +48,14 @@ function PartyView() {
 
   return (
     <>
-      <PageHead kicker={PARTY_KIND_LABEL[party.kind]} title={partyName(party)}>
+      <PageHead kicker={partyKindLabel(party)} title={partyName(party)}>
         {caps.canManage && !data.campaigns.length && <button type="button" className="btn btn-ghost" onClick={() => setConfirmDelete(true)}>Delete</button>}
       </PageHead>
       <OutreachTabs />
       {err && <p className="card p-3 mb-4 text-sm text-danger border-danger" role="alert">{err}</p>}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
         <div className="lg:col-span-2 grid grid-cols-1 gap-4 min-w-0">
-          <section className="card p-4 min-w-0"><PartyPanel party={party} caps={caps} onChanged={() => mutate()} linkToPage={false} /></section>
+          <section className="card p-4 min-w-0"><ContactRoleOptions /><PartyPanel party={party} caps={caps} onChanged={() => mutate()} linkToPage={false} /></section>
           <section className="card p-4 min-w-0" aria-labelledby="party-campaigns">
             <h2 id="party-campaigns" className="text-[11px] uppercase tracking-[0.12em] text-ink-3 font-bold mb-3">Campaigns ({data.campaigns.length})</h2>
             {data.campaigns.length ? (
@@ -93,7 +93,7 @@ function PartyView() {
                 {data.related.map((r) => (
                   <li key={r.id} className="flex flex-wrap items-baseline gap-x-2 min-w-0">
                     <Link href={`/outreach/parties/view?id=${r.id}`} className="font-bold hover:text-indigo-light break-words">{partyName(r)}</Link>
-                    <span className="text-xs text-ink-3">{PARTY_KIND_LABEL[r.kind]} · {r.campaigns} campaign{r.campaigns === 1 ? "" : "s"} together</span>
+                    <span className="text-xs text-ink-3">{partyKindLabel(r)} · {r.campaigns} campaign{r.campaigns === 1 ? "" : "s"} together</span>
                   </li>
                 ))}
               </ul>

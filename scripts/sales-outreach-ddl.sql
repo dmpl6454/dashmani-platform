@@ -24,6 +24,7 @@ SET LOCAL search_path = public;
 CREATE TABLE IF NOT EXISTS "outreach_parties" (
     "id" TEXT NOT NULL,
     "kind" VARCHAR(20) NOT NULL,
+    "kind_confirmed" BOOLEAN NOT NULL DEFAULT true,
     "display_name" VARCHAR(160),
     "name_verified" BOOLEAN NOT NULL DEFAULT false,
     "ig_handle" VARCHAR(30),

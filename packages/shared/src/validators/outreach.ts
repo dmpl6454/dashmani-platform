@@ -147,7 +147,20 @@ const contactFields = {
 export const outreachContactCreateSchema = z
   .object(contactFields)
   .refine((v) => v.email || v.phone || v.name, { message: "Add a name, an email or a phone number", path: ["email"] });
-export const outreachContactUpdateSchema = z.object(contactFields);
+/**
+ * ⚠️ Every field is OPTIONAL OUTERMOST: `optText` turns a missing value into null, so without the
+ * outer `.optional()` a one-field update ({ status: "verified" } from the Verify button) erased the
+ * contact's name, role, phone and source (review, 2026-12-02). Absent = unchanged; null = clear it.
+ */
+export const outreachContactUpdateSchema = z.object({
+  name: contactFields.name.optional(),
+  role: contactFields.role.optional(),
+  email: contactFields.email,
+  phone: contactFields.phone.optional(),
+  isDecisionMaker: contactFields.isDecisionMaker,
+  status: contactFields.status,
+  sourceUrl: contactFields.sourceUrl.optional(),
+});
 
 // ── Messages ──────────────────────────────────────────────────────────────────────────────
 export const outreachVariantsSchema = z.object({

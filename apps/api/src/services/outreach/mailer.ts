@@ -37,14 +37,19 @@ export type SendFailure =
   | { kind: "transport"; outage: "transport" | "auth" | "account" | "limit"; message: string }
   /** The server refused this address for good. */
   | { kind: "recipient"; message: string }
-  /** The server refused this message (a reply code). Not delivered; may be retried a few times. */
-  | { kind: "message"; message: string; permanent: boolean }
+  /** The server refused this message (a reply code). Not delivered; may be retried a few times.
+   *  `policy` = a 5.7.x / 4.7.x status (content or policy): several in a row mean the mailbox itself is refused. */
+  | { kind: "message"; message: string; permanent: boolean; policy?: boolean }
   /** It may have been delivered. Never retried automatically. */
   | { kind: "ambiguous"; message: string };
 
 export const SEND_TIMEOUT_MS = 30_000;
 /** Underlying socket errors that can only happen before a connection exists. */
 const PRE_CONNECT = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|getaddrinfo|connect E/i;
+/** An enhanced status about policy or content (5.7.x refused, 4.7.x deferred). */
+const POLICY_STATUS = /\b[45]\.7\.\d{1,3}\b/;
+/** Gmail's "Daily user sending limit exceeded": an outage of the mailbox, whatever the phase. */
+const DAILY_LIMIT_STATUS = /\b5\.4\.5\b/;
 
 export function classifySendFailure(err: unknown): SendFailure {
   const e = err as { code?: unknown; responseCode?: unknown; command?: unknown; message?: unknown };
@@ -61,6 +66,20 @@ export function classifySendFailure(err: unknown): SendFailure {
   }
   if (code === "ESOCKET" || code === "ECONNECTION") {
     return PRE_CONNECT.test(message) ? { kind: "transport", outage: "transport", message } : { kind: "ambiguous", message };
+  }
+  // ⚠️ A reply to THIS message or THIS recipient (RCPT TO / DATA) is about the message, even with a
+  // 5.7.x / 4.7.x policy status. Gmail's content block "552-5.7.0" is the common one. The pipeline's
+  // classifier reads any 5.7.x as "the account is refused", whatever the phase. For Outreach that
+  // sent the same email back to the head of the queue after every pause, so nothing else ever went
+  // out (review, 2026-12-02). 421 (the server is closing) and 5.4.5 (the daily limit) stay outages,
+  // and a refusal at MAIL FROM or AUTH is still about the mailbox. The worker pauses after several
+  // policy refusals in a row, which is what an account-wide block looks like.
+  const command = typeof e?.command === "string" ? e.command : "";
+  const reply = `${typeof (e as { response?: unknown })?.response === "string" ? (e as { response: string }).response : ""} ${message}`;
+  if (responseCode !== undefined && responseCode !== 421 && (command === "DATA" || command === "RCPT TO") && !DAILY_LIMIT_STATUS.test(reply)) {
+    const policy = POLICY_STATUS.test(reply);
+    if (command === "RCPT TO" && responseCode >= 500 && !policy) return { kind: "recipient", message };
+    return { kind: "message", message, permanent: responseCode >= 500, policy };
   }
   const known = classifySendError(err);
   if (known instanceof MailPermanentError) return { kind: "recipient", message };

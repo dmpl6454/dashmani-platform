@@ -167,6 +167,27 @@ describe("security audit 2026-10-28", () => {
       }
     });
 
+    it("judges IPv6 forms that carry an IPv4 address by that address, in any spelling", async () => {
+      // The URL parser rewrites [::ffff:127.0.0.1] as [::ffff:7f00:1]; the hex form must be caught too.
+      for (const ip of [
+        "::ffff:7f00:1", "::ffff:a9fe:a9fe", "::ffff:a00:5", "0:0:0:0:0:ffff:7f00:1", // IPv4-mapped
+        "::ffff:0:7f00:1", // IPv4-translated
+        "::7f00:1", "::127.0.0.1", // IPv4-compatible (deprecated)
+        "64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::1", // NAT64
+        "2002:7f00:1::", "2002:a00:5::1", // 6to4
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2", // Teredo
+        "2001:db8::1", "3fff::1", "100::1", "fec0::1", "::", "fe80::1%eth0",
+      ]) {
+        expect(isPublicAddress(ip), ip).toBe(false);
+      }
+      for (const ip of ["2606:4700::1111", "2a00:1450:4001:80b::200e", "::ffff:8.8.8.8", "::ffff:808:808", "64:ff9b::808:808", "2002:808:808::1"]) {
+        expect(isPublicAddress(ip), ip).toBe(true);
+      }
+      for (const u of ["http://[::ffff:127.0.0.1]/", "http://[::ffff:169.254.169.254]/latest/", "http://[::ffff:10.0.0.5]/", "http://[64:ff9b::a9fe:a9fe]/", "http://[2002:7f00:1::]/", "http://[::ffff:0:127.0.0.1]/"]) {
+        await expect(assertPublicHttpUrl(u), u).rejects.toThrow();
+      }
+    });
+
     it("refuses non-http schemes, odd ports and internal hosts", async () => {
       for (const u of ["file:///etc/passwd", "http://127.0.0.1/", "http://example.com:3000/", "http://169.254.169.254/latest", "http://[::1]/", "http://localhost/"]) {
         await expect(assertPublicHttpUrl(u), u).rejects.toThrow();

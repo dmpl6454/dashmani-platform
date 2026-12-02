@@ -6,7 +6,9 @@
 // (source_url), arrives as a CANDIDATE a person verifies, and mailboxes that are not for business
 // (careers, support, privacy, grievance, no-reply …) are left out.
 //
-// What it never does: follow links off the site, read anything robots.txt disallows, read a page
+// What it never does: follow links or redirects off the site, read anything robots.txt disallows
+// (each redirect hop is checked too), credit a link-in-bio service's or a marketplace's own
+// mailboxes to a party whose page is hosted there, read a page
 // behind a login, de-obfuscate an address its owner hid ("name [at] brand"), or guess a person's
 // name or an address pattern. Instagram and LinkedIn are never scraped.
 //
@@ -45,7 +47,34 @@ export interface SiteScanResult {
 }
 
 // ── robots.txt ────────────────────────────────────────────────────────────────────────────
-/** The rules that apply to us: our own group when the site names one, else the "*" group. */
+/**
+ * Does a robots.txt path pattern match a path (RFC 9309: `*` = any run of characters, a final `$`
+ * = the end of the path)? Each literal piece is found at its earliest place after the previous
+ * one, which is exact for `*`-only patterns and linear in the path (indexOf, no regex).
+ */
+export function robotsRuleMatches(pattern: string, path: string): boolean {
+  const anchored = pattern.endsWith("$");
+  const pieces = (anchored ? pattern.slice(0, -1) : pattern).split("*");
+  if (!path.startsWith(pieces[0])) return false;
+  let pos = pieces[0].length;
+  if (pieces.length === 1) return anchored ? path.length === pos : true;
+  for (let i = 1; i < pieces.length - 1; i++) {
+    if (!pieces[i]) continue;
+    const at = path.indexOf(pieces[i], pos);
+    if (at < 0) return false;
+    pos = at + pieces[i].length;
+  }
+  const last = pieces[pieces.length - 1];
+  if (anchored) return path.length - last.length >= pos && path.endsWith(last);
+  return !last || path.indexOf(last, pos) >= 0;
+}
+
+/**
+ * The rules that apply to us: our own group when the site names one, else the "*" group.
+ * ⚠️ Patterns are matched as written (robotsRuleMatches). Cutting a wildcard rule down to its
+ * prefix is only safe for Disallow: "Allow: /$" (home page only) became "Allow: /", tied with
+ * "Disallow: /" and, ties going to Allow, opened the whole site (review, 2026-12-02).
+ */
 export function parseRobots(text: string, agent = "digitalsukoonbot"): { allows(path: string): boolean } {
   const groups: Array<{ agents: string[]; rules: Array<{ allow: boolean; path: string }> }> = [];
   let cur: { agents: string[]; rules: Array<{ allow: boolean; path: string }> } | null = null;
@@ -66,20 +95,19 @@ export function parseRobots(text: string, agent = "digitalsukoonbot"): { allows(
       lastWasAgent = true;
     } else if ((key === "disallow" || key === "allow") && cur) {
       lastWasAgent = false;
-      // A wildcard rule is applied as its prefix up to the first "*": broader, so never less polite.
-      const star = value.indexOf("*");
-      const path = (star >= 0 ? value.slice(0, star) : value).replace(/\$$/, "");
+      // An empty rule says nothing ("Disallow:" = nothing is disallowed). Runs of "*" are one "*".
+      const path = value.replace(/\*{2,}/g, "*");
       if (path) cur.rules.push({ allow: key === "allow", path });
-      else if (key === "disallow") cur.rules.push({ allow: true, path: "/" }); // "Disallow:" = everything allowed
     } else lastWasAgent = false;
   }
   const mine = groups.filter((g) => g.agents.some((a) => a.length >= 3 && a !== "*" && agent.includes(a)));
   const rules = (mine.length ? mine : groups.filter((g) => g.agents.includes("*"))).flatMap((g) => g.rules);
   return {
     allows(path: string): boolean {
+      // The most specific (longest) matching rule decides; a tie goes to Allow (RFC 9309 §2.2.2).
       let best: { allow: boolean; path: string } | null = null;
       for (const r of rules) {
-        if (!path.startsWith(r.path)) continue;
+        if (!robotsRuleMatches(r.path, path)) continue;
         if (!best || r.path.length > best.path.length || (r.path.length === best.path.length && r.allow)) best = r;
       }
       return best ? best.allow : true;
@@ -185,8 +213,11 @@ export function extractPhones(html: string): string[] {
 
 const WANTED_PATH = ["contact", "about", "press", "media", "advertis", "partner", "reach", "connect", "team"];
 
-/** Same-site links that look like a contact / about / press page, in page order. */
-export function contactLinks(html: string, base: URL): string[] {
+/**
+ * Same-site links that look like a contact / about / press page, in page order. `under` keeps only
+ * links inside one part of the site (a party's own page on a site that isn't theirs).
+ */
+export function contactLinks(html: string, base: URL, under?: string | null): string[] {
   const out: string[] = [];
   const host = base.hostname.replace(/^www\./, "");
   for (const q of ['href="', "href='"]) {
@@ -200,6 +231,7 @@ export function contactLinks(html: string, base: URL): string[] {
       }
       if (u.protocol !== "http:" && u.protocol !== "https:") continue;
       if (u.hostname.replace(/^www\./, "") !== host) continue;
+      if (under && u.pathname !== under && !u.pathname.startsWith(`${under}/`)) continue;
       const path = u.pathname.toLowerCase();
       if (!WANTED_PATH.some((w) => path.includes(w))) continue;
       if (/\.(pdf|jpg|jpeg|png|gif|zip|mp4)$/i.test(path)) continue;
@@ -260,6 +292,20 @@ export function contactsInText(text: string | null | undefined, sourceUrl: strin
 
 const sleepFor = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/**
+ * Sites that host many people's pages: link-in-bio services and marketplaces. A website there with
+ * a path (beacons.ai/creatorx, nykaa.com/brands/x) is the party's page on SOMEONE ELSE'S site: only
+ * that part is read, and the host's own mailboxes (partnerships@beacons.ai) are never credited to
+ * the party. The bare domain (nykaa.com for Nykaa itself) is read normally.
+ */
+const SHARED_HOSTS = new Set([
+  "beacons.ai", "bio.link", "linkin.bio", "lnk.bio", "campsite.bio", "taplink.cc", "taplink.at", "solo.to", "msha.ke", "hoo.be", "stan.store", "linkr.bio",
+  "tap.bio", "flow.page", "allmylinks.com", "many.link", "koji.to", "withkoji.com", "bio.site", "komi.io", "snipfeed.co", "direct.me", "linkpop.com",
+  "milkshake.app", "linktr.ee", "sites.google.com", "amazon.in", "amazon.com", "flipkart.com", "myntra.com", "nykaa.com", "nykaafashion.com", "meesho.com",
+  "ajio.com", "tatacliq.com", "snapdeal.com", "jiomart.com", "purplle.com", "firstcry.com", "bigbasket.com", "blinkit.com", "swiggy.com", "zomato.com",
+]);
+const MAX_HOPS = 3;
+
 /** Read a party's own website for public business contacts. Never throws. */
 export async function scanSite(website: string, fetchText: FetchText = fetchPublicText, sleep: (ms: number) => Promise<void> = sleepFor, partyKind?: string | null): Promise<SiteScanResult> {
   let base: URL;
@@ -279,6 +325,40 @@ export async function scanSite(website: string, fetchText: FetchText = fetchPubl
     if (e instanceof BlockedUrlError) return { ok: false, pages: 0, contacts: [], note: "That address can't be read (it isn't a public website)." };
     return { ok: false, pages: 0, contacts: [], note: "The website couldn't be reached." };
   }
+
+  const bareHost = base.hostname.replace(/^www\./, "");
+  const sameSite = (u: URL) => u.hostname.replace(/^www\./, "") === bareHost;
+  const ownPath = base.pathname.replace(/\/+$/, "");
+  // On a shared host, only the party's own part of the site (see SHARED_HOSTS).
+  const under = SHARED_HOSTS.has(bareHost) && ownPath ? ownPath : null;
+  const hostsMailbox = (email: string) => {
+    const domain = email.slice(email.lastIndexOf("@") + 1);
+    return domain === bareHost || domain.endsWith(`.${bareHost}`);
+  };
+  /**
+   * One page, with each redirect judged here: a hop must stay on the site and be allowed by
+   * robots.txt. ⚠️ The fetcher used to follow redirects itself, so robots.txt was checked only for
+   * the path asked for, never for where it led (review, 2026-12-02).
+   */
+  const fetchPage = async (start: string): Promise<{ url: string; status: number; text: string } | "blocked" | null> => {
+    let url = start;
+    for (let hop = 0; ; hop++) {
+      const r = await fetchText(url, { timeoutMs: TIMEOUT_MS, maxBytes: PAGE_BYTES, headers, followRedirects: false });
+      if (!(r.status >= 300 && r.status < 400 && r.location)) return r;
+      if (hop >= MAX_HOPS) return null;
+      let next: URL;
+      try {
+        next = new URL(r.location, url);
+      } catch {
+        return null;
+      }
+      // A redirect to another site (a parked domain, a link-in-bio page) is not this party's website.
+      if ((next.protocol !== "http:" && next.protocol !== "https:") || !sameSite(next)) return null;
+      if (under && next.pathname !== under && !next.pathname.startsWith(`${under}/`)) return null;
+      if (!robots.allows(next.pathname || "/")) return "blocked";
+      url = `${next.protocol}//${next.host}${next.pathname || "/"}`;
+    }
+  };
 
   const queue: string[] = [`${base.protocol}//${base.host}${base.pathname || "/"}`];
   const visited = new Set<string>();
@@ -301,31 +381,35 @@ export async function scanSite(website: string, fetchText: FetchText = fetchPubl
       continue;
     }
     if (pages > 0) await sleep(PAUSE_MS);
-    let page: { url: string; status: number; text: string };
+    let page: { url: string; status: number; text: string } | "blocked" | null;
     try {
-      page = await fetchText(url, { timeoutMs: TIMEOUT_MS, maxBytes: PAGE_BYTES, headers });
+      page = await fetchPage(url);
     } catch {
       continue;
     }
+    if (page === "blocked") {
+      blocked++;
+      continue;
+    }
     pages++;
-    if (page.status < 200 || page.status >= 300 || !page.text) continue;
-    // A redirect to another site (a parked domain, a link-in-bio page) is not this party's website.
+    if (!page || page.status < 200 || page.status >= 300 || !page.text) continue;
     let landed: URL;
     try {
       landed = new URL(page.url);
     } catch {
       continue;
     }
-    if (landed.hostname.replace(/^www\./, "") !== base.hostname.replace(/^www\./, "")) continue;
+    if (!sameSite(landed)) continue;
     for (const email of extractEmails(page.text)) {
       if (found.has(email)) continue;
+      if (under && hostsMailbox(email)) continue;
       const c = classifyMailbox(email, partyKind);
       if (c) found.set(email, { email, phone: null, sourceUrl: page.url, role: c.role, decisionMaker: c.decisionMaker, score: c.score });
     }
     for (const p of extractPhones(page.text)) {
       if (phones.length < MAX_PHONES && !phones.some((x) => x.phone === p)) phones.push({ email: null, phone: p, sourceUrl: page.url, role: "Phone (website)", decisionMaker: false, score: 10 });
     }
-    if (pages === 1) for (const l of contactLinks(page.text, landed).slice(0, EXTRA_PAGES * 2)) if (!visited.has(l)) queue.push(l);
+    if (pages === 1) for (const l of contactLinks(page.text, landed, under).slice(0, EXTRA_PAGES * 2)) if (!visited.has(l)) queue.push(l);
   }
   const contacts = [...[...found.values()].sort((a, b) => b.score - a.score).slice(0, MAX_EMAILS), ...phones];
   if (!pages) return { ok: false, pages: 0, contacts: [], note: blocked ? "The site's robots.txt asks robots to stay out, so it was left alone." : "The website couldn't be reached." };

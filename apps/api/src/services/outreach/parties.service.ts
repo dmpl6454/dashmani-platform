@@ -3,8 +3,9 @@
 import { prisma, Prisma } from "@dashmani/db";
 import { outreach as O } from "@dashmani/shared";
 import { AppError } from "../../middleware/error-handler";
+import { hasPermission } from "../../middleware/rbac";
 import { likeLiteral } from "../../utils/like-literal";
-import { dateToDay, logOutreachEvent, queueJob, namesOf } from "./common";
+import { dateToDay, handleSuppressed, loadSuppressions, logOutreachEvent, queueJob, namesOf } from "./common";
 import { outreachConfig } from "./config";
 import { partyInclude, partyViews } from "./views";
 
@@ -91,7 +92,7 @@ export async function listParties(q: { kind?: string; q?: string; page?: number;
       ? { OR: [{ displayName: { contains: term, mode: "insensitive" } }, { igHandle: { contains: term.toLowerCase() } }, { website: { contains: term, mode: "insensitive" } }] }
       : {}),
   };
-  const [total, rows] = await Promise.all([
+  const [total, rows, suppress] = await Promise.all([
     prisma.outreachParty.count({ where }),
     prisma.outreachParty.findMany({
       where,
@@ -103,6 +104,7 @@ export async function listParties(q: { kind?: string; q?: string; page?: number;
         _count: { select: { contacts: true, links: true } },
       },
     }),
+    loadSuppressions(),
   ]);
   return {
     total,
@@ -110,7 +112,8 @@ export async function listParties(q: { kind?: string; q?: string; page?: number;
     pageSize,
     rows: rows.map((r) => ({
       id: r.id, kind: r.kind as O.PartyKind, kindConfirmed: r.kindConfirmed, displayName: r.displayName, nameVerified: r.nameVerified, igHandle: r.igHandle, website: r.website, category: r.category,
-      followers: r.followers, doNotContact: r.doNotContact, contacts: r._count.contacts, campaigns: r._count.links, updatedAt: r.updatedAt.toISOString(),
+      // The same rule as the party page: its own flag OR its handle on the do-not-contact list.
+      followers: r.followers, doNotContact: r.doNotContact || handleSuppressed(r.igHandle, suppress), contacts: r._count.contacts, campaigns: r._count.links, updatedAt: r.updatedAt.toISOString(),
     })),
   };
 }
@@ -239,14 +242,32 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
   if (input.category !== undefined) data.category = input.category ?? null;
   if (input.notes !== undefined) data.notes = input.notes ?? null;
   if (input.doNotContact !== undefined && input.doNotContact !== cur.doNotContact) {
+    // ⚠️ Taking a party OFF do-not-contact reopens every contact it has, so it is an approver's call,
+    // like removing an entry from the do-not-contact list (review, 2026-12-02). Marking one is anyone's.
+    if (!input.doNotContact && !(await hasPermission(actorId, "sales", "approve"))) {
+      throw new AppError(403, "CANNOT_LIFT_DO_NOT_CONTACT", "Only an admin can take a party off the do-not-contact list");
+    }
     data.doNotContact = input.doNotContact;
     data.doNotContactReason = input.doNotContact ? input.doNotContactReason ?? null : null;
     notes.push(input.doNotContact ? "marked do-not-contact" : "do-not-contact lifted");
   } else if (input.doNotContactReason !== undefined && cur.doNotContact) data.doNotContactReason = input.doNotContactReason ?? null;
 
   if (Object.keys(data).length) {
+    const ops: Prisma.PrismaPromise<unknown>[] = [prisma.outreachParty.update({ where: { id }, data })];
+    if (handleChanged) {
+      // A DM goes to the party's ACCOUNT. Drafts follow the new handle; an approved DM still points
+      // at the old account (and its text may name it), so it goes back to be read again.
+      const toHandle = input.igHandle ?? null;
+      ops.push(
+        prisma.outreachMessage.updateMany({ where: { partyId: id, channel: "instagram_dm", status: "draft" }, data: { toHandle } }),
+        prisma.outreachMessage.updateMany({
+          where: { partyId: id, channel: "instagram_dm", status: { in: ["approved", "failed"] } },
+          data: { status: "draft", toHandle, approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: "The party's Instagram handle changed, so it went back to a draft. Read it again before approving." },
+        }),
+      );
+    }
     try {
-      await prisma.outreachParty.update({ where: { id }, data });
+      await prisma.$transaction(ops);
     } catch (e) {
       if (isUnique(e)) throw new AppError(409, "HANDLE_TAKEN", "That Instagram handle already belongs to another party");
       throw e;
@@ -328,15 +349,25 @@ export async function updateContact(id: string, input: ContactInput, actorId: st
   if (input.sourceUrl !== undefined) data.sourceUrl = input.sourceUrl ?? null;
   const after = { name: input.name !== undefined ? input.name : cur.name, email: input.email !== undefined ? input.email : cur.email, phone: input.phone !== undefined ? input.phone : cur.phone };
   if (!after.name && !after.email && !after.phone) throw new AppError(400, "EMPTY_CONTACT", "A contact needs a name, an email or a phone number");
+  const ops: Prisma.PrismaPromise<unknown>[] = [prisma.outreachContact.update({ where: { id }, data })];
+  if (input.email !== undefined && (input.email ?? null) !== cur.email) {
+    // A message keeps a snapshot of who it goes to. Drafts follow the contact's new address.
+    // ⚠️ An email already APPROVED to the old address goes back to a draft, whether the address was
+    // changed or removed: the person who approved it approved a different recipient (review, 2026-12-02).
+    const toAddress = input.email ?? null;
+    ops.push(
+      prisma.outreachMessage.updateMany({ where: { contactId: id, channel: "email", status: "draft" }, data: { toAddress } }),
+      prisma.outreachMessage.updateMany({
+        where: { contactId: id, channel: "email", status: { in: ["approved", "failed"] } },
+        data: { status: "draft", toAddress, approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: "Its contact's address changed, so it went back to a draft. Read it again before approving." },
+      }),
+    );
+  }
   try {
-    await prisma.outreachContact.update({ where: { id }, data });
+    await prisma.$transaction(ops);
   } catch (e) {
     if (isUnique(e)) throw new AppError(409, "CONTACT_EXISTS", "This party already has a contact with that email");
     throw e;
-  }
-  // A draft keeps a snapshot of who it goes to: follow the contact's new address.
-  if (input.email !== undefined && (input.email ?? null) !== cur.email) {
-    await prisma.outreachMessage.updateMany({ where: { contactId: id, channel: "email", status: "draft" }, data: { toAddress: input.email ?? null } });
   }
   if (input.status !== undefined && input.status !== cur.status) await logOutreachEvent(prisma, { partyId: cur.partyId, actorId, action: "contact_updated", note: `${cur.email ?? cur.name ?? "contact"} → ${input.status}` });
   return getParty(cur.partyId);

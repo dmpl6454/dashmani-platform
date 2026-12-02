@@ -278,7 +278,12 @@ export interface OutreachPartyView {
   profileName: string | null;
   bio: string | null;
   profileFetchedAt: string | null;
+  /** Closed to outreach: its own flag OR its handle on the do-not-contact list. */
   doNotContact: boolean;
+  /** The party's own flag (what the "Never write to this party" box sets). */
+  doNotContactFlag: boolean;
+  /** Its Instagram handle is on the do-not-contact list (removed there, by an admin). */
+  handleSuppressed: boolean;
   doNotContactReason: string | null;
   notes: string | null;
   lookup: JobView | null;

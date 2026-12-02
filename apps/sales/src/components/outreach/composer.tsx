@@ -83,11 +83,12 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
 
   const lint = useMemo(
     () => lintMessage({ channel, subject, body }, {
+      campaignUrl: lead.url,
       approvedClaims: settings.approvedClaims,
       senderName: settings.senderName,
       parties: lead.links.map((l) => ({ name: l.party.displayName, nameVerified: l.party.nameVerified, handle: l.party.igHandle, linkVerified: l.verified, isRecipient: l.party.id === partyId })),
     }),
-    [channel, subject, body, settings, lead.links, partyId],
+    [channel, subject, body, settings, lead.links, lead.url, partyId],
   );
 
   async function save() {

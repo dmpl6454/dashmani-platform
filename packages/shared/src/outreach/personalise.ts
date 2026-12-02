@@ -19,7 +19,7 @@
 //
 // ⚠️ Every scan is linear with bounded look-ahead, and there is no regex lookbehind.
 
-import { extractMentions } from "./handles";
+import { extractMentions, parseCampaignUrl } from "./handles";
 import {
   OUTREACH_LIMITS,
   type Channel,
@@ -372,10 +372,32 @@ export function claimsIn(textIn: string): string[] {
   return out;
 }
 
-/** Rule 10: a claim is fine when it is (part of) a claim an admin approved in Settings. */
+const isDigitOrSep = (c: number) => (c >= 48 && c <= 57) || c === 44 || c === 46; // 0-9 , .
+const isAlnumLower = (c: number) => (c >= 48 && c <= 57) || (c >= 97 && c <= 122);
+/**
+ * `claim` appears in `approved` as a whole claim: not the tail of a bigger number before it
+ * ("50 million" inside "250 million", "5 million" inside "2.5 million") and not the start of a
+ * longer word after it.
+ */
+function claimIn(approved: string, claim: string): boolean {
+  if (!claim) return false;
+  for (let from = 0; ; ) {
+    const i = approved.indexOf(claim, from);
+    if (i < 0) return false;
+    const end = i + claim.length;
+    if ((i === 0 || !isDigitOrSep(approved.charCodeAt(i - 1))) && (end >= approved.length || !isAlnumLower(approved.charCodeAt(end)))) return true;
+    from = i + 1;
+  }
+}
+
+/**
+ * Rule 10: a claim is fine when it is (part of) a claim an admin approved in Settings.
+ * ⚠️ Matched at number and word boundaries: a plain substring test passed "50 million followers"
+ * because "250 million followers" was approved (review, 2026-12-02).
+ */
 export function unapprovedClaims(textIn: string, approved: readonly string[]): string[] {
   const ok = approved.map(normalise).filter(Boolean);
-  return claimsIn(textIn).filter((c) => !ok.some((a) => a.includes(normalise(c))));
+  return claimsIn(textIn).filter((c) => !ok.some((a) => claimIn(a, normalise(c))));
 }
 
 const PLACEHOLDERS = [
@@ -422,7 +444,11 @@ export interface LintContext {
   senderName: string;
   /** Every party linked to the campaign, whatever its role. */
   parties: readonly LintParty[];
+  /** The campaign's own post. When given, a link to any OTHER Instagram / Facebook post is an error. */
+  campaignUrl?: string | null;
 }
+
+const URL_IN_TEXT = /(?:https?:\/\/|www\.)[^\s<>"']{3,300}/gi;
 
 /**
  * Check a message as it would be sent. Errors block approval; each warning must be acknowledged
@@ -461,15 +487,30 @@ export function lintMessage(m: { channel: Channel; subject?: string | null; body
     if (unverified.has(h)) errors.push({ code: "UNVERIFIED_HANDLE", message: `@${h} is named, but its link to this campaign isn't verified.` });
     else if (!known.has(h)) warnings.push({ code: "UNKNOWN_HANDLE", message: `@${h} isn't linked to this campaign.` });
   }
+  // ⚠️ Verified facts only: a name is used once a person ticked "This is the real name". Typed by
+  // hand before that, it is an ERROR (it was a warning an approver could tick past; review,
+  // 2026-12-02). The fix is one click on the party: Verify name.
   for (const p of ctx.parties) {
     const name = p.name?.trim();
     if (!name || name.length < 3 || p.isRecipient) continue;
     if (!containsWord(lower, name.toLowerCase())) continue;
     if (!p.linkVerified) errors.push({ code: "UNVERIFIED_LINK", message: `${name} is named, but its link to this campaign isn't verified.` });
-    else if (!p.nameVerified) warnings.push({ code: "UNVERIFIED_NAME", message: `“${name}” is used as a name, but the name isn't verified.` });
+    else if (!p.nameVerified) errors.push({ code: "UNVERIFIED_NAME", message: `“${name}” is used as a name, but nobody has verified it. Verify the name on the party first.` });
   }
   if (recipient?.name && !recipient.nameVerified && recipient.name.trim().length >= 3 && containsWord(lower, recipient.name.trim().toLowerCase())) {
-    warnings.push({ code: "UNVERIFIED_NAME", message: `“${recipient.name.trim()}” is used as a name, but the name isn't verified.` });
+    errors.push({ code: "UNVERIFIED_NAME", message: `“${recipient.name.trim()}” is used as a name, but nobody has verified it. Verify the name on the party first.` });
+  }
+  // A link to another Instagram / Facebook post is a different campaign (a pasted wrong link).
+  // Other links (our own site, a profile) are left to the approver, who reads every message.
+  if (ctx.campaignUrl !== undefined) {
+    const own = ctx.campaignUrl ? parseCampaignUrl(ctx.campaignUrl).postKey : null;
+    for (const m of all.slice(0, 8000).matchAll(URL_IN_TEXT)) {
+      const raw = m[0].replace(/[).,;!?]+$/, "");
+      const p = parseCampaignUrl(raw);
+      if (p.ok && (p.platform === "instagram" || p.platform === "facebook") && p.postKey && p.postKey !== own) {
+        errors.push({ code: "OTHER_POST", message: `It links to another post (${raw.slice(0, 80)}). Link only to this campaign's post.` });
+      }
+    }
   }
 
   const opener = genericOpener(body);

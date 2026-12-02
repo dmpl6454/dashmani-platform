@@ -41,6 +41,14 @@ type Call = { path: string; fields: string; label: string };
 const recent = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
 const ACCOUNTS: Record<string, { id: string; name: string; bio: string; followers: number; website?: string; media: Array<Record<string, unknown>> }> = {
   droolsindia: { id: "IG-DROOLS", name: "Drools India 🐾", bio: "Real nutrition. Collabs: collabs@drools.test | support@drools.test", followers: 250_000, website: "https://www.drools.test/", media: [] },
+  busyactor: {
+    id: "IG-BUSY", name: "Busy Actor", bio: "Actor.", followers: 900_000,
+    media: [
+      { id: "b3", permalink: "https://www.instagram.com/reel/BUSYPAID003/", caption: "Third with @brandthree #ad", media_product_type: "REELS", timestamp: recent(1) },
+      { id: "b2", permalink: "https://www.instagram.com/reel/BUSYPAID002/", caption: "Second with @brandtwo #ad", media_product_type: "REELS", timestamp: recent(2) },
+      { id: "b1", permalink: "https://www.instagram.com/reel/BUSYPAID001/", caption: "First with @brandone #ad", media_product_type: "REELS", timestamp: recent(3) },
+    ],
+  },
   someactor: {
     id: "IG-ACTOR", name: "Some Actor", bio: "Actor.", followers: 4_000_000,
     media: [
@@ -94,7 +102,7 @@ describe("outreach", () => {
   let salesId: string;
   const calls: Call[] = [];
   const mails: OutreachMail[] = [];
-  let mailMode: "ok" | "refused" | "auth" | "ambiguous" | "temporary" = "ok";
+  let mailMode: "ok" | "refused" | "auth" | "ambiguous" | "temporary" | "content" | "rcptPolicy" = "ok";
 
   const get = (path: string, t = salesToken) => request(app).get(`${BASE}${path}`).set(auth(t));
   const post = (path: string, body: unknown = {}, t = salesToken) => request(app).post(`${BASE}${path}`).set(auth(t)).send(body as object);
@@ -134,6 +142,9 @@ describe("outreach", () => {
         if (mailMode === "auth") throw Object.assign(new Error("Invalid login: 535 5.7.8"), { code: "EAUTH", command: "AUTH PLAIN", responseCode: 535 });
         if (mailMode === "ambiguous") throw Object.assign(new Error("Timeout"), { code: "ETIMEDOUT" });
         if (mailMode === "temporary") throw Object.assign(new Error("451 4.3.0 try again"), { code: "EMESSAGE", command: "DATA", responseCode: 451 });
+        // Gmail's content block, and a recipient domain's policy refusal: about THIS message, not the mailbox.
+        if (mailMode === "content") throw Object.assign(new Error("Message failed: 552-5.7.0 This message was blocked because its content presents a potential security issue"), { code: "EMESSAGE", command: "DATA", responseCode: 552, response: "552-5.7.0 This message was blocked because its content presents a potential security issue" });
+        if (mailMode === "rcptPolicy") throw Object.assign(new Error("Recipient command failed: 550 5.7.1 Recipient address rejected: Access denied"), { code: "EENVELOPE", command: "RCPT TO", responseCode: 550, response: "550 5.7.1 Recipient address rejected: Access denied" });
         mails.push(m);
         return { messageId: `<${mails.length}@outreach.test>` };
       },
@@ -444,10 +455,30 @@ describe("outreach", () => {
     emailOn();
     const { lead, messageId, contactId } = await approvedEmail("old@drools.test");
     const mine = async () => ((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).messages.find((m) => m.id === messageId)!;
-    // The address changed: the approved email still holds the old one, so it now fails its checks.
+    // The address changed: the approved email goes back to a draft to the new address, to be read again.
     expect((await patch(`/contacts/${contactId}`, { email: "new@drools.test" })).status).toBe(200);
+    const moved = await mine();
+    expect(moved).toMatchObject({ status: "draft", toAddress: "new@drools.test" });
+    expect(moved.lastError).toMatch(/address changed/);
+    // An approval that still holds an old address (it raced the change) fails its checks, and the sender holds it back.
+    await prisma.outreachMessage.update({ where: { id: messageId }, data: { status: "approved", approvedAt: new Date(), nextAttemptAt: new Date(), toAddress: "old@drools.test" } });
     expect((await mine()).lint.errors.map((e) => e.code)).toContain("CONTACT_CHANGED");
+    expect((await runOutreachEmailTick({ now: () => nextWeekdayAt(12) })).sent).toBe(0);
+    expect((await mine()).status).toBe("draft");
+    // Its address removed: an approved email to it can't go out either.
+    await prisma.outreachMessage.update({ where: { id: messageId }, data: { status: "approved", approvedAt: new Date(), nextAttemptAt: new Date(), toAddress: "new@drools.test" } });
+    await prisma.outreachContact.update({ where: { id: contactId }, data: { email: null } });
+    expect((await mine()).lint.errors.map((e) => e.code)).toContain("CONTACT_CHANGED");
+    __resetOutreachEmailWorker();
+    expect((await runOutreachEmailTick({ now: () => nextWeekdayAt(12) })).sent).toBe(0);
+    expect((await mine()).status).toBe("draft");
+    // Clearing the address through the API takes an approval back by itself.
+    await prisma.outreachContact.update({ where: { id: contactId }, data: { email: "new@drools.test" } });
+    await prisma.outreachMessage.update({ where: { id: messageId }, data: { status: "approved", approvedAt: new Date(), nextAttemptAt: new Date(), toAddress: "new@drools.test" } });
+    expect((await patch(`/contacts/${contactId}`, { email: null })).status).toBe(200);
+    expect(await mine()).toMatchObject({ status: "draft", toAddress: null });
     // The contact is removed: the approval is taken back and nothing is sent.
+    await prisma.outreachMessage.update({ where: { id: messageId }, data: { status: "approved", approvedAt: new Date(), nextAttemptAt: new Date(), toAddress: "old@drools.test" } });
     expect((await del(`/contacts/${contactId}`)).status).toBe(200);
     const after = await mine();
     expect(after).toMatchObject({ status: "draft", toAddress: null, contactId: null });
@@ -504,28 +535,94 @@ describe("outreach", () => {
     mailMode = "auth";
     const paused = await runOutreachEmailTick({ now: () => noon });
     expect(paused.hold).toMatch(/refused the login/);
-    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } }))).toMatchObject({ status: "approved", attempts: 0 });
+    const kept = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    expect(kept).toMatchObject({ status: "approved", attempts: 0 });
+    // It is due again when the pause ends (15 minutes for a login failure).
+    expect(kept.nextAttemptAt!.getTime()).toBe(noon.getTime() + 15 * 60_000);
     mailMode = "ok";
     // Still paused 5 minutes later; it resumes after the pause.
     expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 5 * 60_000) })).sent).toBe(0);
 
     __resetOutreachEmailWorker();
+    const later = new Date(noon.getTime() + 16 * 60_000);
     mailMode = "temporary";
-    await runOutreachEmailTick({ now: () => noon });
+    await runOutreachEmailTick({ now: () => later });
     const retry = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
     expect(retry).toMatchObject({ status: "approved", attempts: 1 });
-    expect(retry.nextAttemptAt!.getTime()).toBe(noon.getTime() + 5 * 60_000);
+    expect(retry.nextAttemptAt!.getTime()).toBe(later.getTime() + 5 * 60_000);
     // Not yet due.
-    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 60_000) })).sent).toBe(0);
+    expect((await runOutreachEmailTick({ now: () => new Date(later.getTime() + 60_000) })).sent).toBe(0);
 
     mailMode = "refused";
-    await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 6 * 60_000) });
+    await runOutreachEmailTick({ now: () => new Date(later.getTime() + 6 * 60_000) });
     const refused = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
     expect(refused.status).toBe("failed");
     expect(refused.lastError).toMatch(/refused this address/);
     expect((await prisma.outreachContact.findUniqueOrThrow({ where: { id: contactId } })).status).toBe("invalid");
     // Sending it again is refused while the address is marked invalid.
     expect((await post(`/messages/${messageId}/retry`, {}, adminToken)).status).toBe(422);
+  });
+
+  it("a mail server refusing one message never holds back the rest of the queue", async () => {
+    emailOn();
+    const first = await approvedEmail();
+    const second = await approvedEmail("b@other.test", { url: "https://www.instagram.com/reel/SECOND00001/" });
+    const noon = nextWeekdayAt(12);
+    // 552 5.7.0 at DATA is a refusal of THIS email: it fails, and the mailbox is not paused.
+    mailMode = "content";
+    const r = await runOutreachEmailTick({ now: () => noon });
+    expect(r.hold).toBeNull();
+    const refused = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: first.messageId } });
+    expect(refused.status).toBe("failed");
+    expect(refused.lastError).toMatch(/didn't accept it: .*5\.7\.0/);
+    // The contact is fine: only the message was refused.
+    expect((await prisma.outreachContact.findUniqueOrThrow({ where: { id: first.contactId } })).status).not.toBe("invalid");
+    mailMode = "ok";
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 5 * 60_000) })).sent).toBe(1);
+    expect(mails.map((m) => m.to)).toEqual(["b@other.test"]);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: second.messageId } })).status).toBe("sent");
+
+    // A recipient domain's 550 5.7.1 at RCPT TO fails that email without calling the address invalid.
+    const third = await approvedEmail("c@third.test", { url: "https://www.instagram.com/reel/THIRD000001/" });
+    mailMode = "rcptPolicy";
+    await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 10 * 60_000) });
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: third.messageId } })).status).toBe("failed");
+    expect((await prisma.outreachContact.findUniqueOrThrow({ where: { id: third.contactId } })).status).not.toBe("invalid");
+  });
+
+  it("three policy refusals in a row pause sending instead of failing the whole queue", async () => {
+    emailOn();
+    const ids: string[] = [];
+    for (const [i, url] of ["ONE00000001", "TWO00000001", "THR00000001", "FOU00000001"].entries()) {
+      ids.push((await approvedEmail(`p${i}@x${i}.test`, { url: `https://www.instagram.com/reel/${url}/` })).messageId);
+    }
+    const noon = nextWeekdayAt(12);
+    mailMode = "content";
+    for (let i = 0; i < 3; i++) await runOutreachEmailTick({ now: () => new Date(noon.getTime() + i * 5 * 60_000) });
+    const after = await prisma.outreachMessage.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } });
+    const status = (id: string) => after.find((m) => m.id === id)!.status;
+    expect([status(ids[0]), status(ids[1])]).toEqual(["failed", "failed"]);
+    // The third went back to waiting, and the fourth was never tried.
+    expect([status(ids[2]), status(ids[3])]).toEqual(["approved", "approved"]);
+    const held = await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 15 * 60_000) });
+    expect(held.hold).toMatch(/refused the last 3 emails/);
+    expect(held.sent).toBe(0);
+  });
+
+  it("an outage pauses sending, and the email that met it waits behind the others", async () => {
+    emailOn();
+    const a = await approvedEmail();
+    const b = await approvedEmail("b@other.test", { url: "https://www.instagram.com/reel/SECOND00001/" });
+    const noon = nextWeekdayAt(12);
+    mailMode = "auth";
+    await runOutreachEmailTick({ now: () => noon });
+    expect(await prisma.outreachMessage.findUniqueOrThrow({ where: { id: a.messageId } })).toMatchObject({ status: "approved", attempts: 0 });
+    mailMode = "ok";
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 16 * 60_000) })).sent).toBe(1);
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 21 * 60_000) })).sent).toBe(1);
+    // The other approved email went first; the one that met the outage went next.
+    expect(mails.map((m) => m.to)).toEqual(["b@other.test", "marketing@drools.test"]);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: b.messageId } })).status).toBe("sent");
   });
 
   it("an email that may have gone out is never sent again by itself", async () => {
@@ -552,6 +649,27 @@ describe("outreach", () => {
     // A person checks, then sends it again on purpose.
     expect((await post(`/messages/${two.messageId}/retry`, {})).status).toBe(403);
     expect(((await post(`/messages/${two.messageId}/retry`, {}, adminToken)).body.data as O.OutreachMessageView).status).toBe("approved");
+  });
+
+  it("an email that may have gone out counts as sent for every duplicate check, and its lead can't be deleted", async () => {
+    emailOn();
+    const { lead, messageId, contactId } = await approvedEmail("rahul@drools.test");
+    const noon = nextWeekdayAt(12);
+    mailMode = "ambiguous";
+    await runOutreachEmailTick({ now: () => noon });
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).status).toBe("failed");
+    // The lead keeps the only record that this address may have been written to.
+    expect((await del(`/leads/${lead.id}`)).status).toBe(409);
+    // A second email to the address carries the "already emailed" warning…
+    const m = await post(`/leads/${lead.id}/messages`, { partyId: brandOf(lead).party.id, contactId, channel: "email", subject: "Your Drools placement on 19 Jan", body: "Hi Rahul,\n\nWe saw your Drools placement on 19 Jan, and liked it.\n\nKapil" });
+    const view = m.body.data as O.OutreachMessageView;
+    expect(view.lint.warnings.map((w) => w.code)).toContain("RECENTLY_CONTACTED");
+    // …and if it is approved past that unseen, the sender holds it back for a person to read again.
+    await prisma.outreachMessage.update({ where: { id: view.id }, data: { status: "approved", approvedAt: new Date(), nextAttemptAt: new Date(), ackWarnings: [] } });
+    mailMode = "ok";
+    await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 10 * 60_000) });
+    expect(mails).toHaveLength(0);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: view.id } })).status).toBe("draft");
   });
 
   // ── Instagram DMs, replies, opt-outs ──────────────────────────────────────────────────
@@ -589,6 +707,65 @@ describe("outreach", () => {
     expect(saved).toMatchObject({ contactId: null, contactName: null, toHandle: "droolsindia", toAddress: null });
     const edited = (await patch(`/messages/${saved.id}`, { contactId: contact.id })).body.data as O.OutreachMessageView;
     expect(edited.contactId).toBeNull();
+  });
+
+  it("a partial update to a contact keeps every field it didn't send", async () => {
+    const lead = await newLead();
+    const r = await post(`/parties/${brandOf(lead).party.id}/contacts`, { name: "Rahul Sharma", role: "Marketing head", email: "rahul@drools.test", phone: "+91 98200 00000", sourceUrl: "https://drools.test/contact", status: "candidate" });
+    const id = (r.body.data as O.OutreachPartyPage).party.contacts[0].id;
+    // The portal's Verify, Wrong and ★ buttons send one field each.
+    for (const body of [{ status: "verified" }, { isDecisionMaker: true }, { status: "invalid" }]) expect((await patch(`/contacts/${id}`, body)).status).toBe(200);
+    expect(await prisma.outreachContact.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      name: "Rahul Sharma", role: "Marketing head", email: "rahul@drools.test", phone: "+91 98200 00000", sourceUrl: "https://drools.test/contact", status: "invalid", isDecisionMaker: true,
+    });
+    // Clearing a field is still possible by sending null.
+    expect((await patch(`/contacts/${id}`, { phone: null })).status).toBe(200);
+    expect((await prisma.outreachContact.findUniqueOrThrow({ where: { id } })).phone).toBeNull();
+  });
+
+  it("a DM follows its party's handle: drafts take the new one, an approved DM goes back to a draft", async () => {
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    const draft = (await post(`/leads/${lead.id}/messages`, { partyId, channel: "instagram_dm", body: PRD_MESSAGE })).body.data as O.OutreachMessageView;
+    const sent = (await post(`/leads/${lead.id}/messages`, { partyId, channel: "instagram_dm", body: PRD_MESSAGE })).body.data as O.OutreachMessageView;
+    expect((await approve(sent.id, {}, adminToken)).status).toBe(200);
+    const mine = async (id: string) => ((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).messages.find((m) => m.id === id)!;
+    // An approval that still points at the old account (it raced the change) can't be copied or opened.
+    await prisma.outreachParty.update({ where: { id: partyId }, data: { igHandle: "droolsofficial" } });
+    expect((await mine(sent.id)).lint.errors.map((e) => e.code)).toContain("HANDLE_CHANGED");
+    await prisma.outreachParty.update({ where: { id: partyId }, data: { igHandle: "droolsindia" } });
+    // Changed through the API: the draft follows, and the approved DM goes back to be read again.
+    expect((await patch(`/parties/${partyId}`, { igHandle: "droolsofficial" })).status).toBe(200);
+    expect((await mine(draft.id)).toHandle).toBe("droolsofficial");
+    const back = await mine(sent.id);
+    expect(back).toMatchObject({ status: "draft", toHandle: "droolsofficial" });
+    expect(back.lastError).toMatch(/handle changed/);
+  });
+
+  it("a handle on the do-not-contact list stops every message to that party, emails included", async () => {
+    emailOn();
+    const { lead, messageId } = await approvedEmail();
+    expect((await post("/suppressions", { kind: "handle", value: "droolsindia", reason: "Their agent asked us to stop" })).status).toBe(201);
+    const view = ((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).messages.find((m) => m.id === messageId)!;
+    expect(view.lint.errors.map((e) => e.code)).toContain("DO_NOT_CONTACT");
+    expect((await runOutreachEmailTick({ now: () => nextWeekdayAt(12) })).sent).toBe(0);
+    expect(mails).toHaveLength(0);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).status).toBe("cancelled");
+    // A new email to another contact of the same party can't be approved.
+    const other = await withContact(lead, "pr@drools.test");
+    const m = await post(`/leads/${lead.id}/messages`, { partyId: brandOf(lead).party.id, contactId: other, channel: "email", subject: "Your Drools placement on 19 Jan", body: "Hi Rahul,\n\nWe saw your Drools placement on 19 Jan.\n\nKapil" });
+    expect((await approve(m.body.data.id, {}, adminToken)).status).toBe(422);
+  });
+
+  it("only an approver can take a party off the do-not-contact list", async () => {
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    expect((await patch(`/parties/${partyId}`, { doNotContact: true, doNotContactReason: "Asked not to be contacted" })).status).toBe(200);
+    const lift = await patch(`/parties/${partyId}`, { doNotContact: false });
+    expect(lift.status).toBe(403);
+    expect((await prisma.outreachParty.findUniqueOrThrow({ where: { id: partyId } })).doNotContact).toBe(true);
+    expect((await patch(`/parties/${partyId}`, { doNotContact: false }, adminToken)).status).toBe(200);
+    expect((await prisma.outreachParty.findUniqueOrThrow({ where: { id: partyId } })).doNotContact).toBe(false);
   });
 
   it("logging a reply moves the lead on; an opt-out closes the address, the handle and the party", async () => {
@@ -707,6 +884,47 @@ describe("outreach", () => {
     await post(`/watch/${rows[1].id}/scan`);
     await tick();
     expect(((await get("/leads")).body.data as O.Paged<O.OutreachLeadRow>).total).toBe(1);
+  });
+
+  it("the watchlist never skips a post: past the per-scan cap, the next scan carries on where it stopped", async () => {
+    vi.stubEnv("OUTREACH_WATCH_MAX_LEADS", "1");
+    expect((await post("/watch", { igHandle: "busyactor" })).status).toBe(201);
+    const total = async () => ((await get("/leads")).body.data as O.Paged<O.OutreachLeadRow>).total;
+    await tick();
+    expect(await total()).toBe(1);
+    const id = ((await get("/watch")).body.data.rows as O.OutreachWatchRow[])[0].id;
+    for (let i = 0; i < 3; i++) {
+      await post(`/watch/${id}/scan`);
+      await tick();
+    }
+    const urls = ((await get("/leads")).body.data as O.Paged<O.OutreachLeadRow>).rows.map((r) => r.url).sort();
+    expect(urls).toEqual(["https://www.instagram.com/reel/BUSYPAID001/", "https://www.instagram.com/reel/BUSYPAID002/", "https://www.instagram.com/reel/BUSYPAID003/"]);
+  });
+
+  it("a lookup that finishes after the handle changed writes nothing about the old account, and the new one is read", async () => {
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    const inner = fakeGraph(calls);
+    let changed = false;
+    // While Meta is answering for @droolsindia, a person corrects the handle to @busyactor.
+    const graph = (async (...args: Parameters<GraphFn>) => {
+      const r = await inner(...args);
+      if (!changed && String(args[1].fields ?? "").includes("username(droolsindia)") && !String(args[1].fields ?? "").includes("media.limit")) {
+        changed = true;
+        expect((await patch(`/parties/${partyId}`, { igHandle: "busyactor" })).status).toBe(200);
+      }
+      return r;
+    }) as GraphFn;
+    await runOutreachDiscoveryTick({ graph, fetchText: fakeSite([]), sleep: async () => {} });
+    expect(changed).toBe(true);
+    const after = await prisma.outreachParty.findUniqueOrThrow({ where: { id: partyId }, include: { contacts: true } });
+    // Nothing from @droolsindia's profile landed on the party that is now @busyactor…
+    expect(after.followers).not.toBe(250_000);
+    expect(after.contacts.map((c) => c.email)).not.toContain("collabs@drools.test");
+    // …and the new handle is still waiting to be read: the old run did not mark it done.
+    expect((await prisma.outreachJob.findUniqueOrThrow({ where: { kind_refId: { kind: "profile", refId: partyId } } })).state).toBe("queued");
+    await runOutreachDiscoveryTick({ graph: inner, fetchText: fakeSite([]), sleep: async () => {} });
+    expect((await prisma.outreachParty.findUniqueOrThrow({ where: { id: partyId } })).followers).toBe(900_000);
   });
 
   it("Meta's branded content search confirms a partnership, only when switched on", async () => {

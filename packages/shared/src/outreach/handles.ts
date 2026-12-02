@@ -152,6 +152,12 @@ export function parseCampaignUrl(raw: string | null | undefined): ParsedCampaign
   return { ok: true, platform: "other", url: `${u.protocol}//${u.host}${u.pathname}${u.search}`.slice(0, 2000), postKey: key, ownerHandle: null, reason: null };
 }
 
+/** Hosts that are a profile on someone else's network, never a party's own website. */
+const NOT_A_WEBSITE = [
+  "instagram.com", "facebook.com", "fb.com", "fb.me", "linktr.ee", "youtube.com", "youtu.be", "x.com", "twitter.com", "wa.me", "whatsapp.com", "t.me", "bit.ly",
+  "linkedin.com", "lnkd.in", "tiktok.com", "threads.net", "snapchat.com", "pinterest.com", "pin.it",
+];
+
 /** A website as typed ("drools.com", "https://www.drools.com/in/") → "https://www.drools.com/in". Null when it isn't one. */
 export function normalizeWebsite(raw: string | null | undefined): string | null {
   const s = (raw ?? "").trim();
@@ -166,9 +172,10 @@ export function normalizeWebsite(raw: string | null | undefined): string | null 
   if (u.username || u.password) return null;
   const host = u.hostname.toLowerCase();
   if (!host.includes(".") || host.endsWith(".")) return null;
-  // A social profile is not the party's own website.
+  // A social profile is not the party's own website — and LinkedIn and Instagram are never read
+  // (subdomains too: m.facebook.com, in.linkedin.com).
   const bare = host.replace(/^www\./, "");
-  if (["instagram.com", "facebook.com", "linktr.ee", "youtube.com", "x.com", "twitter.com", "wa.me", "t.me", "bit.ly"].includes(bare)) return null;
+  if (NOT_A_WEBSITE.some((d) => bare === d || bare.endsWith(`.${d}`))) return null;
   const path = u.pathname.replace(/\/+$/, "");
   return `${u.protocol}//${host}${u.port ? `:${u.port}` : ""}${path}`.slice(0, 300);
 }

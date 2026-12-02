@@ -58,11 +58,12 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
   const type = recipientTypeFor(link);
   const to = { address: input.channel === "email" ? contact?.email ?? null : null, handle: link.party.igHandle };
   const [recent, queued] = await Promise.all([recentlySent([to.address], settings.email.repeatDays), queuedTo([to.address])]);
-  const ctx = lintContext(links, input.partyId, settings);
+  const ctx = lintContext(links, input.partyId, settings, lead.url);
   const check = (subject: string | null, body: string) =>
     messageChecks({ channel: input.channel, subject, body, toAddress: to.address, toHandle: to.handle }, ctx, {
       suppress,
       partyDoNotContact: link.party.doNotContact,
+      partyHandle: link.party.igHandle,
       contact: contact ? { status: contact.status, email: contact.email } : null,
       lastSentToAddress: to.address ? recent.get(to.address)?.[0]?.sentAt ?? null : null,
       repeatDays: settings.email.repeatDays,
@@ -99,7 +100,7 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
         // Machine-written text must be CLEAN: no error, no text warning, nothing that isn't in the facts.
         // Warnings about the ADDRESS, not the words, say nothing about the text the model wrote.
         const textWarnings = lint.warnings.filter((w) => !["CONTACT_UNVERIFIED", "RECENTLY_CONTACTED", "ALREADY_QUEUED"].includes(w.code));
-        const textErrors = lint.errors.filter((e) => !["NO_ADDRESS", "NO_HANDLE", "SUPPRESSED", "DO_NOT_CONTACT", "CONTACT_INVALID", "CONTACT_CHANGED", "RECIPIENT_UNVERIFIED"].includes(e.code));
+        const textErrors = lint.errors.filter((e) => !["NO_ADDRESS", "NO_HANDLE", "SUPPRESSED", "DO_NOT_CONTACT", "CONTACT_INVALID", "CONTACT_CHANGED", "HANDLE_CHANGED", "RECIPIENT_UNVERIFIED"].includes(e.code));
         if (textErrors.length || textWarnings.length) continue;
         if (O.unsupportedFacts(`${subject ?? ""}\n${v.body}`, allowed).length) continue;
         if (seen.has(v.body)) continue;
@@ -138,7 +139,7 @@ async function viewOne(id: string): Promise<O.OutreachMessageView> {
   if (!m) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
   const lead = await loadLead(m.campaignId);
   const settings = await getOutreachSettings();
-  return (await messageViews([m], linkLikes(lead), contactMap(lead), settings))[0];
+  return (await messageViews([m], linkLikes(lead), contactMap(lead), settings, lead.url))[0];
 }
 
 export async function createMessage(leadId: string, input: MessageInput, actorId: string): Promise<O.OutreachMessageView> {
@@ -219,9 +220,10 @@ async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
   const contact = msg.contactId ? link.party.contacts.find((c) => c.id === msg.contactId) ?? null : null;
   const [recent, queued] = await Promise.all([recentlySent([msg.toAddress], settings.email.repeatDays), msg.channel === "email" ? queuedTo([msg.toAddress]) : new Map<string, string[]>()]);
   const last = msg.toAddress ? recent.get(msg.toAddress)?.find((r) => r.id !== msg.id)?.sentAt ?? null : null;
-  const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings), {
+  const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings, lead.url), {
     suppress: idx,
     partyDoNotContact: link.party.doNotContact,
+    partyHandle: link.party.igHandle,
     contact: contact ? { status: contact.status, email: contact.email } : null,
     lastSentToAddress: last,
     repeatDays: settings.email.repeatDays,
@@ -257,7 +259,8 @@ async function approveLoaded(l: Loaded, ack: readonly string[], seen: string, ac
   const done = await prisma.outreachMessage.updateMany({
     where: { id: l.msg.id, status: { in: ["draft", "failed"] }, updatedAt: l.msg.updatedAt },
     data: {
-      status: "approved", approvedById: actorId, approvedAt: now, attempts: 0, nextAttemptAt: now, lockedUntil: null, lastError: null,
+      // sentAt is cleared: a failed email sent again by an approver (after checking the Sent folder) starts over.
+      status: "approved", approvedById: actorId, approvedAt: now, attempts: 0, nextAttemptAt: now, lockedUntil: null, lastError: null, sentAt: null,
       ackWarnings: [...new Set(l.checks.warnings.map((w) => w.code))] as unknown as Prisma.InputJsonValue,
     },
   });
@@ -398,7 +401,7 @@ export async function listQueue(q: { status?: string; channel?: string }): Promi
   const out: O.OutreachQueueRow[] = [];
   for (const lead of leads) {
     const mine = messages.filter((m) => m.campaignId === lead.id);
-    const views = await messageViews(mine, linkLikes(lead), contactMap(lead), settings, suppress);
+    const views = await messageViews(mine, linkLikes(lead), contactMap(lead), settings, lead.url, suppress);
     const party = (role: string) => {
       const l = lead.links.find((x) => x.role === role && x.verified) ?? lead.links.find((x) => x.role === role);
       return l ? { id: l.party.id, name: l.party.displayName, handle: l.party.igHandle } : null;
@@ -411,9 +414,9 @@ export async function listQueue(q: { status?: string; channel?: string }): Promi
   return out.filter((r) => byId.has(r.campaignId)).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 }
 
-/** Emails the worker sent today (IST) — what the daily cap counts. Hand-sent ones don't use the mailbox. */
+/** Emails the worker sent today (IST) — what the daily cap counts (including ones that may have gone out). Hand-sent ones don't use the mailbox. */
 export async function workerSentToday(now = new Date()): Promise<number> {
-  return prisma.outreachMessage.count({ where: { channel: "email", status: "sent", sentById: null, sentAt: { gte: istStart(istDay(now)) } } });
+  return prisma.outreachMessage.count({ where: { channel: "email", status: { in: ["sent", "failed"] }, sentById: null, sentAt: { gte: istStart(istDay(now)) } } });
 }
 
 export async function getSummary(emailHold: string | null): Promise<O.OutreachSummary> {

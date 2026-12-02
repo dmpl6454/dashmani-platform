@@ -76,8 +76,15 @@ back to `hr@digitalsukoon.com`, which sends every password reset on the platform
 
 How sending behaves: one email at a time, inside the sending hours (India time), at least two
 minutes apart. If the connection drops while an email is being sent, it is marked failed with
-"may have gone out — check the Sent folder" and is never re-sent by itself. Check the mailbox's
-Sent folder before pressing **Send again**.
+"may have gone out — check the Sent folder" and is never re-sent by itself. It also counts as
+sent: a second email to the same address is flagged, and it uses up its place in the daily
+number. Check the mailbox's Sent folder before pressing **Send again**.
+
+If the mail server refuses one email (for example Gmail's "552 5.7.0 … content presents a
+potential security issue"), that email is marked failed with the server's reason and the others
+carry on. If it refuses three in a row for policy reasons, sending pauses for an hour and the
+Outreach page says so: the mailbox itself is probably being blocked. Look at the outreach
+mailbox in Gmail before sending more.
 
 To stop sending at once: `OUTREACH_EMAIL_ENABLED=0` and `pm2 restart api`. Approved emails wait.
 

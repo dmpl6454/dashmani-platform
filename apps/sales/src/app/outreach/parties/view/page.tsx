@@ -102,11 +102,17 @@ function PartyView() {
           {caps.canManage && (
             <section className="card p-4 min-w-0" aria-labelledby="party-dnc">
               <h2 id="party-dnc" className="text-[11px] uppercase tracking-[0.12em] text-ink-3 font-bold mb-3">Do not contact</h2>
-              <Check checked={party.doNotContact} disabled={busy} onChange={(v) => patch({ doNotContact: v, doNotContactReason: v ? reason || null : null })}>
+              <Check checked={party.doNotContactFlag} disabled={busy || (party.doNotContactFlag && !caps.canAdmin)} onChange={(v) => patch({ doNotContact: v, doNotContactReason: v ? reason || null : null })}>
                 Never write to this party <span className="text-ink-4">— nothing can be approved for them, and anything already approved is cancelled before it goes</span>
               </Check>
-              {!party.doNotContact && <input className="input w-full mt-3" placeholder="Why (optional)" aria-label="Reason" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />}
-              {party.doNotContact && party.doNotContactReason && <p className="text-sm text-ink-3 mt-2 break-words">{party.doNotContactReason}</p>}
+              {!party.doNotContactFlag && <input className="input w-full mt-3" placeholder="Why (optional)" aria-label="Reason" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />}
+              {party.doNotContactFlag && party.doNotContactReason && <p className="text-sm text-ink-3 mt-2 break-words">{party.doNotContactReason}</p>}
+              {party.doNotContactFlag && !caps.canAdmin && <p className="text-xs text-ink-4 mt-2">Only an admin can take a party off do-not-contact.</p>}
+              {party.handleSuppressed && (
+                <p className="text-sm text-ink-3 mt-2 break-words">
+                  @{party.igHandle} is on the <Link href="/outreach/settings#set-dnc" className="underline hover:text-white">do-not-contact list</Link>, so nobody at this party can be written to until an admin removes it there.
+                </p>
+              )}
             </section>
           )}
         </div>

@@ -68,7 +68,7 @@ export interface DiscoveryDeps {
   now?: () => Date;
 }
 
-type Job = { id: string; kind: string; ref_id: string; attempts: number };
+type Job = { id: string; kind: string; ref_id: string; attempts: number; lease_until: Date };
 type Outcome = { state: "done" } | { state: "failed"; message: string } | { state: "retry"; message: string };
 
 async function claimJobs(kinds: string[], limit: number): Promise<Job[]> {
@@ -83,27 +83,35 @@ async function claimJobs(kinds: string[], limit: number): Promise<Job[]> {
         ORDER BY created_at ASC
         LIMIT ${limit}
         FOR UPDATE SKIP LOCKED)
-    RETURNING j.id, j.kind, j.ref_id, j.attempts`;
+    RETURNING j.id, j.kind, j.ref_id, j.attempts, j.lease_until`;
 }
 
+/**
+ * Record a job's outcome — only while the job is still the one this tick leased.
+ * ⚠️ A person can queue the same job again while it runs (a handle corrected, Look up, Scan
+ * website): queueJob clears the lease, so this write misses and the new request stands. Without
+ * the lease in the WHERE, "done" overwrote the re-queue and the new handle was never read
+ * (review, 2026-12-02). `lease_until` is TIMESTAMP(3), so the value read back compares exactly.
+ */
 async function finish(job: Job, o: Outcome, free: boolean, now: Date): Promise<void> {
+  const mine = { id: job.id, leaseUntil: job.lease_until };
   if (o.state === "done") {
-    await prisma.outreachJob.updateMany({ where: { id: job.id }, data: { state: "done", leaseUntil: null, nextAttemptAt: null, lastError: null } });
+    await prisma.outreachJob.updateMany({ where: mine, data: { state: "done", leaseUntil: null, nextAttemptAt: null, lastError: null } });
     return;
   }
   // A throttle or a spent hourly budget is OUR limit, not the subject's: it never uses up a try.
   if (o.state === "retry" && free) {
-    await prisma.outreachJob.updateMany({ where: { id: job.id }, data: { leaseUntil: null, nextAttemptAt: new Date(now.getTime() + 5 * 60_000), lastError: o.message.slice(0, 500) } });
+    await prisma.outreachJob.updateMany({ where: mine, data: { leaseUntil: null, nextAttemptAt: new Date(now.getTime() + 5 * 60_000), lastError: o.message.slice(0, 500) } });
     return;
   }
   if (o.state === "retry" && job.attempts < RETRY_MINUTES.length) {
     await prisma.outreachJob.updateMany({
-      where: { id: job.id },
+      where: mine,
       data: { leaseUntil: null, attempts: job.attempts + 1, nextAttemptAt: new Date(now.getTime() + RETRY_MINUTES[job.attempts] * 60_000), lastError: o.message.slice(0, 500) },
     });
     return;
   }
-  await prisma.outreachJob.updateMany({ where: { id: job.id }, data: { state: "failed", leaseUntil: null, nextAttemptAt: null, lastError: o.message.slice(0, 500) } });
+  await prisma.outreachJob.updateMany({ where: mine, data: { state: "failed", leaseUntil: null, nextAttemptAt: null, lastError: o.message.slice(0, 500) } });
 }
 
 /** Store contacts found on a website or in a bio as CANDIDATES. Returns how many were new. */
@@ -140,17 +148,19 @@ async function doProfile(job: Job, ctx: ReadContext | null): Promise<Outcome> {
   if (r.kind !== "ok") return r.kind === "transient" ? { state: "retry", message: r.message } : { state: "failed", message: r.message };
   const p = r.profile;
   const website = party.website ?? p.website;
-  await prisma.outreachParty.update({
-    where: { id: party.id },
-    data: {
-      followers: p.followers,
-      profile: { igId: p.igId, name: p.name, bio: p.bio, website: p.website } as Prisma.InputJsonValue,
-      profileFetchedAt: new Date(),
-      // Instagram's own display name is only a SUGGESTION: it stays unverified until a person confirms it.
-      ...(party.displayName ? {} : p.name ? { displayName: p.name } : {}),
-      ...(party.website || !p.website ? {} : { website: p.website }),
-    },
+  // ⚠️ Every write is conditional on the party still having the handle that was READ: a person may
+  // have corrected it while Meta answered, and the old account's profile, bio contacts and website
+  // must never land on it (review, 2026-12-02). The re-queued lookup reads the new account.
+  const same = { id: party.id, igHandle: party.igHandle };
+  const done = await prisma.outreachParty.updateMany({
+    where: same,
+    data: { followers: p.followers, profile: { igId: p.igId, name: p.name, bio: p.bio, website: p.website } as Prisma.InputJsonValue, profileFetchedAt: new Date() },
   });
+  if (!done.count) return { state: "done" };
+  // Instagram's own display name is only a SUGGESTION: it stays unverified until a person confirms
+  // it. Neither it nor the website overwrites what a person typed meanwhile.
+  if (p.name) await prisma.outreachParty.updateMany({ where: { ...same, displayName: null }, data: { displayName: p.name } });
+  if (p.website) await prisma.outreachParty.updateMany({ where: { ...same, website: null }, data: { website: p.website } });
   await storeContacts(party.id, contactsInText(p.bio, O.igProfileUrl(party.igHandle), party.kindConfirmed ? party.kind : null), "instagram_bio");
   if (website && outreachConfig.siteScanEnabled()) {
     const had = await prisma.outreachJob.findUnique({ where: { kind_refId: { kind: "site", refId: party.id } }, select: { id: true } });
@@ -169,13 +179,9 @@ async function doPost(job: Job, ctx: ReadContext | null): Promise<Outcome> {
   const hit = r.media.find((m) => m.shortcode === code);
   if (!hit) return { state: "failed", message: `This post isn't among the newest posts of @${lead.ownerHandle} that Meta lists (it is older, was deleted, or another account posted it).` };
   const caption = lead.caption ?? hit.caption;
-  await prisma.outreachCampaign.update({
-    where: { id: lead.id },
-    data: {
-      ...(lead.caption || !hit.caption ? {} : { caption: hit.caption }),
-      ...(lead.postedOn || !hit.postedAt ? {} : { postedOn: dayToDate(istDay(hit.postedAt)) }),
-    },
-  });
+  // Meta's caption and date fill only what is still empty NOW: a person may have typed one while Meta answered.
+  if (hit.caption) await prisma.outreachCampaign.updateMany({ where: { id: lead.id, caption: null }, data: { caption: hit.caption } });
+  if (hit.postedAt) await prisma.outreachCampaign.updateMany({ where: { id: lead.id, postedOn: null }, data: { postedOn: dayToDate(istDay(hit.postedAt)) } });
   await reclassify(prisma, lead.id);
   await linkMentions(lead.id, caption, lead.ownerHandle, null);
   await logOutreachEvent(prisma, { campaignId: lead.id, action: "post_read", note: "Caption and date read from Meta" });
@@ -219,19 +225,29 @@ async function scanWatch(w: Watch, ctx: ReadContext | null, everyHours: number, 
   const fresh = r.media.filter((m) => m.postedAt && m.postedAt > since && m.permalink).sort((a, b) => a.postedAt!.getTime() - b.postedAt!.getTime());
   let created = 0;
   let notes: string | null = null;
+  // ⚠️ The cursor moves only over posts that were HANDLED, oldest first, and stops at the first one
+  // that wasn't (the per-scan cap was reached, or adding it failed): the next scan starts there.
+  // Moving it to the newest post in the page lost those posts for good (review, 2026-12-02).
+  let cursor = w.last_seen_post_at;
+  let stopped = false;
   for (const m of fresh) {
     if (created >= outreachConfig.watchMaxLeadsPerScan()) break;
     const cls = O.classifyCampaign({ caption: m.caption, ownerHandle: w.ig_handle });
     // Only a post that looks PAID becomes a lead. Organic posts are not stored at all.
-    if (cls.classification !== "likely_paid") continue;
+    if (cls.classification !== "likely_paid") {
+      if (!stopped) cursor = m.postedAt;
+      continue;
+    }
     try {
       const lead = await insertLead({
         url: m.permalink, ownerHandle: w.ig_handle, postedOn: istDay(m.postedAt!), caption: m.caption, campaignName: null, productName: null, notes: null,
         paidLabelSeen: false, adLibraryUrl: null, brandedContent: null, source: "watch", actorId: null, parties: [owner],
       });
       if (lead.created) created++;
+      if (!stopped) cursor = m.postedAt;
     } catch (e) {
       notes = `A post couldn't be added: ${String((e as Error)?.message ?? e).slice(0, 120)}`;
+      stopped = true;
     }
   }
 
@@ -262,10 +278,9 @@ async function scanWatch(w: Watch, ctx: ReadContext | null, everyHours: number, 
     }
   }
 
-  const newest = r.media.reduce<Date | null>((mx, m) => (m.postedAt && (!mx || m.postedAt > mx) ? m.postedAt : mx), w.last_seen_post_at);
   await prisma.outreachWatch.updateMany({
     where: { id: w.id },
-    data: { leaseUntil: null, lastScanAt: now, lastScanStatus: "ok", lastError: notes, lastSeenPostAt: newest, nextScanAt: later(everyHours), leadsFound: { increment: created } },
+    data: { leaseUntil: null, lastScanAt: now, lastScanStatus: "ok", lastError: notes, lastSeenPostAt: cursor, nextScanAt: later(everyHours), leadsFound: { increment: created } },
   });
 }
 

@@ -80,9 +80,11 @@ A message may state only what a person has confirmed.
 - An account that was only **tagged in the caption** is "not classified". It fills no variable,
   and screens show "Not classified", never a guess.
 - A message with an unfilled `{placeholder}` cannot be approved. Nor can one that names an
-  unverified party, or links to an unverified campaign.
+  unverified party, uses a name nobody has verified, or links to another Instagram or Facebook
+  post than this campaign's.
 - Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
-  number-with-a-claim is flagged for the approver.
+  number-with-a-claim is flagged for the approver. A claim must match an approved one as a whole:
+  "50 million followers" is not covered by an approved "250 million followers".
 - A generic opener ("Hope you are doing well") is flagged.
 
 Every check has a code. **Errors** block approval. **Warnings** must each be ticked by the
@@ -145,7 +147,13 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
   a draft with the reason.
 - **An email is never sent twice by the system.** If the connection drops mid-send, or the server
   restarts mid-send, the email is marked failed with "may have gone out — check the Sent folder".
-  A person decides.
+  A person decides. Until then it counts as sent: for the repeat warning, the daily number and
+  the gap, and its lead can't be deleted (its row is the only record of the possible send).
+- **One refused email never holds the others.** When the mail server refuses a message or a
+  recipient (a reply at RCPT TO or DATA, including Gmail's content and policy refusals), that
+  email fails with the server's reason and the next one goes. Only a refusal of the mailbox
+  itself (the login, the sender, "try again later", the daily limit) pauses sending, and the email
+  that met it waits behind the others. Three policy refusals in a row pause sending for an hour.
 - Every email ends with a line saying how to stop further messages and the company's postal
   address (both set in Settings), and carries a `List-Unsubscribe` header. The templates end
   with the sender's name and phone; a message without the sender's name is flagged.
@@ -153,8 +161,11 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
   and two emails to one address never both go out unseen: approving one while another to the
   same address is already queued is flagged, and the sender returns an email to a draft if
   another one reached that address after it was approved (unless the approver accepted that).
-- Removing a contact takes back an approved email to it. If a contact's address changes after
-  approval, the approved email fails its checks until it is taken back and re-approved.
+- Removing a contact, or changing or clearing its email, takes back an approved email to it: it
+  goes back to a draft to be read again. A party marked do-not-contact, or whose handle is on the
+  do-not-contact list, can't be written to by email or DM; only an approver can lift it. If a
+  party's Instagram handle changes, its DM drafts move to the new account and an approved DM goes
+  back to a draft.
 - An approved message that no longer passes its checks (its recipient went on the do-not-contact
   list, a link was un-verified) stops offering **Copy**, **Open Instagram chat** and the mail-app
   link. A DM has no sender to re-check it, so the screen does.
@@ -174,11 +185,14 @@ contact's name. Once approved it shows **Copy message**, **Open Instagram chat**
 ## 6. Finding contacts
 
 The website scan reads only the party's own site: the home page and up to three pages whose
-link looks like contact, about, team, press, media, partnerships or advertise. A page that
-redirects to another site is ignored.
+link looks like contact, about, team, press, media, partnerships or advertise. A redirect to
+another site is not followed. A party whose website is a page on a link-in-bio service or a
+marketplace (beacons.ai/name, a brand page on a marketplace) has only that page and the pages
+under it read, and the host's own mailboxes are never credited to the party. A social profile is
+never a website.
 
-- It obeys robots.txt. If robots.txt cannot be read because the server errors, the site is
-  skipped.
+- It obeys robots.txt, including `*` and `$` in its rules, for every page and every redirect. If
+  robots.txt cannot be read because the server errors, the site is skipped.
 - It keeps the addresses published on those pages. It drops careers@, support@, privacy@,
   grievance@ and similar mailboxes that are not for business proposals.
 - It does not undo an address the owner obscured ("name [at] brand"), does not guess addresses,

@@ -64,6 +64,9 @@ describe("outreach: handles and links", () => {
     expect(O.normalizeWebsite("drools.com")).toBe("https://drools.com");
     expect(O.normalizeWebsite("https://www.drools.com/in/")).toBe("https://www.drools.com/in");
     expect(O.normalizeWebsite("https://instagram.com/droolsindia")).toBeNull();
+    for (const social of ["https://www.linkedin.com/company/drools", "in.linkedin.com/company/drools", "https://m.facebook.com/drools", "tiktok.com/@drools", "https://youtu.be/abc", "https://in.pinterest.com/drools"]) {
+      expect(O.normalizeWebsite(social), social).toBeNull();
+    }
     expect(O.normalizeWebsite("https://user:pw@drools.com")).toBeNull();
     expect(O.normalizeWebsite("ftp://drools.com")).toBeNull();
     expect(O.isAdLibraryUrl("https://www.facebook.com/ads/library/?id=123")).toBe(true);
@@ -229,14 +232,37 @@ describe("outreach: message checks", () => {
     expect(O.claimsIn("We reach 2 people and 25,000 followers, 1 million views, 3 crore users.")).toEqual(["25,000 followers", "1 million views", "3 crore users"]);
   });
 
-  it("naming a party whose link is not verified is an error; an unknown handle and an unverified name are warnings", () => {
+  it("a claim counts as approved only when it is one, not when it hides inside a bigger number", () => {
+    const approved = ["250 million followers", "210 million views a month", "2.5 million views", "300M+ views a day"];
+    expect(O.unapprovedClaims("We delivered 50 million followers for a brand", approved)).toEqual(["50 million followers"]);
+    expect(O.unapprovedClaims("We drove 10 million views", approved)).toEqual(["10 million views"]);
+    expect(O.unapprovedClaims("Our pages get 5 million views", approved)).toEqual(["5 million views"]);
+    expect(O.unapprovedClaims("Our pages get 0M+ views", approved)).toEqual(["0M+ views"]);
+    expect(O.unapprovedClaims("Our network has 250 million followers and 300M+ views a day", approved)).toEqual([]);
+    expect(O.unapprovedClaims("We get 210 million views a month", approved)).toEqual([]);
+  });
+
+  it("a link to another post is an error; the campaign's own post, in any form, is fine", () => {
+    const withLink = (body: string) => O.lintMessage({ ...good, body }, { ...ctx(parties), campaignUrl: "https://www.instagram.com/reel/ABC123xyz/" });
+    expect(withLink(`${good.body}\n\nhttps://www.instagram.com/p/OTHER00001/`).errors.map((e) => e.code)).toEqual(["OTHER_POST"]);
+    expect(withLink(`${good.body}\n\nwww.instagram.com/someone/reel/OTHER00001`).errors.map((e) => e.code)).toEqual(["OTHER_POST"]);
+    expect(withLink(`${good.body}\n\nhttps://www.instagram.com/reel/ABC123xyz/?igsh=abc`).errors).toEqual([]);
+    // Our own website and a profile link are not posts.
+    expect(withLink(`${good.body}\n\nhttps://digitalsukoon.com and https://www.instagram.com/droolsindia/`).errors).toEqual([]);
+  });
+
+  it("naming a party whose link is not verified, or using a name nobody verified, is an error; an unknown handle is a warning", () => {
     const withCeleb: O.LintParty[] = [...parties, { name: "Asha Rao", nameVerified: true, handle: "asharao", linkVerified: false }];
     const r = O.lintMessage({ ...good, body: `Hi Drools Team,\n\nLoved the film with @asharao and Asha Rao.\n\nKapil` }, ctx(withCeleb));
     expect(r.errors.map((e) => e.code).sort()).toEqual(["UNVERIFIED_HANDLE", "UNVERIFIED_LINK"]);
     const unknown = O.lintMessage({ ...good, body: `Hi Drools Team,\n\nLoved the film with @someoneelse.\n\nKapil` }, ctx(parties));
     expect(unknown.warnings.map((w) => w.code)).toEqual(["UNKNOWN_HANDLE"]);
+    // The recipient's own name, typed by hand while it is unverified (the templates greet the handle instead).
     const unverifiedName = O.lintMessage(good, ctx([{ ...parties[0], nameVerified: false }]));
-    expect(unverifiedName.warnings.map((w) => w.code)).toEqual(["UNVERIFIED_NAME"]);
+    expect(unverifiedName.errors.map((e) => e.code)).toEqual(["UNVERIFIED_NAME"]);
+    // Another party's unverified name, too.
+    const other = O.lintMessage({ ...good, body: `Hi Drools Team,\n\nLoved the film with Asha Rao.\n\nKapil` }, ctx([...parties, { name: "Asha Rao", nameVerified: false, handle: "asharao", linkVerified: true }]));
+    expect(other.errors.map((e) => e.code)).toEqual(["UNVERIFIED_NAME"]);
     const recipientUnverified = O.lintMessage(good, ctx([{ ...parties[0], linkVerified: false }]));
     expect(recipientUnverified.errors.map((e) => e.code)).toEqual(["RECIPIENT_UNVERIFIED"]);
   });

@@ -7,16 +7,26 @@ import { classifyMailbox, contactLinks, contactsInText, extractEmails, extractPh
 import { buildOutreachMail, classifySendFailure } from "../src/services/outreach/mailer";
 import { BlockedUrlError } from "../src/utils/public-fetch";
 
-type Page = { status?: number; text?: string; url?: string } | Error;
-/** A site as a map of URL → page. Every request is recorded. */
+type Page = { status?: number; text?: string; url?: string; location?: string } | Error;
+/**
+ * A site as a map of URL → page. Every request is recorded. Like the real fetcher, a redirect is
+ * followed unless the caller asks for `followRedirects: false` (then it comes back with its location).
+ */
 function site(pages: Record<string, Page>, seen: string[] = []): FetchText {
-  return (async (raw: string) => {
+  const get = async (raw: string, follow: boolean, hops: number): Promise<{ url: string; status: number; text: string; location?: string }> => {
     seen.push(raw);
     const p = pages[raw];
     if (p instanceof Error) throw p;
     if (!p) return { url: raw, status: 404, text: "" };
-    return { url: p.url ?? raw, status: p.status ?? 200, text: p.text ?? "" };
-  }) as FetchText;
+    const status = p.status ?? 200;
+    if (status >= 300 && status < 400 && p.location) {
+      if (!follow) return { url: raw, status, text: "", location: p.location };
+      if (hops >= 3) throw new BlockedUrlError("Too many redirects");
+      return get(new URL(p.location, raw).toString(), follow, hops + 1);
+    }
+    return { url: p.url ?? raw, status, text: p.text ?? "" };
+  };
+  return (async (raw: string, opts?: { followRedirects?: boolean }) => get(raw, opts?.followRedirects !== false, 0)) as FetchText;
 }
 const noSleep = async () => {};
 
@@ -90,6 +100,31 @@ describe("outreach site scan: robots.txt", () => {
     expect(parseRobots("").allows("/anything")).toBe(true);
   });
 
+  it("reads * and $ the way the standard does: an Allow pattern never opens more than it says", () => {
+    // "Home page only" — the common form. Cutting "Allow: /$" down to "Allow: /" opened the whole site.
+    const homeOnly = parseRobots("User-agent: *\nDisallow: /\nAllow: /$");
+    expect(homeOnly.allows("/")).toBe(true);
+    expect(homeOnly.allows("/contact")).toBe(false);
+    const htmlOnly = parseRobots("User-agent: *\nDisallow: /\nAllow: /*.html");
+    expect(htmlOnly.allows("/contact-us")).toBe(false);
+    expect(htmlOnly.allows("/about.html")).toBe(true);
+    const rules = parseRobots("User-agent: *\nDisallow: /*.pdf$\nDisallow: /private*/data");
+    expect(rules.allows("/kit.pdf")).toBe(false);
+    expect(rules.allows("/kit.pdf.html")).toBe(true);
+    expect(rules.allows("/private-2024/data/x")).toBe(false);
+    expect(rules.allows("/private-2024/info")).toBe(true);
+    // An empty Allow or Disallow line says nothing either way.
+    expect(parseRobots("User-agent: *\nDisallow:\nDisallow: /team").allows("/team")).toBe(false);
+    expect(parseRobots("User-agent: *\nAllow:\nDisallow: /").allows("/contact")).toBe(false);
+  });
+
+  it("matches a hostile robots.txt in linear time", () => {
+    const t = Date.now();
+    const r = parseRobots(`User-agent: *\n${"Disallow: /a*a*a*a*a*a*a*a*a*a*b\n".repeat(2000)}`);
+    expect(r.allows(`/${"a".repeat(2000)}`)).toBe(true);
+    expect(Date.now() - t).toBeLessThan(1500);
+  });
+
   it("obeys a group that names our own robot instead of the * group", () => {
     const r = parseRobots("User-agent: *\nAllow: /\n\nUser-agent: DigitalSukoonBot\nDisallow: /\n");
     expect(r.allows("/contact")).toBe(false);
@@ -133,6 +168,55 @@ describe("outreach site scan: reading a site", () => {
     const seen: string[] = [];
     await scanSite("https://brand.com", site({ "https://brand.com/robots.txt": { status: 503 } }, seen), noSleep);
     expect(seen).toEqual(["https://brand.com/robots.txt"]);
+  });
+
+  it("checks robots.txt for every redirect, and never follows one off the site", async () => {
+    const seen: string[] = [];
+    const r = await scanSite(
+      "https://brand.com",
+      site(
+        {
+          "https://brand.com/robots.txt": { text: "User-agent: *\nDisallow: /members/" },
+          "https://brand.com/": { text: `<a href="/contact">Contact</a> <a href="/about">About</a> <a href="/press">Press</a> hello@brand.com` },
+          "https://brand.com/contact": { status: 301, location: "/members/contact" },
+          "https://brand.com/members/contact": { text: "secret@brand.com" },
+          "https://brand.com/about": { status: 302, location: "https://partner-site.com/team" },
+          "https://partner-site.com/team": { text: "bd@partner-site.com" },
+          "https://brand.com/press": { status: 301, location: "https://www.brand.com/press-room" },
+          "https://www.brand.com/press-room": { text: "press@brand.com" },
+        },
+        seen,
+      ),
+      noSleep,
+    );
+    expect(seen).not.toContain("https://brand.com/members/contact");
+    expect(seen).not.toContain("https://partner-site.com/team");
+    // A redirect inside the same site that robots.txt allows is followed.
+    expect(r.contacts.map((c) => c.email)).toEqual(["press@brand.com", "hello@brand.com"]);
+  });
+
+  it("on a link-in-bio or marketplace page, reads only that page's part of the site and keeps none of the host's own mailboxes", async () => {
+    const seen: string[] = [];
+    const r = await scanSite(
+      "https://beacons.ai/creatorx",
+      site(
+        {
+          "https://beacons.ai/robots.txt": { text: "" },
+          "https://beacons.ai/creatorx": { text: `Business: creatorx.collabs@gmail.com <a href="/about">About Beacons</a> <a href="/creatorx/contact">Contact me</a> partnerships@beacons.ai` },
+          "https://beacons.ai/creatorx/contact": { text: "Management: talent@creatorxmgmt.in" },
+          "https://beacons.ai/about": { text: "partnerships@beacons.ai" },
+        },
+        seen,
+      ),
+      noSleep,
+      "creator",
+    );
+    expect(seen).not.toContain("https://beacons.ai/about");
+    expect(seen).toContain("https://beacons.ai/creatorx/contact");
+    expect(r.contacts.map((c) => c.email).sort()).toEqual(["creatorx.collabs@gmail.com", "talent@creatorxmgmt.in"]);
+    // The marketplace itself, as a brand's own site, is read normally.
+    const nykaa = await scanSite("https://nykaa.com", site({ "https://nykaa.com/": { text: "partnerships@nykaa.com" } }), noSleep);
+    expect(nykaa.contacts.map((c) => c.email)).toEqual(["partnerships@nykaa.com"]);
   });
 
   it("ignores a page that redirected to another site (a parked domain, a link-in-bio page)", async () => {

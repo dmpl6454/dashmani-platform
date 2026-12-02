@@ -65,8 +65,9 @@ export function buildFacts(
   };
 }
 
-export function lintContext(links: LinkLike[], recipientPartyId: string, settings: Pick<O.OutreachSettings, "approvedClaims" | "senderName">): O.LintContext {
+export function lintContext(links: LinkLike[], recipientPartyId: string, settings: Pick<O.OutreachSettings, "approvedClaims" | "senderName">, campaignUrl: string | null): O.LintContext {
   return {
+    campaignUrl,
     approvedClaims: settings.approvedClaims,
     senderName: settings.senderName,
     parties: links.map((l) => ({ name: l.party.displayName, nameVerified: l.party.nameVerified, handle: l.party.igHandle, linkVerified: l.verified, isRecipient: l.partyId === recipientPartyId })),
@@ -75,7 +76,11 @@ export function lintContext(links: LinkLike[], recipientPartyId: string, setting
 
 export interface SendFacts {
   suppress: SuppressionIndex;
+  /** The party's own do-not-contact flag (the column). */
   partyDoNotContact: boolean;
+  /** The party's CURRENT Instagram handle: a handle on the do-not-contact list closes the whole party,
+   *  and a DM must still go to the account the party has now. */
+  partyHandle: string | null;
   contact: { status: string; email: string | null } | null;
   /** When this address last got an email from us (another message), if within the repeat window. */
   lastSentToAddress: Date | null;
@@ -98,19 +103,35 @@ export function messageChecks(m: { channel: string; subject: string | null; body
   const r = O.lintMessage({ channel: m.channel as O.Channel, subject: m.subject, body: m.body }, ctx);
   const errors = [...r.errors];
   const warnings = [...r.warnings];
-  if (send.partyDoNotContact) errors.push({ code: "DO_NOT_CONTACT", message: "This party is marked do-not-contact." });
+  // ⚠️ A party is closed by its own flag OR by its handle on the do-not-contact list (an opt-out by
+  // Instagram, or a person adding the handle): the party page shows both as "do not contact", so
+  // both must stop its emails as well as its DMs (review, 2026-12-02).
+  if (send.partyDoNotContact || handleSuppressed(send.partyHandle, send.suppress)) errors.push({ code: "DO_NOT_CONTACT", message: "This party is marked do-not-contact." });
   if (m.channel === "email") {
     if (!m.toAddress) errors.push({ code: "NO_ADDRESS", message: "Choose a contact with an email address." });
     else if (emailSuppressed(m.toAddress, send.suppress)) errors.push({ code: "SUPPRESSED", message: `${m.toAddress} is on the do-not-contact list.` });
     if (send.contact?.status === "invalid") errors.push({ code: "CONTACT_INVALID", message: "This contact's email address is marked invalid." });
-    // A draft follows its contact's address by itself; an approved message keeps the one it was approved with.
-    if (send.contact?.email && m.toAddress && send.contact.email !== m.toAddress) errors.push({ code: "CONTACT_CHANGED", message: `The contact's address is now ${send.contact.email}. Take this back to a draft to write to the new one.` });
+    // A draft follows its contact's address by itself; an approved message keeps the one it was
+    // approved with, and must not go to an address its contact no longer has (changed OR removed).
+    if (send.contact && m.toAddress && (send.contact.email ?? null) !== m.toAddress) {
+      errors.push({
+        code: "CONTACT_CHANGED",
+        message: send.contact.email ? `The contact's address is now ${send.contact.email}. Take this back to a draft to write to the new one.` : "This contact's email address was removed. Take this back to a draft and choose who it goes to.",
+      });
+    }
     if (send.contact && send.contact.status === "candidate") warnings.push({ code: "CONTACT_UNVERIFIED", message: "This address was found automatically and nobody has verified it yet." });
     if (send.lastSentToAddress) warnings.push({ code: "RECENTLY_CONTACTED", message: `This address already got an email from us on ${fmtDay(send.lastSentToAddress)} (within ${send.repeatDays} days).` });
     if (send.alsoQueued) warnings.push({ code: "ALREADY_QUEUED", message: "Another email to this address is already approved and waiting to go out." });
   } else {
     if (!m.toHandle) errors.push({ code: "NO_HANDLE", message: "This party has no Instagram handle to message." });
-    else if (handleSuppressed(m.toHandle, send.suppress)) errors.push({ code: "SUPPRESSED", message: `@${m.toHandle} is on the do-not-contact list.` });
+    // A draft follows the party's handle by itself; an approved DM keeps the one it was approved
+    // with, and Copy / Open chat must never point at an account the party no longer has.
+    else if ((send.partyHandle ?? null) !== m.toHandle) {
+      errors.push({
+        code: "HANDLE_CHANGED",
+        message: send.partyHandle ? `This party's Instagram handle is now @${send.partyHandle}. Take this back to a draft to write to that account.` : "This party no longer has an Instagram handle. Take this back to a draft.",
+      });
+    } else if (handleSuppressed(m.toHandle, send.suppress)) errors.push({ code: "SUPPRESSED", message: `@${m.toHandle} is on the do-not-contact list.` });
   }
   return { errors, warnings };
 }
@@ -125,6 +146,7 @@ export async function messageViews(
   links: LinkLike[],
   contacts: Map<string, { id: string; name: string | null; status: string; email: string | null }>,
   settings: O.OutreachSettings,
+  campaignUrl: string | null,
   suppress?: SuppressionIndex,
 ): Promise<O.OutreachMessageView[]> {
   if (!messages.length) return [];
@@ -138,8 +160,8 @@ export async function messageViews(
     const contact = m.contactId ? contacts.get(m.contactId) ?? null : null;
     const last = m.toAddress ? recent.get(m.toAddress)?.find((r) => r.id !== m.id)?.sentAt ?? null : null;
     const lint = LIVE.has(m.status) && link
-      ? messageChecks(m, lintContext(links, m.partyId, settings), {
-          suppress: idx, partyDoNotContact: Boolean(link.party.doNotContact), contact, lastSentToAddress: last, repeatDays: settings.email.repeatDays,
+      ? messageChecks(m, lintContext(links, m.partyId, settings, campaignUrl), {
+          suppress: idx, partyDoNotContact: Boolean(link.party.doNotContact), partyHandle: link.party.igHandle, contact, lastSentToAddress: last, repeatDays: settings.email.repeatDays,
           alsoQueued: Boolean(m.toAddress && (queued.get(m.toAddress) ?? []).some((id) => id !== m.id)),
         })
       : EMPTY;
@@ -195,13 +217,17 @@ export async function queuedTo(addresses: Array<string | null>): Promise<Map<str
   return out;
 }
 
-/** address → emails already sent to it inside the repeat window (newest first). */
+/**
+ * address → emails already sent to it inside the repeat window (newest first). A FAILED email that
+ * may have gone out (a crash or a dropped connection mid-send) keeps a sentAt and counts as sent:
+ * an unclear failure must never lead to a second email nobody noticed (review, 2026-12-02).
+ */
 export async function recentlySent(addresses: Array<string | null>, repeatDays: number, now = new Date()): Promise<Map<string, Array<{ id: string; sentAt: Date }>>> {
   const wanted = [...new Set(addresses.filter((a): a is string => Boolean(a)))];
   const out = new Map<string, Array<{ id: string; sentAt: Date }>>();
   if (!wanted.length) return out;
   const rows = await prisma.outreachMessage.findMany({
-    where: { toAddress: { in: wanted }, channel: "email", status: "sent", sentAt: { gte: new Date(now.getTime() - repeatDays * 86_400_000) } },
+    where: { toAddress: { in: wanted }, channel: "email", status: { in: ["sent", "failed"] }, sentAt: { gte: new Date(now.getTime() - repeatDays * 86_400_000) } },
     select: { id: true, toAddress: true, sentAt: true },
     orderBy: { sentAt: "desc" },
     take: 2000,
@@ -242,6 +268,8 @@ export async function partyViews(parties: PartyRow[], suppress?: SuppressionInde
       bio: profile?.bio ?? null,
       profileFetchedAt: p.profileFetchedAt?.toISOString() ?? null,
       doNotContact: p.doNotContact || handleSuppressed(p.igHandle, idx),
+      doNotContactFlag: p.doNotContact,
+      handleSuppressed: handleSuppressed(p.igHandle, idx),
       doNotContactReason: p.doNotContactReason,
       notes: p.notes,
       lookup: jobs.get(`profile:${p.id}`) ?? null,

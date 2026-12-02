@@ -15,7 +15,7 @@ import {
 import { adLibrarySearchUrl } from "@dashmani/shared/src/outreach/handles";
 import { Confirm, Empty, Field, LoadError, Loading, PageHead } from "@/components/sales-ui";
 import { NewClientDialog } from "@/components/client-select";
-import { Check, JobNote, OutreachNotices, OutreachTabs, Pill } from "@/components/outreach/ui";
+import { Check, JobNote, OutreachNotices, OutreachTabs, Pill, RefreshFailed } from "@/components/outreach/ui";
 import { ContactRoleOptions, PartyPanel } from "@/components/outreach/party-panel";
 import { MessageCard } from "@/components/outreach/message-card";
 import { Composer } from "@/components/outreach/composer";
@@ -239,7 +239,8 @@ function LeadView() {
   if (waiting !== poll) setPoll(waiting);
 
   if (!id) return <Empty title="No lead chosen." action={<Link href="/outreach" className="btn">All leads</Link>} />;
-  if (error || cfgError) return <LoadError error={error ?? cfgError} retry={() => { mutate(); retryCfg(); }} />;
+  // Only when there is nothing to show: a failed refresh of a page with data keeps the page (see RefreshFailed).
+  if ((error && !lead) || (cfgError && !cfg)) return <LoadError error={error ?? cfgError} retry={() => { mutate(); retryCfg(); }} />;
   if (isLoading && !lead) return <Loading />;
   if (!lead || !cfg) return <Loading />;
   const caps = cfg.capabilities;
@@ -280,6 +281,7 @@ function LeadView() {
       </p>
       {params.get("existing") && <p className="card p-3 mb-4 text-sm text-attention">This campaign was already a lead, so nothing new was added. Here it is.</p>}
       <OutreachNotices caps={caps} />
+      {(error || cfgError) && <RefreshFailed retry={() => { mutate(); retryCfg(); }} />}
       {err && <p className="card p-3 mb-4 text-sm text-danger border-danger" role="alert">{err}</p>}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
@@ -290,7 +292,7 @@ function LeadView() {
             <h2 id="lead-messages" className="text-[11px] uppercase tracking-[0.12em] text-ink-3 font-bold mb-2">Messages ({lead.messages.length})</h2>
             {lead.messages.length ? (
               <div className="grid grid-cols-1 gap-3">
-                {lead.messages.map((m) => <MessageCard key={`${m.id}${m.updatedAt}`} m={m} caps={caps} contacts={lead.links.find((l) => l.party.id === m.partyId)?.party.contacts} onChanged={() => mutate()} />)}
+                {lead.messages.map((m) => <MessageCard key={m.id} m={m} caps={caps} contacts={lead.links.find((l) => l.party.id === m.partyId)?.party.contacts} onChanged={() => mutate()} />)}
               </div>
             ) : <Empty title="No message yet." body="Write one to the brand, the creator's manager, the agency or the production house. Nothing is sent until it is approved." />}
           </section>

@@ -261,7 +261,8 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
   // its campaigns) would go out naming an account or a name a person just corrected. They go back
   // to be read again (the sender and the card also stop any that a new warning catches later).
   const oldName = cur.displayName?.trim() ?? "";
-  const renamed = data.displayName !== undefined && oldName.length >= 3;
+  // Two-letter names count: the checks treat "LG" as a name too.
+  const renamed = data.displayName !== undefined && oldName.length >= 2;
   const oldHandle = handleChanged ? cur.igHandle : null;
   let namingOld: string[] = [];
   if (renamed || oldHandle) {
@@ -272,7 +273,7 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
     namingOld = live
       .filter((m) => {
         const text = `${m.subject ?? ""}\n${m.body}`;
-        return Boolean(oldHandle && O.extractMentions(text).includes(oldHandle)) || (renamed && O.containsWord(text.toLowerCase(), oldName.toLowerCase()));
+        return O.namesParty(text, { name: renamed ? oldName : null, handle: oldHandle });
       })
       .map((m) => m.id);
   }
@@ -312,10 +313,15 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
   return getParty(id);
 }
 
-export async function deleteParty(id: string): Promise<void> {
-  const cur = await prisma.outreachParty.findUnique({ where: { id }, select: { id: true, _count: { select: { links: true, messages: true } } } });
+export async function deleteParty(id: string, actorId: string): Promise<void> {
+  const cur = await prisma.outreachParty.findUnique({ where: { id }, select: { id: true, doNotContact: true, _count: { select: { links: true, messages: true } } } });
   if (!cur) throw new AppError(404, "NOT_FOUND", "That party doesn't exist");
   if (cur._count.links || cur._count.messages) throw new AppError(409, "PARTY_IN_USE", "This party is part of a lead — remove it from the lead first");
+  // ⚠️ Deleting a do-not-contact party and adding it again would lift the flag: that needs the same
+  // permission as lifting it (review, 2026-12-02).
+  if (cur.doNotContact && !(await hasPermission(actorId, "sales", "approve"))) {
+    throw new AppError(403, "CANNOT_LIFT_DO_NOT_CONTACT", "This party is marked do-not-contact. Only an admin can delete it");
+  }
   await prisma.$transaction([
     prisma.outreachJob.deleteMany({ where: { refId: id, kind: { in: ["profile", "site"] } } }),
     prisma.outreachParty.delete({ where: { id } }),

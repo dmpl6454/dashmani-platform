@@ -262,9 +262,12 @@ export function templateProblems(t: Pick<OutreachTemplate, "subject" | "body" | 
   if (t.channel !== "instagram_dm" && !t.subject.trim()) out.push("Add a subject line (used when this goes by email).");
   if (t.subject.length > OUTREACH_LIMITS.subjectMax) out.push(`The subject is longer than ${OUTREACH_LIMITS.subjectMax} characters.`);
   // Every {…} that is not exactly a variable, whatever is inside it ({brand-name}, {{name}}).
-  const braced = [...`${t.subject}\n${t.body}`.slice(0, 20_000).matchAll(BRACED)].map((m) => m[1]);
+  const both = `${t.subject}\n${t.body}`.slice(0, 20_000);
+  const braced = [...both.matchAll(BRACED)].map((m) => m[1]);
   const unknown = [...braced, ...(t.requires ?? [])].filter((n) => !KNOWN.has(n));
   for (const u of [...new Set(unknown)]) out.push(`{${u}} is not a variable.`);
+  // "{{brand_name}}" holds a real variable inside a second pair of braces, and "{brand_name}}" has one too many.
+  if (/[{}]/.test(both.replace(BRACED, ""))) out.push("There is a stray { or }: a variable is written with one brace on each side, like {brand_name}.");
   const opener = genericOpener(t.body);
   if (opener) out.push(`It opens with “${opener}” — start with the campaign instead.`);
   return out;
@@ -377,34 +380,65 @@ export function genericOpener(body: string): string | null {
 }
 
 // A size ("300M+", "1 million", "25,000"), up to two words that describe the audience ("monthly",
-// "organic"), what it counts, and the time frame when one is given ("a day", "every month",
-// "daily"): the time frame is part of the claim, so "300M+ views an hour" is not the approved
-// "300M+ views a day" (review, 2026-12-02). Every part is a bounded alternation: no backtracking blow-up.
+// "organic"), what it counts, and the time frame when one is given ("a day", "in an hour",
+// "per hr", "/hour", "daily"): the time frame is part of the claim, so "300M+ views an hour" is not
+// the approved "300M+ views a day" (review, 2026-12-02). Every part is a bounded alternation.
 const CLAIM_SIZE = "\\d[\\d,.]{0,12}\\s?(?:\\+|k|m|b|mn|bn|cr|million|billion|lakhs?|crores?)?\\+?";
 const CLAIM_QUALIFIER = "monthly|daily|weekly|yearly|annual|organic|unique|total|active|engaged|combined|average|avg|loyal|real|genuine|verified|potential|estimated|video|reel|reels|story|page|network|social|instagram|youtube|facebook|plus";
-const CLAIM_AUDIENCE = "views?|viewers?|followers?|reach|impressions|audience|subscribers?|people|users|fans|readers|listeners|visitors|downloads|streams|plays";
-const CLAIM_FRAME = "\\s{1,2}(?:a|an|per|every|each)\\s{1,2}(?:day|week|month|year|hour|minute)\\b|\\s{1,2}(?:daily|weekly|monthly|yearly|hourly|annually)\\b";
-const CLAIM = new RegExp(`(${CLAIM_SIZE})\\s{0,2}(?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,2}(?:${CLAIM_AUDIENCE})\\b(?:${CLAIM_FRAME})?`, "gi");
+// Plurals and "-ship" forms are listed: the word must end where the list ends ("audiences" once matched nothing).
+const CLAIM_AUDIENCE = "views?|viewers?|viewership|followers?|reach|impressions?|audiences?|subscribers?|people|users?|fans?|readers?|readership|listeners?|visitors?|downloads?|streams?|plays?";
+const CLAIM_UNIT = "seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|fortnights?|quarters?";
+const CLAIM_FRAME =
+  `\\s{0,2}/\\s{0,2}(?:${CLAIM_UNIT})\\b` +
+  `|\\s{1,2}(?:(?:in|within|over)\\s{1,2})?(?:a|an|one|per|every|each|\\d{1,4})\\s{1,2}(?:${CLAIM_UNIT})\\b` +
+  `|\\s{1,2}(?:daily|weekly|monthly|yearly|hourly|annually)\\b`;
+const CLAIM = new RegExp(`(${CLAIM_SIZE})\\s{0,2}((?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,2})(${CLAIM_AUDIENCE})\\b(${CLAIM_FRAME})?`, "gi");
 
 /** Audience / performance claims in a text: a size and what it counts (with its time frame). */
 export function claimsIn(textIn: string): string[] {
   const out: string[] = [];
   for (const m of textIn.slice(0, 8000).matchAll(CLAIM)) {
-    const phrase = m[0].trim();
-    const digits = m[1].replace(/\D/g, "").length;
+    const size = m[1];
+    const digits = size.replace(/\D/g, "").length;
     // "+", "k", "M", "million", "crore": a size word makes it a claim; a bare number needs 4 digits.
-    const sized = /[^\d,.\s]/.test(m[1]);
-    if (digits >= 4 || sized) out.push(phrase);
+    const sized = /[^\d,.\s]/.test(size);
+    // A year followed by describing words ("your 2026 Instagram audience") is not a claim.
+    if (!sized && m[2].trim() && /^(?:19|20)\d\d\s?$/.test(size)) continue;
+    if (digits >= 4 || sized) out.push(m[0].trim());
   }
   return out;
 }
 
-const FRAME_OF: Record<string, string> = { daily: "day", weekly: "week", monthly: "month", yearly: "year", hourly: "hour", annually: "year" };
-/** One spelling per time frame ("every day", "per day", "daily" → "a day"), on both sides of a comparison. */
+const FRAME_ADJ: Record<string, string> = { daily: "day", weekly: "week", monthly: "month", yearly: "year", hourly: "hour", annually: "year", annual: "year" };
+const UNIT_OF: Record<string, string> = {
+  sec: "second", secs: "second", second: "second", seconds: "second", min: "minute", mins: "minute", minute: "minute", minutes: "minute",
+  hr: "hour", hrs: "hour", hour: "hour", hours: "hour", day: "day", days: "day", week: "week", weeks: "week", month: "month", months: "month",
+  year: "year", years: "year", fortnight: "fortnight", fortnights: "fortnight", quarter: "quarter", quarters: "quarter",
+};
+/** "in an hour", "per hr", "/hour", "hourly" → "a hour"; "in 24 hours" → "24 hour". */
+function frameKey(raw: string): string {
+  const t = raw.trim().replace(/^\/\s*/, "a ").replace(/^(?:in|within|over)\s+/, "");
+  if (FRAME_ADJ[t]) return `a ${FRAME_ADJ[t]}`;
+  const [q, u] = t.split(/\s+/);
+  const unit = UNIT_OF[u ?? ""] ?? u ?? "";
+  return /^\d+$/.test(q) && q !== "1" ? `${q} ${unit}` : `a ${unit}`;
+}
+/**
+ * One spelling per claim, on both sides of a comparison: the size, the describing words, what it
+ * counts, then the time frame. "300M+ daily views", "300M+ views per day" and "300M+ views a day"
+ * are the same claim; "300M+ views an hour" is not.
+ */
 function claimKey(textIn: string): string {
-  return normalise(textIn)
-    .replace(/\b(?:an?|per|every|each) (day|week|month|year|hour|minute)\b/g, "a $1")
-    .replace(/\b(daily|weekly|monthly|yearly|hourly|annually)\b/g, (w) => `a ${FRAME_OF[w]}`);
+  return normalise(textIn).replace(CLAIM, (_all: string, size: string, quals: string, audience: string, frame: string | undefined) => {
+    let when = frame ? frameKey(frame) : "";
+    const keep: string[] = [];
+    for (const w of quals.trim() ? quals.trim().split(/\s+/) : []) {
+      if (FRAME_ADJ[w]) {
+        if (!when) when = `a ${FRAME_ADJ[w]}`;
+      } else keep.push(w);
+    }
+    return [size.replace(/\s+/g, ""), ...keep, audience, when].filter(Boolean).join(" ");
+  });
 }
 
 const isDigitOrSep = (c: number) => (c >= 48 && c <= 57) || c === 44 || c === 46; // 0-9 , .
@@ -482,6 +516,34 @@ function nameIn(text: string, lower: string, name: string): boolean {
   }
 }
 
+const GREETING_WORDS = new Set(["hi", "hii", "hello", "hey", "heyy", "dear", "namaste", "greetings", "hola", "yo"]);
+/**
+ * Who a message greets, lowercase: the words after "Hi" / "Hello" / "Dear" / "Good morning" up to
+ * the first punctuation (at most four), or a name written first and set off by a comma ("Rahul,
+ * loved your reel"). "" when it greets nobody by name. ⚠️ Only the greeting: a one-line DM names
+ * people later in the same line ("Hi Drools Team, Rahul from your team asked us to write").
+ */
+function salutationOf(body: string): string {
+  const line = body.trim().split("\n")[0] ?? "";
+  const cut = line.search(/[,!.:;?—–]/);
+  const words = (cut >= 0 ? line.slice(0, cut) : line).trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return "";
+  const good = words[0] === "good" && /^(?:morning|afternoon|evening)$/.test(words[1] ?? "");
+  if (GREETING_WORDS.has(words[0]) || good) {
+    const from = good ? 2 : 1;
+    return words.slice(from, from + 4).join(" ");
+  }
+  return cut >= 0 && line[cut] === "," && words.length <= 3 ? words.join(" ") : "";
+}
+
+/** Does a text name this party: its name (by the same rule the checks use) or its @handle? */
+export function namesParty(text: string, p: { name?: string | null; handle?: string | null }): boolean {
+  const name = p.name?.trim();
+  if (name && nameIn(text, text.toLowerCase(), name)) return true;
+  const handle = p.handle?.trim().toLowerCase();
+  return Boolean(handle && extractMentions(text).includes(handle));
+}
+
 export interface LintParty {
   name: string | null;
   nameVerified: boolean;
@@ -528,6 +590,8 @@ export function lintMessage(m: { channel: Channel; subject?: string | null; body
 
   const hole = unresolvedPlaceholder(all);
   if (hole) errors.push({ code: "UNRESOLVED", message: `“${hole}” was never filled in.` });
+  // A message never needs a brace: one left over is a variable written wrong ("Hi Drools} Team,").
+  else if (/[{}]/.test(all)) errors.push({ code: "UNRESOLVED", message: "A { or } is left in the text." });
 
   const recipient = ctx.parties.find((p) => p.isRecipient);
   if (recipient && !recipient.linkVerified) {
@@ -557,12 +621,13 @@ export function lintMessage(m: { channel: Channel; subject?: string | null; body
   // ⚠️ A DM goes to the party's ACCOUNT and is read by whoever runs it: it never greets one of the
   // party's contacts by name (text written for an email, then switched to a DM, did exactly that).
   if (m.channel === "instagram_dm" && ctx.contactNames?.length) {
-    const opening = body.trim().split("\n")[0].toLowerCase();
+    const greeting = salutationOf(body);
     const recipientName = (recipient?.name ?? "").toLowerCase();
-    for (const full of ctx.contactNames) {
+    const sender = firstName(ctx.senderName).toLowerCase();
+    for (const full of greeting ? ctx.contactNames : []) {
       const first = firstName(full).toLowerCase();
-      if (first.length < 3 || (recipientName && containsWord(recipientName, first))) continue;
-      if (containsWord(opening, first)) {
+      if (first.length < 3 || first === sender || (recipientName && containsWord(recipientName, first))) continue;
+      if (containsWord(greeting, first)) {
         errors.push({ code: "DM_GREETS_CONTACT", message: `A DM goes to the account, not to ${full.trim()}: greet the account instead.` });
         break;
       }

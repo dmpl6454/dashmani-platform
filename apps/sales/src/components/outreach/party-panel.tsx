@@ -23,7 +23,24 @@ function ContactRow({ c, caps, onChanged }: { c: OutreachContactView; caps: Outr
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [f, setF] = useState({ name: c.name ?? "", role: c.role ?? "", email: c.email ?? "", phone: c.phone ?? "" });
+  // The form starts from the contact as it is when Edit is clicked, and Save sends only what changed:
+  // a cancelled edit, or a field a teammate changed meanwhile, is never written back (changing the
+  // email also takes back approved emails to it; review, 2026-12-02).
+  const formOf = () => ({ name: c.name ?? "", role: c.role ?? "", email: c.email ?? "", phone: c.phone ?? "" });
+  const [f, setF] = useState(formOf);
+  const [snap, setSnap] = useState(formOf);
+  const startEdit = () => {
+    const now = formOf();
+    setF(now);
+    setSnap(now);
+    setErr(null);
+    setEditing(true);
+  };
+  const changes = () => {
+    const out: Record<string, string | null> = {};
+    for (const k of ["name", "role", "email", "phone"] as const) if (f[k].trim() !== snap[k].trim()) out[k] = f[k].trim() || null;
+    return out;
+  };
   async function call(method: string, body?: unknown) {
     setBusy(true);
     setErr(null);
@@ -45,7 +62,7 @@ function ContactRow({ c, caps, onChanged }: { c: OutreachContactView; caps: Outr
         <input className="input" placeholder="Email" aria-label="Email" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
         <input className="input" placeholder="Phone" aria-label="Phone" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
         <div className="flex flex-wrap gap-2 sm:col-span-2">
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => call("PATCH", { name: f.name || null, role: f.role || null, email: f.email || null, phone: f.phone || null })}>{busy ? "Saving…" : "Save"}</button>
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => (Object.keys(changes()).length ? call("PATCH", changes()) : setEditing(false))}>{busy ? "Saving…" : "Save"}</button>
           <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
           {err && <span className="text-sm text-danger" role="alert">{err}</span>}
         </div>
@@ -72,7 +89,7 @@ function ContactRow({ c, caps, onChanged }: { c: OutreachContactView; caps: Outr
             {c.status !== "verified" && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => call("PATCH", { status: "verified" })}>Verify</button>}
             {c.status !== "invalid" && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => call("PATCH", { status: "invalid" })}>Wrong</button>}
             <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => call("PATCH", { isDecisionMaker: !c.isDecisionMaker })} aria-pressed={c.isDecisionMaker}>{c.isDecisionMaker ? "★" : "☆"}</button>
-            <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setEditing(true)}>Edit</button>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={startEdit}>Edit</button>
             <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => call("DELETE")} aria-label={`Remove ${c.email ?? c.name ?? "contact"}`}>✕</button>
           </>
         )}

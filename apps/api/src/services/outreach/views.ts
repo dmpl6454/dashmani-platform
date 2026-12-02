@@ -87,8 +87,8 @@ export interface SendFacts {
   /** When this address last got an email from us (another message), if within the repeat window. */
   lastSentToAddress: Date | null;
   repeatDays: number;
-  /** Another email to this same address is already approved and waiting to go out. */
-  alsoQueued?: boolean;
+  /** Other emails to this same address already approved and waiting to go out (when each was approved). */
+  alsoQueued?: Date[];
   /** The lead's status: a closed lead (skipped, lost, won) sends nothing. */
   leadStatus?: string | null;
 }
@@ -99,6 +99,12 @@ const CLOSED_LEAD = new Set(["skipped", "lost", "won"]);
 export const fmtDay = (d: Date) => {
   const ist = new Date(d.getTime() + 330 * 60_000);
   return `${ist.getUTCDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][ist.getUTCMonth()]}`;
+};
+/** "2 Dec, 2:05 pm" in India time. */
+export const fmtMoment = (d: Date) => {
+  const ist = new Date(d.getTime() + 330 * 60_000);
+  const h = ist.getUTCHours();
+  return `${fmtDay(d)}, ${h % 12 || 12}:${String(ist.getUTCMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
 };
 
 /**
@@ -133,9 +139,20 @@ export function messageChecks(m: { channel: string; subject: string | null; body
         message: send.contact.email ? `The contact's address is now ${send.contact.email}. Take this back to a draft to write to the new one.` : "This contact's email address was removed. Take this back to a draft and choose who it goes to.",
       });
     }
-    if (send.contact && send.contact.status === "candidate") warnings.push({ code: "CONTACT_UNVERIFIED", message: "This address was found automatically and nobody has verified it yet." });
-    if (send.lastSentToAddress) warnings.push({ code: "RECENTLY_CONTACTED", message: `This address already got an email from us on ${fmtDay(send.lastSentToAddress)} (within ${send.repeatDays} days).` });
-    if (send.alsoQueued) warnings.push({ code: "ALREADY_QUEUED", message: "Another email to this address is already approved and waiting to go out." });
+    // ⚠️ Each of these names its situation (the address, when the other email went out or was
+    // approved): a tick is stored by its text, so a tick about one email must never cover another
+    // ("Send again" carried a tick about one queued email onto a different one; review, 2026-12-02).
+    if (send.contact && send.contact.status === "candidate") warnings.push({ code: "CONTACT_UNVERIFIED", message: `${m.toAddress ?? "This address"} was found automatically and nobody has verified it yet.` });
+    if (send.lastSentToAddress) warnings.push({ code: "RECENTLY_CONTACTED", message: `This address already got an email from us on ${fmtMoment(send.lastSentToAddress)} (within ${send.repeatDays} days).` });
+    if (send.alsoQueued?.length) {
+      const latest = new Date(Math.max(...send.alsoQueued.map((d) => d.getTime())));
+      warnings.push({
+        code: "ALREADY_QUEUED",
+        message: send.alsoQueued.length === 1
+          ? `Another email to this address, approved ${fmtMoment(latest)}, is already waiting to go out.`
+          : `${send.alsoQueued.length} other emails to this address are already waiting to go out (the latest approved ${fmtMoment(latest)}).`,
+      });
+    }
   } else {
     if (!m.toHandle) errors.push({ code: "NO_HANDLE", message: "This party has no Instagram handle to message." });
     // A draft follows the party's handle by itself; an approved DM keeps the one it was approved
@@ -182,7 +199,7 @@ export async function messageViews(
     const lint = LIVE.has(m.status) && link
       ? messageChecks(m, lintContext(links, m.partyId, settings, lead.url, [...contacts.values()].filter((c) => c.partyId === m.partyId).map((c) => c.name)), {
           suppress: idx, partyDoNotContact: Boolean(link.party.doNotContact), partyHandle: link.party.igHandle, contact, lastSentToAddress: last, repeatDays: settings.email.repeatDays, leadStatus: lead.status,
-          alsoQueued: Boolean(m.toAddress && (queued.get(m.toAddress) ?? []).some((id) => id !== m.id)),
+          alsoQueued: m.toAddress ? (queued.get(m.toAddress) ?? []).filter((q) => q.id !== m.id).map((q) => q.approvedAt) : [],
         })
       : EMPTY;
     // ⚠️ An APPROVED message whose text has a warning nobody ticked (a handle it names was corrected,
@@ -237,16 +254,16 @@ export async function messageViews(
  * emails that already LEFT; without this, two drafts to one address approved before either goes
  * out (bulk approve, two approvers) would both be sent minutes apart.
  */
-export async function queuedTo(addresses: Array<string | null>): Promise<Map<string, string[]>> {
+export async function queuedTo(addresses: Array<string | null>): Promise<Map<string, Array<{ id: string; approvedAt: Date }>>> {
   const wanted = [...new Set(addresses.filter((a): a is string => Boolean(a)))];
-  const out = new Map<string, string[]>();
+  const out = new Map<string, Array<{ id: string; approvedAt: Date }>>();
   if (!wanted.length) return out;
   const rows = await prisma.outreachMessage.findMany({
     where: { toAddress: { in: wanted }, channel: "email", status: { in: ["approved", "sending"] } },
-    select: { id: true, toAddress: true },
+    select: { id: true, toAddress: true, approvedAt: true, updatedAt: true },
     take: 2000,
   });
-  for (const r of rows) if (r.toAddress) out.set(r.toAddress, [...(out.get(r.toAddress) ?? []), r.id]);
+  for (const r of rows) if (r.toAddress) out.set(r.toAddress, [...(out.get(r.toAddress) ?? []), { id: r.id, approvedAt: r.approvedAt ?? r.updatedAt }]);
   return out;
 }
 

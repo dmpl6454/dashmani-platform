@@ -57,6 +57,20 @@ export function OutreachNotices({ caps, reader, emailHold }: { caps?: OutreachCa
 }
 
 /** A dialog wide enough for a message editor. Escape and the backdrop close it. */
+/**
+ * A background refresh failed while the page already has data: say so, keep the page. ⚠️ Replacing
+ * it with the load error unmounted the open composer, edit forms and message cards, and lost what a
+ * person was typing (review, 2026-12-02).
+ */
+export function RefreshFailed({ retry }: { retry: () => void }) {
+  return (
+    <p className="card p-3 mb-4 text-sm text-attention" role="status">
+      Couldn&apos;t refresh this page, so what you see may be out of date.
+      <button type="button" className="btn btn-ghost btn-sm ml-2" onClick={retry}>Retry</button>
+    </p>
+  );
+}
+
 export function WideModal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);

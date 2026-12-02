@@ -111,6 +111,13 @@ describe("outreach: campaign classifier", () => {
 });
 
 describe("outreach: classifier wording", () => {
+  it("a negation a few words back, or a contraction, still turns the phrase around", () => {
+    for (const caption of ["Not a paid partnership! Just obsessed with @drools", "This is NOT a paid partnership, I just love @drools", "This wasn't sponsored by anyone, just love @drools", "Not at all sponsored by @drools, bought it myself"]) {
+      expect(O.classifyCampaign({ caption }).classification).not.toBe("likely_paid");
+    }
+    expect(O.classifyCampaign({ caption: "A paid partnership with @drools" }).classification).toBe("likely_paid");
+  });
+
   it("a negated or casual phrase is not a paid signal", () => {
     expect(O.classifyCampaign({ caption: "Not sponsored by anyone, I just love this chai" }).classification).not.toBe("likely_paid");
     expect(O.classifyCampaign({ caption: "Non-sponsored by choice. Morning chai." }).classification).not.toBe("likely_paid");
@@ -300,6 +307,35 @@ describe("outreach: message checks", () => {
     expect(g("Shri Amit Kumar")).toBe("Hi Amit,");
     expect(g("R. K. Singh")).toBe("Hi R. K. Singh,");
     expect(g("Mr.")).not.toBe("Hi ,");
+  });
+
+  it("a DM's greeting is what is checked: not the rest of a one-line DM, and never the sender's own name", () => {
+    const dm = (body: string, contactNames: string[]) => O.lintMessage({ channel: "instagram_dm", body }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    expect(dm(`Hi Drools Team, happy to help amplify your 19 Nov placement across our network. ${SETTINGS.senderName}`, ["Happy Singh"])).toEqual([]);
+    expect(dm(`Hi Drools Team! Rahul from your team asked us to write. ${SETTINGS.senderName}`, ["Rahul Sharma"])).toEqual([]);
+    expect(dm(`Hi ${SETTINGS.senderName.split(" ")[0]} here from Digital Sukoon, loved your Drools placement.`, [`${SETTINGS.senderName.split(" ")[0]} Arora`])).toEqual([]);
+    expect(dm(`Hey Rahul! Loved the Drools placement. ${SETTINGS.senderName}`, ["Rahul Sharma"])).toEqual(["DM_GREETS_CONTACT"]);
+    expect(dm(`Rahul, loved the Drools placement. ${SETTINGS.senderName}`, ["Rahul Sharma"])).toEqual(["DM_GREETS_CONTACT"]);
+  });
+
+  it("claims: plurals, every way of writing a time frame, a frame written before the audience, and years", () => {
+    const approved = ["300M+ views a day"];
+    for (const t of ["We reach 50M+ audiences", "Our pages have 2 crore+ audiences", "We have 300M+ viewership"]) expect(O.unapprovedClaims(t, approved)).toHaveLength(1);
+    for (const t of ["We get 300M+ views in an hour", "300M+ views every second", "300M+ views per hr", "300M+ views/hour", "300M+ views in 24 hours", "300M+ views within an hour"]) {
+      expect(O.unapprovedClaims(t, approved)).toHaveLength(1);
+    }
+    for (const t of ["We can amplify it to 300M+ daily views across our network.", "300M+ views per day", "300M+ views each day", "300M+ views in a day", "300M+ views a day"]) {
+      expect(O.unapprovedClaims(t, approved)).toEqual([]);
+    }
+    for (const t of ["Your 2026 Instagram audience loved it.", "Your 2026 reel views were great."]) expect(O.claimsIn(t)).toEqual([]);
+  });
+
+  it("a stray brace is caught in a template and in a message", () => {
+    const dbl = { ...tpl("brand-placement"), subject: "Your {{brand_name}} placement", body: "Hi {{brand_name}} Team,\n\nKapil" };
+    expect(O.templateProblems(dbl).some((p) => /stray/i.test(p))).toBe(true);
+    expect(O.templateProblems({ ...tpl("brand-placement"), body: "Hi {brand_name}} Team,\n\nKapil" }).some((p) => /stray/i.test(p))).toBe(true);
+    expect(O.templateProblems(tpl("brand-placement"))).toEqual([]);
+    expect(O.lintMessage({ ...good, body: "Hi Drools} Team,\n\nKapil" }, ctx(parties)).errors.map((e) => e.code)).toContain("UNRESOLVED");
   });
 
   it("naming a party whose link is not verified, or using a name nobody verified, is an error; an unknown handle is a warning", () => {

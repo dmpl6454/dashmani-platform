@@ -23,7 +23,7 @@
 //        ambiguous  → 'failed' ("may have been sent — check before sending again")
 //
 // The overlap flag is claimed synchronously, before the first await.
-import { prisma } from "@dashmani/db";
+import { Prisma, prisma } from "@dashmani/db";
 import { outreach as O } from "@dashmani/shared";
 import { emailSuppressed, handleSuppressed, istClock, istDay, istStart, loadSuppressions, logOutreachEvent } from "./common";
 import { outreachConfig } from "./config";
@@ -46,15 +46,14 @@ interface State {
   hold: string | null;
   lastTickAt: number | null;
   /**
-   * Different emails refused for policy (5.7.x / 4.7.x) since the last email that went out or the
-   * last pause. ⚠️ Emails, not refusals: one email refused on every try used to count three times
-   * and pause the mailbox every hour for ever (review, 2026-12-02).
+   * Different emails refused for policy (5.7.x / 4.7.x) since the last email that went out.
+   * ⚠️ Emails, not refusals: one email refused on every try used to count three times and pause the
+   * mailbox every hour for ever. And only a sent email ends the count: clearing it at each pause
+   * let two more approved emails fail for good after every pause (review, 2026-12-02).
    */
   policyIds: string[];
-  /** Emails a policy pause already gave their try back to: that happens once per email. */
-  givenBack: Set<string>;
 }
-const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [], givenBack: new Set() };
+const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [] };
 
 /** Why emails are not going out right now, for the portal (null = they are, or nothing is waiting). */
 export function emailHold(): string | null {
@@ -68,12 +67,11 @@ export function __resetOutreachEmailWorker(): void {
   state.hold = null;
   state.lastTickAt = null;
   state.policyIds = [];
-  state.givenBack.clear();
 }
 
 const hhmm = (s: string): number => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
 
-type Claimed = { id: string; campaign_id: string; party_id: string; contact_id: string | null; to_address: string | null; subject: string | null; body: string; attempts: number; ack_warnings: unknown };
+type Claimed = { id: string; campaign_id: string; party_id: string; contact_id: string | null; to_address: string | null; subject: string | null; body: string; attempts: number; ack_warnings: unknown; approved_at: Date | null };
 
 export interface EmailTickResult {
   sent: number;
@@ -134,7 +132,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
           ORDER BY COALESCE(next_attempt_at, approved_at) ASC NULLS LAST, approved_at ASC NULLS LAST, id ASC
           LIMIT 1
           FOR UPDATE SKIP LOCKED)
-      RETURNING m.id, m.campaign_id, m.party_id, m.contact_id, m.to_address, m.subject, m.body, m.attempts, m.ack_warnings`;
+      RETURNING m.id, m.campaign_id, m.party_id, m.contact_id, m.to_address, m.subject, m.body, m.attempts, m.ack_warnings, m.approved_at`;
     const m = claimed[0];
     if (!m) return done(null);
 
@@ -144,7 +142,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       await prisma.outreachMessage.updateMany({
         where: { id: m.id, status: "sending" },
         data: stop.toDraft
-          ? { status: "draft", approvedById: null, approvedAt: null, lockedUntil: null, nextAttemptAt: null, lastError: stop.reason, attempts: Math.max(0, m.attempts - 1) }
+          ? { status: "draft", approvedById: null, approvedAt: null, lockedUntil: null, nextAttemptAt: null, lastError: stop.reason, attempts: Math.max(0, m.attempts - 1), ackWarnings: Prisma.DbNull }
           : { status: "cancelled", lockedUntil: null, nextAttemptAt: null, lastError: stop.reason },
       });
       await logOutreachEvent(prisma, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: stop.toDraft ? "message_returned" : "message_cancelled", note: stop.reason });
@@ -185,26 +183,19 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
         });
         return done(null);
       }
-      // While a policy pause is set below, the email still takes its own path and the hold stays.
-      let pauseHold: string | null = null;
+      // Several different emails in a row refused for policy: the mailbox is being refused, not these
+      // emails. From the third one on, every policy refusal puts the email back (without using a
+      // try) and pauses sending for an hour, so approved emails wait while the block lasts; an email
+      // going out ends it. One email refused on every try never gets here: it counts once.
       if (f.kind === "message" && f.policy) {
-        if (!state.policyIds.includes(m.id)) state.policyIds.push(m.id);
+        if (!state.policyIds.includes(m.id) && state.policyIds.length < 100) state.policyIds.push(m.id);
         if (state.policyIds.length >= POLICY_STREAK) {
-          // Several different emails in a row refused for policy: the mailbox is being refused, not
-          // these emails. Sending pauses for an hour and the count starts again after it.
           const n = state.policyIds.length;
-          state.policyIds = [];
           const resume = now.getTime() + PAUSE_MS.limit;
           state.pausedUntil = resume;
-          pauseHold = `The mail server refused ${n} different emails in a row for policy or content reasons, so sending is paused for an hour. Check the outreach mailbox; approved emails wait.`;
+          await prisma.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume), lastError: f.message.slice(0, 500) } });
           console.error(`[outreach] email paused (${n} different emails refused for policy): ${f.message.slice(0, 200)}`);
-          // This one goes back to waiting without using a try, once; after that it takes the normal path.
-          if (!state.givenBack.has(m.id)) {
-            if (state.givenBack.size >= 1000) state.givenBack.clear();
-            state.givenBack.add(m.id);
-            await prisma.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume), lastError: f.message.slice(0, 500) } });
-            return done(pauseHold);
-          }
+          return done(`The mail server refused ${n} different emails in a row for policy or content reasons, so sending is paused for an hour. Check the outreach mailbox; approved emails wait.`);
         }
       }
       if (f.kind === "message" && !f.permanent && m.attempts <= RETRY_MINUTES.length) {
@@ -212,7 +203,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
           where: { id: m.id, status: "sending" },
           data: { status: "approved", lockedUntil: null, nextAttemptAt: new Date(now.getTime() + RETRY_MINUTES[m.attempts - 1] * 60_000), lastError: f.message.slice(0, 500) },
         });
-        return done(pauseHold);
+        return done(null);
       }
       const note = f.kind === "ambiguous" ? AMBIGUOUS_NOTE : `The mail server didn't accept it: ${f.message}`.slice(0, 500);
       await prisma.outreachMessage.updateMany({
@@ -221,7 +212,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
         data: { status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: note, ...(f.kind === "ambiguous" ? { sentAt: now } : {}) },
       });
       await logOutreachEvent(prisma, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_failed", note });
-      return done(pauseHold);
+      return done(null);
     }
   } finally {
     state.running = false;
@@ -253,14 +244,18 @@ async function blocker(m: Claimed, settings: O.OutreachSettings, now: Date): Pro
   // either left). Unless the approver knowingly accepted a second email, a person looks again.
   const acked = ackedOf(m.ack_warnings);
   const ackedCode = (code: string) => acked.some((k) => k === code || k.startsWith(`${code}:`));
-  if (!ackedCode("RECENTLY_CONTACTED") && !ackedCode("ALREADY_QUEUED")) {
+  {
+    // Another email that reached this address inside the repeat window, and that the approver was
+    // NOT shown: one sent after the approval (unless it was already queued then and they ticked
+    // that), or one sent before it that they didn't tick. ⚠️ A tick covers what it was about, never
+    // a later email (a tick for "another email is queued" used to switch this check off; review,
+    // 2026-12-02). Any email with a sentAt counts, including one that may have gone out.
     const since = new Date(now.getTime() - settings.email.repeatDays * 86_400_000);
-    const other = await prisma.outreachMessage.findFirst({
-      // Any email with a sentAt counts, including one that may have gone out and was cancelled since.
-      where: { id: { not: m.id }, toAddress: m.to_address, channel: "email", sentAt: { gte: since } },
-      orderBy: { sentAt: "desc" },
-      select: { sentAt: true },
-    });
+    const approvedAt = m.approved_at ? new Date(m.approved_at) : null;
+    const where: Prisma.OutreachMessageWhereInput = { id: { not: m.id }, toAddress: m.to_address, channel: "email", sentAt: { gte: since } };
+    if (approvedAt && ackedCode("RECENTLY_CONTACTED")) where.sentAt = { gte: approvedAt > since ? approvedAt : since };
+    if (approvedAt && ackedCode("ALREADY_QUEUED")) where.OR = [{ approvedAt: null }, { approvedAt: { gt: approvedAt } }];
+    const other = await prisma.outreachMessage.findFirst({ where, orderBy: { sentAt: "desc" }, select: { sentAt: true } });
     if (other?.sentAt) return { reason: `This address already got an email from us on ${fmtDay(other.sentAt)}. Read this one again before it goes.`, toDraft: true };
   }
   // The text against TODAY's facts: a link un-verified after approval must stop the email.

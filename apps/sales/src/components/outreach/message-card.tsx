@@ -1,5 +1,5 @@
 "use client";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, apiFetch } from "@/lib/api";
 import { errorSentence } from "@/lib/messages";
 import { todayIST } from "@/lib/format";
@@ -25,13 +25,26 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  // Each warning is ticked on its own (its code AND its words). "Send again" starts from what was
-  // ticked at approval; a warning that appeared since has to be ticked now.
-  const [ack, setAck] = useState<string[]>(m.ackedWarnings ?? []);
+  // Each warning is ticked on its own (its code AND its words). Only "Send again" starts from what
+  // was ticked at approval (every warning names its situation, so an old tick covers only the same
+  // one); a draft always starts with nothing ticked (review, 2026-12-02).
+  const seedAck = (x: OutreachMessageView) => (x.status === "failed" ? x.ackedWarnings ?? [] : []);
+  const [ack, setAck] = useState<string[]>(seedAck(m));
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ subject: m.subject ?? "", body: m.body, contactId: m.contactId ?? "" });
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState<{ note: string; outcome: ReplyOutcome; repliedOn: string; optOut: boolean }>({ note: "", outcome: "interested", repliedOn: todayIST(), optOut: false });
+
+  // The card is keyed by the message id, so it outlives a refresh: a new version of the message
+  // resets the ticks and (unless it is being edited) the draft text, while the error a person was
+  // just shown, and the text they were editing, stay on screen.
+  const version = useRef(m.updatedAt);
+  useEffect(() => {
+    if (version.current === m.updatedAt) return;
+    version.current = m.updatedAt;
+    setAck(seedAck(m));
+    if (!editing) setDraft({ subject: m.subject ?? "", body: m.body, contactId: m.contactId ?? "" });
+  }, [m.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isEmail = m.channel === "email";
   /** Handed to the mail server with no clear answer: it may have gone out. It stays a record. */

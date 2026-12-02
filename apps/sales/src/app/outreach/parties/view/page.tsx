@@ -8,7 +8,7 @@ import { fmtDate } from "@/lib/format";
 import { CLASSIFICATION_TONE, LEAD_STATUS_TONE, MESSAGE_STATUS_LABEL, MESSAGE_STATUS_TONE, OUTREACH, partyName, readsPending, useOutreachSettings, useParty } from "@/lib/outreach";
 import { CHANNEL_LABEL, CLASSIFICATION_LABEL, LEAD_STATUS_LABEL, LINK_ROLE_LABEL, partyKindLabel } from "@dashmani/shared/src/outreach/types";
 import { Confirm, Empty, LoadError, Loading, PageHead } from "@/components/sales-ui";
-import { Check, OutreachTabs, Pill } from "@/components/outreach/ui";
+import { Check, OutreachTabs, Pill, RefreshFailed } from "@/components/outreach/ui";
 import { ContactRoleOptions, PartyPanel } from "@/components/outreach/party-panel";
 
 // One party: who it is, its contacts, every campaign it took part in, and who it works with
@@ -28,7 +28,7 @@ function PartyView() {
   if (waiting !== poll) setPoll(waiting);
 
   if (!id) return <Empty title="No party chosen." action={<Link href="/outreach/parties" className="btn">All parties</Link>} />;
-  if (error || cfgError) return <LoadError error={error ?? cfgError} retry={() => { mutate(); retryCfg(); }} />;
+  if ((error && !data) || (cfgError && !cfg)) return <LoadError error={error ?? cfgError} retry={() => { mutate(); retryCfg(); }} />;
   if ((isLoading && !data) || !data || !cfg) return <Loading />;
   const { party } = data;
   const caps = cfg.capabilities;
@@ -52,6 +52,7 @@ function PartyView() {
         {caps.canManage && !data.campaigns.length && <button type="button" className="btn btn-ghost" onClick={() => setConfirmDelete(true)}>Delete</button>}
       </PageHead>
       <OutreachTabs />
+      {(error || cfgError) && <RefreshFailed retry={() => { mutate(); retryCfg(); }} />}
       {err && <p className="card p-3 mb-4 text-sm text-danger border-danger" role="alert">{err}</p>}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
         <div className="lg:col-span-2 grid grid-cols-1 gap-4 min-w-0">

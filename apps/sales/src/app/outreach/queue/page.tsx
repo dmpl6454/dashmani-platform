@@ -7,7 +7,7 @@ import { fmtDate } from "@/lib/format";
 import { OUTREACH, partyName, useOutreachSettings, useOutreachSummary, useQueue } from "@/lib/outreach";
 import { CLASSIFICATION_LABEL } from "@dashmani/shared/src/outreach/types";
 import { Empty, LoadError, Loading, PageHead } from "@/components/sales-ui";
-import { OutreachNotices, OutreachTabs } from "@/components/outreach/ui";
+import { OutreachNotices, OutreachTabs, RefreshFailed } from "@/components/outreach/ui";
 import { MessageCard } from "@/components/outreach/message-card";
 
 // The queue: every message that needs a person — drafts waiting for approval, approved messages
@@ -72,12 +72,13 @@ export default function OutreachQueuePage() {
       {note && <p className={`card p-3 mb-4 text-sm ${note.bad ? "text-danger border-danger" : "text-success"}`} role="status">{note.text}</p>}
       {tab === "draft" && caps && !caps.canApprove && <p className="card p-3 mb-4 text-sm text-ink-3">You can write and edit drafts. An admin approves them for sending.</p>}
 
-      {error || cfgError ? <LoadError error={error ?? cfgError} retry={() => { mutate(); retryCfg(); }} /> : isLoading || !caps ? <Loading /> : !data?.length ? (
+      {(error || cfgError) && data && caps ? <RefreshFailed retry={() => { mutate(); retryCfg(); }} /> : null}
+      {(error && !data) || (cfgError && !caps) ? <LoadError error={error ?? cfgError} retry={() => { mutate(); retryCfg(); }} /> : isLoading || !caps ? <Loading /> : !data?.length ? (
         <Empty title={TABS.find((t) => t[0] === tab)![2]} body={tab === "draft" ? "Open a lead and write a message to see it here." : undefined} action={tab === "draft" ? <Link href="/outreach" className="btn">Leads</Link> : undefined} />
       ) : (
         <div className="grid grid-cols-1 gap-3">
           {data.map((m) => (
-            <MessageCard key={`${m.id}${m.updatedAt}`} m={m} caps={caps} onChanged={refresh}
+            <MessageCard key={m.id} m={m} caps={caps} onChanged={refresh}
               select={caps.canApprove && clean.includes(m.id) ? { checked: picked.includes(m.id), onChange: (v) => setPicked((p) => (v ? [...p, m.id] : p.filter((x) => x !== m.id))) } : undefined}
               context={
                 <p className="text-xs text-ink-3 mb-2 break-words">

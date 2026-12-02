@@ -73,7 +73,7 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
       contact: contact ? { status: contact.status, email: contact.email } : null,
       lastSentToAddress: to.address ? recent.get(to.address)?.[0]?.sentAt ?? null : null,
       repeatDays: settings.email.repeatDays,
-      alsoQueued: Boolean(to.address && queued.get(to.address)?.length),
+      alsoQueued: to.address ? (queued.get(to.address) ?? []).map((q) => q.approvedAt) : [],
     });
 
   const chosen = O.chooseTemplates(settings.templates, type, input.channel, vars, settings.tone);
@@ -199,6 +199,8 @@ export async function updateMessage(id: string, input: { contactId?: string | nu
   // Text typed by a person is theirs, whatever it started as.
   if (input.body !== undefined && input.body !== cur.body && cur.origin !== "manual") data.origin = "manual";
   if (Object.keys(data).length) {
+    // A draft holds no ticks: whoever approves it ticks its warnings themselves.
+    data.ackWarnings = Prisma.DbNull;
     const done = await prisma.outreachMessage.updateMany({ where: { id, status: "draft" }, data });
     if (!done.count) throw new AppError(409, "MESSAGE_LOCKED", "This message was approved a moment ago — take the approval back to edit it");
   }
@@ -234,7 +236,7 @@ async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
   const link = lead.links.find((l) => l.partyId === msg.partyId);
   if (!link) throw new AppError(409, "PARTY_GONE", "This message's party is no longer part of the lead");
   const contact = msg.contactId ? link.party.contacts.find((c) => c.id === msg.contactId) ?? null : null;
-  const [recent, queued] = await Promise.all([recentlySent([msg.toAddress], settings.email.repeatDays), msg.channel === "email" ? queuedTo([msg.toAddress]) : new Map<string, string[]>()]);
+  const [recent, queued] = await Promise.all([recentlySent([msg.toAddress], settings.email.repeatDays), msg.channel === "email" ? queuedTo([msg.toAddress]) : new Map<string, Array<{ id: string; approvedAt: Date }>>()]);
   const last = msg.toAddress ? recent.get(msg.toAddress)?.find((r) => r.id !== msg.id)?.sentAt ?? null : null;
   const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings, lead.url, link.party.contacts.map((c) => c.name)), {
     suppress: idx,
@@ -244,7 +246,7 @@ async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
     contact: contact ? { status: contact.status, email: contact.email } : null,
     lastSentToAddress: last,
     repeatDays: settings.email.repeatDays,
-    alsoQueued: Boolean(msg.toAddress && (queued.get(msg.toAddress) ?? []).some((id) => id !== msg.id)),
+    alsoQueued: msg.toAddress ? (queued.get(msg.toAddress) ?? []).filter((q) => q.id !== msg.id).map((q) => q.approvedAt) : [],
   });
   return { msg, lead, settings, checks };
 }
@@ -392,10 +394,10 @@ export async function retryMessage(id: string, ack: string[], actorId: string): 
   const l = await load(id);
   if (l.msg.status !== "failed") throw new AppError(409, "BAD_STATE", "Only a failed message can be sent again");
   if (!(await canApprove(actorId, l.settings))) throw new AppError(403, "CANNOT_APPROVE", "Only an admin can approve a message for sending (Settings decides who may)");
-  const acked = Array.isArray(l.msg.ackWarnings) ? (l.msg.ackWarnings as unknown[]).filter((x): x is string => typeof x === "string") : [];
-  // A failed message can't be edited, so its text is still the text that was approved. What was
-  // ticked then still counts; a warning that appeared since must be ticked now (`ack`).
-  await approveLoaded(l, [...acked, ...ack], l.msg.updatedAt.toISOString(), actorId);
+  // ⚠️ Sending again is a new approval of what is true NOW: only the warnings ticked in this request
+  // count. The card starts from what was ticked before, and every warning names its situation, so
+  // an old tick can only cover the same situation (review, 2026-12-02).
+  await approveLoaded(l, ack, l.msg.updatedAt.toISOString(), actorId);
   return viewOne(id);
 }
 

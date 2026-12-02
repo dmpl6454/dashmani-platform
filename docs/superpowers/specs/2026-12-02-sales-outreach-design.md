@@ -84,7 +84,8 @@ A message may state only what a person has confirmed.
   Nor can a message that names an unverified party, uses a name nobody has verified (a
   two-letter name such as "LG" is checked as written), links to another Instagram or Facebook
   post than this campaign's (with or without https://), or, as a DM, greets one of the party's
-  contacts.
+  contacts. Removing a party from a lead, or correcting its name or handle, takes back approved
+  messages that name it.
 - Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
   number-with-a-claim is flagged for the approver, with up to two describing words in between
   ("10M monthly views"). A claim must match an approved one as a whole, time frame included:
@@ -158,8 +159,9 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
   recipient (a reply at RCPT TO or DATA, including Gmail's content and policy refusals), that
   email fails with the server's reason and the next one goes. Only a refusal of the mailbox
   itself (the login, the sender, "try again later", the daily limit) pauses sending, and the email
-  that met it waits behind the others. Three different emails refused for policy in a row pause
-  sending for an hour; one email refused on every try uses its tries and fails.
+  that met it waits behind the others. Three different emails refused for policy in a row mean the
+  mailbox is blocked: sending pauses an hour at a time and approved emails wait until an email goes
+  out again; one email refused on every try uses its tries and fails.
 - Every email ends with a line saying how to stop further messages and the company's postal
   address (both set in Settings), and carries a `List-Unsubscribe` header. The templates end
   with the sender's name and phone; a message without the sender's name is flagged.

@@ -81,16 +81,28 @@ function squash(text: string): string {
 
 const isWordChar = (c: number) => (c >= 48 && c <= 57) || (c >= 97 && c <= 122);
 
-/** Words that turn the phrase after them around: "not sponsored by", "non-sponsored", "never paid partnership". */
-const NEGATIONS = new Set(["not", "no", "non", "isn't", "isnt", "never", "without", "nobody", "zero"]);
+/** Words that turn the phrase after them around: "not sponsored by", "non-sponsored", "wasn't sponsored by". */
+const NEGATIONS = new Set([
+  "not", "no", "non", "never", "without", "nobody", "zero", "nor", "neither",
+  "isn't", "isnt", "wasn't", "wasnt", "aren't", "arent", "weren't", "werent", "doesn't", "doesnt", "didn't", "didnt", "don't", "dont", "ain't", "aint", "won't", "wont",
+]);
+/** Small words a negation reaches over: "not a paid partnership", "not at all sponsored by", "not in any way". */
+const FILLERS = new Set(["a", "an", "the", "at", "all", "even", "really", "actually", "just", "is", "was", "be", "been", "in", "any", "way", "officially"]);
 
-/** The word just before position `i` ("not" in "not sponsored by"), skipping spaces and hyphens. */
-function wordBefore(hay: string, i: number): string {
+/** Is the phrase at `i` negated? Looks back over at most four words, past small filler words. */
+function negatedAt(hay: string, i: number): boolean {
   let end = i;
-  while (end > 0 && (hay[end - 1] === " " || hay[end - 1] === "-")) end--;
-  let start = end;
-  while (start > 0 && start > end - 12 && (isWordChar(hay.charCodeAt(start - 1)) || hay[start - 1] === "'")) start--;
-  return hay.slice(start, end);
+  for (let n = 0; n < 4; n++) {
+    while (end > 0 && (hay[end - 1] === " " || hay[end - 1] === "-")) end--;
+    let start = end;
+    while (start > 0 && start > end - 12 && (isWordChar(hay.charCodeAt(start - 1)) || hay[start - 1] === "'")) start--;
+    if (start === end) return false;
+    const word = hay.slice(start, end);
+    if (NEGATIONS.has(word)) return true;
+    if (!FILLERS.has(word)) return false;
+    end = start;
+  }
+  return false;
 }
 
 /**
@@ -109,7 +121,7 @@ function hasPhrase(hay: string, phrase: string, tagAfter = false): boolean {
     const end = i + phrase.length;
     const before = !needBefore || i === 0 || !isWordChar(hay.charCodeAt(i - 1));
     const after = !needAfter || end >= hay.length || !isWordChar(hay.charCodeAt(end));
-    const negated = NEGATIONS.has(wordBefore(hay, i));
+    const negated = negatedAt(hay, i);
     const tagged = !tagAfter || hay.slice(end, end + 3).trimStart().startsWith("@");
     if (before && after && !negated && tagged) return true;
     from = i + 1;

@@ -88,7 +88,7 @@ router.post("/sales/outreach/parties", ...manage, validate(v.outreachPartyCreate
 router.get(`/sales/outreach/parties/:id${ID}`, ...view, asyncHandler(async (req, res) => success(res, await parties.getParty(req.params.id))));
 router.patch(`/sales/outreach/parties/:id${ID}`, ...manage, validate(v.outreachPartyUpdateSchema), asyncHandler(async (req, res) => success(res, await parties.updateParty(req.params.id, req.body, staffId(req)))));
 router.delete(`/sales/outreach/parties/:id${ID}`, ...manage, asyncHandler(async (req, res) => {
-  await parties.deleteParty(req.params.id);
+  await parties.deleteParty(req.params.id, staffId(req));
   success(res, { deleted: true });
 }));
 router.post(`/sales/outreach/parties/:id${ID}/lookup`, ...manage, asyncHandler(async (req, res) => {

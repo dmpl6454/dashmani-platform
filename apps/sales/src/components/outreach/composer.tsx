@@ -27,6 +27,9 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
   const emailContacts = useMemo(() => (link?.party.contacts ?? []).filter((c) => c.email && c.status !== "invalid" && !c.suppressed), [link]);
   const [contactId, setContactId] = useState("");
   const [resp, setResp] = useState<VariantsResponse | null>(null);
+  /** The selection `resp` was loaded for: variations, facts and recipient checks are shown only for it. */
+  const [respFor, setRespFor] = useState<string | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -43,6 +46,9 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
   // saved as a DM to the brand) passes every text check. Save waits until it is replaced by a
   // variation for the new choice, or a person says it is meant for it.
   const stale = Boolean(body.trim()) && writtenFor !== sel;
+  // ⚠️ Only what was loaded for THIS selection: after a failed request the previous recipient's
+  // variations stayed on screen, and picking one saved them for the new one (review, 2026-12-02).
+  const cur = resp && respFor === sel ? resp : null;
 
   // A sensible default recipient: a decision-maker with an address, else the first address. Chosen
   // again only when the party or the channel changes, or the chosen contact is gone: the lead page
@@ -72,13 +78,14 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
     if (!partyId) return;
     const mine = ++request.current;
     const forSel = `${partyId}|${channel}|${channel === "email" ? contactId : ""}`;
-    setErr(null);
+    setLoadErr(null);
     if (ai) setAiBusy(true);
     else setLoading(true);
     try {
       const r = await apiFetch<VariantsResponse>(`${OUTREACH}/leads/${lead.id}/variants`, { method: "POST", body: JSON.stringify({ partyId, contactId: channel === "email" ? contactId || null : null, channel, ai }) });
       if (mine !== request.current) return;
       setResp(r.data);
+      setRespFor(forSel);
       // Never overwrite what a person has typed (if it was written for another choice, Save waits — see `stale`).
       if (!typed.current && r.data.variants[0] && !ai) use(r.data.variants[0], forSel);
       if (!r.data.variants.length && !typed.current) {
@@ -87,7 +94,7 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
         setBody("");
       }
     } catch (e) {
-      if (mine === request.current) setErr(errorSentence(e));
+      if (mine === request.current) setLoadErr(errorSentence(e));
     } finally {
       if (mine === request.current) {
         setLoading(false);
@@ -113,13 +120,13 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
   // The text checks run here on every keystroke; what only the server knows about the recipient (the
   // do-not-contact list, the address, a recent email, a closed lead) comes with the variations.
   const lint = useMemo(() => {
-    const extra = resp && !loading ? resp.recipient : { errors: [], warnings: [] };
+    const extra = cur && !loading ? cur.recipient : { errors: [], warnings: [] };
     const has = (list: Array<{ code: string; message: string }>, x: { code: string; message: string }) => list.some((y) => y.code === x.code && y.message === x.message);
     return {
       errors: [...textLint.errors, ...extra.errors.filter((x) => !has(textLint.errors, x))],
       warnings: [...textLint.warnings, ...extra.warnings.filter((x) => !has(textLint.warnings, x))],
     };
-  }, [textLint, resp, loading]);
+  }, [textLint, cur, loading]);
 
   async function save() {
     setSaving(true);
@@ -137,8 +144,8 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
     }
   }
 
-  const known = resp ? Object.entries(resp.variables).filter(([, v]) => v.value != null) : [];
-  const unknown = resp ? Object.entries(resp.variables).filter(([, v]) => v.value == null) : [];
+  const known = cur ? Object.entries(cur.variables).filter(([, v]) => v.value != null) : [];
+  const unknown = cur ? Object.entries(cur.variables).filter(([, v]) => v.value == null) : [];
   const limit = channel === "email" ? OUTREACH_LIMITS.emailBodyMax : OUTREACH_LIMITS.dmMax;
 
   return (
@@ -181,10 +188,16 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
               {aiBusy ? "Writing…" : "Add AI variations"}
             </button>
           </div>
-          {loading && !resp ? <p className="text-sm text-ink-3 flex items-center gap-2"><span className="spinner" aria-hidden /> Looking at what is verified…</p> : null}
+          {loading && !cur ? <p className="text-sm text-ink-3 flex items-center gap-2"><span className="spinner" aria-hidden /> Looking at what is verified…</p> : null}
+          {loadErr && !loading && (
+            <p className="text-sm text-danger" role="alert">
+              {loadErr}
+              <button type="button" className="btn btn-ghost btn-sm ml-2" onClick={() => load(false)}>Try again</button>
+            </p>
+          )}
           {/* On a phone the list scrolls inside its own box, so the editor below is never a dozen cards away. */}
           <ul className="grid grid-cols-1 gap-2 max-h-[44vh] overflow-y-auto lg:max-h-none lg:overflow-visible">
-            {resp?.variants.map((v, i) => {
+            {cur?.variants.map((v, i) => {
               const on = picked?.body === v.body && picked?.name === v.name;
               return (
                 <li key={`${v.name}${i}`}>
@@ -197,13 +210,13 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
               );
             })}
           </ul>
-          {resp && !resp.variants.length && <p className="text-sm text-ink-3">No template fits what is verified so far. Write the message by hand, or verify more below.</p>}
-          {resp?.ai.note && <p className="text-xs text-ink-3 mt-2">{resp.ai.note}</p>}
-          {resp && resp.unusable.length > 0 && (
+          {cur && !cur.variants.length && <p className="text-sm text-ink-3">No template fits what is verified so far. Write the message by hand, or verify more below.</p>}
+          {cur?.ai.note && <p className="text-xs text-ink-3 mt-2">{cur.ai.note}</p>}
+          {cur && cur.unusable.length > 0 && (
             <details className="mt-3">
-              <summary className="text-xs text-ink-3 cursor-pointer">{resp.unusable.length} more template{resp.unusable.length === 1 ? "" : "s"} need{resp.unusable.length === 1 ? "s" : ""} something first</summary>
+              <summary className="text-xs text-ink-3 cursor-pointer">{cur.unusable.length} more template{cur.unusable.length === 1 ? "" : "s"} need{cur.unusable.length === 1 ? "s" : ""} something first</summary>
               <ul className="mt-2 grid grid-cols-1 gap-2 text-xs">
-                {resp.unusable.map((u) => <li key={u.templateKey} className="card-inset p-2"><b>{u.name}</b><span className="block text-ink-3">{u.why.join(" ")}</span></li>)}
+                {cur.unusable.map((u) => <li key={u.templateKey} className="card-inset p-2"><b>{u.name}</b><span className="block text-ink-3">{u.why.join(" ")}</span></li>)}
               </ul>
             </details>
           )}
@@ -237,7 +250,7 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
         </section>
       </div>
 
-      {resp && (
+      {cur && (
         <details>
           <summary className="text-xs text-ink-3 cursor-pointer">What a message may say about this campaign ({known.length} known, {unknown.length} not yet)</summary>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1 mt-2 text-xs">

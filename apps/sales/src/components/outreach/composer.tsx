@@ -48,9 +48,13 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
   // again only when the party or the channel changes, or the chosen contact is gone: the lead page
   // refreshes while lookups run, and a refresh must not swap the contact a person picked.
   const lastChoice = useRef("");
+  const hadContacts = useRef(false);
   useEffect(() => {
     const choice = `${partyId}|${channel}`;
-    if (choice === lastChoice.current && (contactId === "" || emailContacts.some((c) => c.id === contactId))) return;
+    // The first addresses arriving (a website scan finishing while the composer is open) also pick one.
+    const appeared = !hadContacts.current && emailContacts.length > 0;
+    hadContacts.current = emailContacts.length > 0;
+    if (choice === lastChoice.current && !appeared && (contactId === "" || emailContacts.some((c) => c.id === contactId))) return;
     lastChoice.current = choice;
     const best = emailContacts.find((c) => c.isDecisionMaker && c.status === "verified") ?? emailContacts.find((c) => c.status === "verified") ?? emailContacts[0];
     setContactId(channel === "email" ? best?.id ?? "" : "");

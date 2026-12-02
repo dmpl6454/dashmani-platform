@@ -180,8 +180,14 @@ export const outreachMessageUpdateSchema = z.object({
 });
 
 /** `ack` = the warning codes the approver has read (every warning must be in it). */
-export const outreachApproveSchema = z.object({ ack: z.array(z.string().max(40)).max(20).optional() });
-export const outreachBulkApproveSchema = z.object({ ids: z.array(uuid).min(1).max(50) });
+/**
+ * `seen` = the message's `updatedAt` exactly as the approver's screen showed it. Approval is of
+ * THAT text and that recipient: if anyone changed the draft since, the approval is refused and the
+ * approver reads it again. Required, so no caller can approve words it never showed.
+ */
+const seen = z.string().datetime({ message: "Reload the message and read it again before approving" });
+export const outreachApproveSchema = z.object({ ack: z.array(z.string().max(40)).max(20).optional(), seen });
+export const outreachBulkApproveSchema = z.object({ items: z.array(z.object({ id: uuid, seen })).min(1).max(50) });
 export const outreachMarkSentSchema = z.object({ note: optText(500) });
 export const outreachReplySchema = z.object({
   note: text(4000).pipe(z.string().min(1, "Write what they said")),

@@ -238,12 +238,19 @@ function refusal(checks: O.LintResult, ack: readonly string[]): { status: number
   return null;
 }
 
-async function approveLoaded(l: Loaded, ack: readonly string[], actorId: string): Promise<void> {
+const CHANGED = "This message was changed after you opened it — read it again before approving";
+
+/**
+ * ⚠️ Approval is of the text the APPROVER READ, not of whatever the row holds when the click
+ * arrives. `seen` is the `updatedAt` their screen showed; any change to the draft since (the
+ * words, the subject, the recipient, a take-back) moved `updatedAt`, so this refuses. The same
+ * value sits in the WHERE below for an edit that lands between this read and the write.
+ */
+async function approveLoaded(l: Loaded, ack: readonly string[], seen: string, actorId: string): Promise<void> {
+  if (l.msg.updatedAt.getTime() !== new Date(seen).getTime()) throw new AppError(409, "MESSAGE_CHANGED", CHANGED);
   const no = refusal(l.checks, ack);
   if (no) throw new AppError(no.status, no.code, no.message);
   const now = new Date();
-  // ⚠️ updatedAt in the WHERE: an edit that landed after the approver read the text makes this a
-  // no-op, so nobody approves words they did not see.
   const done = await prisma.outreachMessage.updateMany({
     where: { id: l.msg.id, status: { in: ["draft", "failed"] }, updatedAt: l.msg.updatedAt },
     data: {
@@ -251,35 +258,38 @@ async function approveLoaded(l: Loaded, ack: readonly string[], actorId: string)
       ackWarnings: [...new Set(l.checks.warnings.map((w) => w.code))] as unknown as Prisma.InputJsonValue,
     },
   });
-  if (!done.count) throw new AppError(409, "MESSAGE_CHANGED", "This message changed while you were reading it — look at it again");
+  if (!done.count) throw new AppError(409, "MESSAGE_CHANGED", CHANGED);
   await logOutreachEvent(prisma, {
     campaignId: l.msg.campaignId, partyId: l.msg.partyId, messageId: l.msg.id, actorId, action: "message_approved",
     note: l.msg.channel === "email" ? `Email to ${l.msg.toAddress}` : `Instagram DM to @${l.msg.toHandle}`,
   });
 }
 
-export async function approveMessage(id: string, ack: string[], actorId: string): Promise<O.OutreachMessageView> {
+export async function approveMessage(id: string, ack: string[], seen: string, actorId: string): Promise<O.OutreachMessageView> {
   const l = await load(id);
   if (l.msg.status !== "draft" && l.msg.status !== "failed") throw new AppError(409, "BAD_STATE", "Only a draft can be approved");
   if (!(await canApprove(actorId, l.settings))) throw new AppError(403, "CANNOT_APPROVE", "Only an admin can approve a message for sending (Settings decides who may)");
-  await approveLoaded(l, ack, actorId);
+  await approveLoaded(l, ack, seen, actorId);
   return viewOne(id);
 }
 
 /** Approve several drafts at once. Only messages with NO error and NO warning go through: a warning needs a person to read it. */
-export async function bulkApprove(ids: string[], actorId: string): Promise<{ approved: string[]; skipped: Array<{ id: string; reason: string }> }> {
+export async function bulkApprove(items: Array<{ id: string; seen: string }>, actorId: string): Promise<{ approved: string[]; skipped: Array<{ id: string; reason: string }> }> {
   const settings = await getOutreachSettings();
   if (!(await canApprove(actorId, settings))) throw new AppError(403, "CANNOT_APPROVE", "Only an admin can approve a message for sending (Settings decides who may)");
   const suppress = await loadSuppressions();
   const out = { approved: [] as string[], skipped: [] as Array<{ id: string; reason: string }> };
-  for (const id of [...new Set(ids)]) {
+  const done = new Set<string>();
+  for (const { id, seen } of items) {
+    if (done.has(id)) continue;
+    done.add(id);
     try {
       const l = await load(id, suppress);
       if (l.msg.status !== "draft") {
         out.skipped.push({ id, reason: "Not a draft any more" });
         continue;
       }
-      await approveLoaded(l, [], actorId);
+      await approveLoaded(l, [], seen, actorId);
       out.approved.push(id);
     } catch (e) {
       out.skipped.push({ id, reason: e instanceof AppError ? e.message : "Couldn't be approved" });
@@ -338,7 +348,8 @@ export async function retryMessage(id: string, actorId: string): Promise<O.Outre
   if (l.msg.status !== "failed") throw new AppError(409, "BAD_STATE", "Only a failed message can be sent again");
   if (!(await canApprove(actorId, l.settings))) throw new AppError(403, "CANNOT_APPROVE", "Only an admin can approve a message for sending (Settings decides who may)");
   const acked = Array.isArray(l.msg.ackWarnings) ? (l.msg.ackWarnings as unknown[]).filter((x): x is string => typeof x === "string") : [];
-  await approveLoaded(l, acked, actorId);
+  // A failed message can't be edited, so its text is still the text that was approved.
+  await approveLoaded(l, acked, l.msg.updatedAt.toISOString(), actorId);
   return viewOne(id);
 }
 

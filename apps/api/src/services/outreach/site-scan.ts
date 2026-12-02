@@ -211,7 +211,7 @@ export function contactLinks(html: string, base: URL): string[] {
 }
 
 const NOT_FOR_OUTREACH = new Set([
-  "careers", "career", "jobs", "job", "hr", "recruit", "recruitment", "recruiting", "hiring", "talent", "support", "help", "helpdesk", "customercare", "customerservice",
+  "careers", "career", "jobs", "job", "hr", "recruit", "recruitment", "recruiting", "hiring", "support", "help", "helpdesk", "customercare", "customerservice",
   "customersupport", "customer", "care", "service", "services", "privacy", "legal", "abuse", "noreply", "no-reply", "donotreply", "do-not-reply", "billing", "accounts",
   "account", "invoice", "invoices", "orders", "order", "returns", "refunds", "webmaster", "postmaster", "hostmaster", "security", "dpo", "grievance", "grievances",
   "compliance", "unsubscribe", "newsletter", "notifications", "alerts", "feedback", "complaints", "admin", "administrator", "it", "tech", "dev", "developers",
@@ -220,17 +220,25 @@ const NOT_FOR_OUTREACH = new Set([
 const MARKETING = new Set(["marketing", "mktg", "brand", "brands", "branding", "influencer", "influencers", "creators", "creator", "social", "digital", "growth", "campaign", "campaigns"]);
 const PARTNERSHIP = new Set(["partnerships", "partnership", "partner", "partners", "collab", "collabs", "collaboration", "collaborations", "alliances", "bd", "bizdev", "business", "sales", "advertise", "advertising", "ads", "sponsorship", "sponsorships"]);
 const PR = new Set(["pr", "press", "media", "communications", "communication", "comms", "publicity"]);
+/**
+ * "talent@", "bookings@", "artists@": at a brand that is the hiring desk; at a talent manager, an
+ * agency or a production house it is exactly who books the celebrity. So it depends on the party.
+ */
+const TALENT_DESK = new Set(["talent", "talents", "booking", "bookings", "artist", "artists", "management", "mgmt", "manager"]);
+/** The party kinds whose talent / bookings mailbox is the business contact. */
+export const TALENT_DESK_KINDS: ReadonlySet<string> = new Set(["creator", "management", "agency", "pr_agency", "production_house"]);
 const GENERAL = new Set(["info", "hello", "hi", "hey", "contact", "contactus", "connect", "enquiry", "enquiries", "inquiry", "inquiries", "query", "queries", "reach", "reachus", "team", "office", "mail", "email", "write", "talk", "namaste"]);
 
 /**
  * What a mailbox is for, from its name. Null = not for outreach (support, careers, privacy,
  * grievance …): those are never stored.
  */
-export function classifyMailbox(email: string): { role: string | null; decisionMaker: boolean; score: number } | null {
+export function classifyMailbox(email: string, partyKind?: string | null): { role: string | null; decisionMaker: boolean; score: number } | null {
   const local = email.slice(0, email.indexOf("@")).toLowerCase();
   const parts = local.split(/[._+\-]/).filter(Boolean);
   const all = [local, ...parts];
   if (all.some((p) => NOT_FOR_OUTREACH.has(p))) return null;
+  if (all.some((p) => TALENT_DESK.has(p))) return partyKind && TALENT_DESK_KINDS.has(partyKind) ? { role: "Talent bookings", decisionMaker: true, score: 88 } : null;
   if (all.some((p) => MARKETING.has(p))) return { role: "Marketing", decisionMaker: true, score: 90 };
   if (all.some((p) => PARTNERSHIP.has(p))) return { role: "Business development", decisionMaker: true, score: 85 };
   if (all.some((p) => PR.has(p))) return { role: "PR", decisionMaker: false, score: 70 };
@@ -240,11 +248,11 @@ export function classifyMailbox(email: string): { role: string | null; decisionM
 }
 
 /** Contacts found in a text that Meta gave us (an Instagram bio). */
-export function contactsInText(text: string | null | undefined, sourceUrl: string): FoundContact[] {
+export function contactsInText(text: string | null | undefined, sourceUrl: string, partyKind?: string | null): FoundContact[] {
   if (!text) return [];
   const out: FoundContact[] = [];
   for (const email of extractEmails(text.slice(0, 5000))) {
-    const c = classifyMailbox(email);
+    const c = classifyMailbox(email, partyKind);
     if (c) out.push({ email, phone: null, sourceUrl, role: c.role, decisionMaker: c.decisionMaker, score: c.score });
   }
   return out.slice(0, 5);
@@ -253,7 +261,7 @@ export function contactsInText(text: string | null | undefined, sourceUrl: strin
 const sleepFor = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Read a party's own website for public business contacts. Never throws. */
-export async function scanSite(website: string, fetchText: FetchText = fetchPublicText, sleep: (ms: number) => Promise<void> = sleepFor): Promise<SiteScanResult> {
+export async function scanSite(website: string, fetchText: FetchText = fetchPublicText, sleep: (ms: number) => Promise<void> = sleepFor, partyKind?: string | null): Promise<SiteScanResult> {
   let base: URL;
   try {
     base = new URL(website);
@@ -311,7 +319,7 @@ export async function scanSite(website: string, fetchText: FetchText = fetchPubl
     if (landed.hostname.replace(/^www\./, "") !== base.hostname.replace(/^www\./, "")) continue;
     for (const email of extractEmails(page.text)) {
       if (found.has(email)) continue;
-      const c = classifyMailbox(email);
+      const c = classifyMailbox(email, partyKind);
       if (c) found.set(email, { email, phone: null, sourceUrl: page.url, role: c.role, decisionMaker: c.decisionMaker, score: c.score });
     }
     for (const p of extractPhones(page.text)) {

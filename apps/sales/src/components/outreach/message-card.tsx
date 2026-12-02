@@ -156,7 +156,7 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
           {m.status === "draft" && (
             <>
               {caps.canApprove
-                ? <button type="button" className="btn btn-sm" disabled={busy !== null || m.lint.errors.length > 0 || !allRead} onClick={() => act("approve", "/approve", { ack }, "POST", isEmail && caps.emailConfigured ? "Approved. It goes out in the sending hours." : "Approved.")} aria-live="polite">{busy === "approve" ? "Approving…" : "Approve"}</button>
+                ? <button type="button" className="btn btn-sm" disabled={busy !== null || m.lint.errors.length > 0 || !allRead} onClick={() => act("approve", "/approve", { ack, seen: m.updatedAt }, "POST", isEmail && caps.emailConfigured ? "Approved. It goes out in the sending hours." : "Approved.")} aria-live="polite">{busy === "approve" ? "Approving…" : "Approve"}</button>
                 : <span className="text-xs text-ink-3">Waiting for an approver.</span>}
               {caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => setEditing(true)}>Edit</button>}
               {caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("delete", "", undefined, "DELETE")}>Delete</button>}

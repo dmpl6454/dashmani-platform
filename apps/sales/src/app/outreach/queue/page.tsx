@@ -38,7 +38,7 @@ export default function OutreachQueuePage() {
     setBusy(true);
     setNote(null);
     try {
-      const r = await apiFetch<{ approved: string[]; skipped: Array<{ id: string; reason: string }> }>(`${OUTREACH}/messages/approve`, { method: "POST", body: JSON.stringify({ ids: picked }) });
+      const r = await apiFetch<{ approved: string[]; skipped: Array<{ id: string; reason: string }> }>(`${OUTREACH}/messages/approve`, { method: "POST", body: JSON.stringify({ items: (data ?? []).filter((m) => picked.includes(m.id)).map((m) => ({ id: m.id, seen: m.updatedAt })) }) });
       setNote({ text: `${r.data.approved.length} approved${r.data.skipped.length ? `, ${r.data.skipped.length} left for a closer look` : ""}.`, bad: false });
       setPicked([]);
       refresh();

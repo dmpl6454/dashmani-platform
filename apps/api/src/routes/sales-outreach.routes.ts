@@ -68,13 +68,13 @@ router.post(`/sales/outreach/leads/:id${ID}/messages`, ...manage, validate(v.out
 
 // ── Messages ──
 router.get("/sales/outreach/messages", ...view, asyncHandler(async (req, res) => success(res, await messages.listQueue({ status: str(req.query.status), channel: str(req.query.channel) }))));
-router.post("/sales/outreach/messages/approve", ...manage, validate(v.outreachBulkApproveSchema), asyncHandler(async (req, res) => success(res, await messages.bulkApprove(req.body.ids, staffId(req)))));
+router.post("/sales/outreach/messages/approve", ...manage, validate(v.outreachBulkApproveSchema), asyncHandler(async (req, res) => success(res, await messages.bulkApprove(req.body.items, staffId(req)))));
 router.patch(`/sales/outreach/messages/:id${ID}`, ...manage, validate(v.outreachMessageUpdateSchema), asyncHandler(async (req, res) => success(res, await messages.updateMessage(req.params.id, req.body))));
 router.delete(`/sales/outreach/messages/:id${ID}`, ...manage, asyncHandler(async (req, res) => {
   await messages.deleteMessage(req.params.id, staffId(req));
   success(res, { deleted: true });
 }));
-router.post(`/sales/outreach/messages/:id${ID}/approve`, ...manage, validate(v.outreachApproveSchema), asyncHandler(async (req, res) => success(res, await messages.approveMessage(req.params.id, req.body.ack ?? [], staffId(req)))));
+router.post(`/sales/outreach/messages/:id${ID}/approve`, ...manage, validate(v.outreachApproveSchema), asyncHandler(async (req, res) => success(res, await messages.approveMessage(req.params.id, req.body.ack ?? [], req.body.seen, staffId(req)))));
 router.post(`/sales/outreach/messages/:id${ID}/unapprove`, ...manage, asyncHandler(async (req, res) => success(res, await messages.unapproveMessage(req.params.id, staffId(req)))));
 router.post(`/sales/outreach/messages/:id${ID}/cancel`, ...manage, asyncHandler(async (req, res) => success(res, await messages.cancelMessage(req.params.id, staffId(req)))));
 router.post(`/sales/outreach/messages/:id${ID}/mark-sent`, ...manage, validate(v.outreachMarkSentSchema), asyncHandler(async (req, res) => success(res, await messages.markSent(req.params.id, req.body.note ?? null, staffId(req)))));

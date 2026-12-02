@@ -1,0 +1,253 @@
+# Outreach in the sales portal — design (2026-12-02)
+
+Owner's brief: the "Smart Brand Intelligence & Outreach Agent" PRD. This document says how that
+brief was built into sales.digitalsukoon.com, what is automatic, what a person does, and why.
+
+Setup steps for the server are in [`docs/outreach-setup.md`](../../outreach-setup.md).
+
+## 1. What it does
+
+A sales person notices a paid campaign on Instagram (the PRD's example: a Drools placement on
+19 Nov). In **Sales → Outreach** they add it as a **lead**. The portal then:
+
+1. records the campaign (link, date, who posted it, the caption) and says how sure it is that it
+   was paid, with the evidence;
+2. keeps a directory of the **parties** involved — the brand, the celebrity or creator, an agency,
+   a production house, talent management — and how they are linked to each campaign;
+3. reads each party's public Instagram profile through Meta's official API and looks for public
+   business contacts on the party's own website;
+4. offers ready messages for the chosen recipient, filled in from **verified facts only**;
+5. sends an approved **email** from a dedicated mailbox, or prepares an **Instagram message** that a
+   person copies and sends;
+6. tracks what was sent, the replies, and where the lead stands (new → contacted → replied →
+   opportunity → won / lost).
+
+The PRD's own example comes out word for word:
+
+```
+Hi Drools Team,
+
+We saw your Drools placement on 19 Nov. We can put that same campaign in front of 300M+ views a day across our network.
+
+Happy to talk tomorrow if useful.
+
++91 60001 89766
+Kapil
+```
+
+## 2. The ten PRD goals
+
+| # | PRD goal | How it is met | Automatic? |
+|---|----------|---------------|------------|
+| 1 | Detect paid Instagram campaigns | A lead is added by link; the **watchlist** reads chosen accounts' new posts every 12 h and turns the paid-looking ones into leads | Watchlist: yes. Anything else: a person adds the link |
+| 2 | Identify the brand and its official handle | Typed when adding the lead, or picked from the accounts tagged in the caption; the profile is read from Meta | Profile read: yes. Saying "this is the brand": a person |
+| 3 | Identify celebrities, influencers, production houses | The account that posted is linked as the creator; tagged accounts are listed as "not classified" until a person says what each is | Listing: yes. Classifying: a person |
+| 4 | Discover official websites and public business contacts | The website comes from the Instagram profile; the scan reads the home page and up to three contact pages of that site and keeps the addresses it finds as **candidates** with the page they came from | Yes, within robots.txt |
+| 5 | Identify potential decision-makers | A contact can be marked as a decision-maker; role mailboxes (marketing@, partnerships@, press@) are labelled | Labelling role mailboxes: yes. Naming a person: a person |
+| 6 | Generate personalised messages | Ten built-in templates across the four recipient types, plus optional AI variations | Yes |
+| 7 | Customise by recipient, brand, handle, campaign | Fifteen variables from the PRD plus four helper variables | Yes |
+| 8 | Send approved emails | A background sender, one email at a time, inside office hours | Yes, after approval |
+| 9 | Prepare Instagram DM drafts | Approved DM shows **Copy message** and **Open Instagram chat** | The draft: yes. Sending: a person |
+| 10 | Track conversations, replies, opportunities | Lead status, the message history, logged replies, a trail of every step, and a link to a sales client | Status moves by itself on send and on a logged reply |
+
+## 3. What Meta allows, and what that decided
+
+Checked against Meta's documentation on 2026-12-02.
+
+- **Public profile and posts of a business or creator account** can be read through *business
+  discovery* using one of our own connected Instagram accounts. This gives the name, bio,
+  follower count, website and recent posts with captions. Personal accounts are not readable.
+- **The "Paid partnership" label is not in that data.** So the label is a tick box: the person who
+  saw it on the post ticks it. It is the strongest evidence short of Meta's own record.
+- **Branded content search** (`GET /branded_content_search`) exists and returns the creator, the
+  partners and the post for a declared paid partnership. Meta does not document what access it
+  needs. An adapter is built and switched **off** (`OUTREACH_BRANDED_CONTENT_ENABLED`). It must be
+  tried once on production before it is relied on.
+- **The Ad Library API does not return ordinary Indian ads** (only ads shown in the EU, or
+  political ones). So a person pastes the Ad Library link; the portal offers the search link.
+- **Instagram's messaging API cannot start a conversation.** It can only answer someone who
+  wrote first. So the portal never sends a DM. It prepares the text, and a person sends it.
+- **No scraping.** Nothing reads instagram.com pages, and nothing logs in anywhere.
+
+## 4. The rule everything else rests on: verified facts only
+
+A message may state only what a person has confirmed.
+
+- A party's **name** is used only once "This is the real name" is ticked. Until then the message
+  uses the handle ("Hi Team @droolsindia,").
+- A brand, celebrity, agency or production house is **named in a message** only once its part in
+  *this* campaign is ticked as verified.
+- An account that was only **tagged in the caption** is "not classified". It fills no variable,
+  and screens show "Not classified", never a guess.
+- A message with an unfilled `{placeholder}` cannot be approved. Nor can one that names an
+  unverified party, or links to an unverified campaign.
+- Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
+  number-with-a-claim is flagged for the approver.
+- A generic opener ("Hope you are doing well") is flagged.
+
+Every check has a code. **Errors** block approval. **Warnings** must each be ticked by the
+approver, so nobody approves a warning they did not read.
+
+### Variables
+
+The PRD's fifteen: `{brand_name}` `{brand_handle}` `{contact_name}` `{celebrity_name}`
+`{celebrity_handle}` `{agency_name}` `{agency_handle}` `{production_house}`
+`{production_handle}` `{campaign_date}` `{campaign_name}` `{campaign_url}` `{product_name}`
+`{sender_name}` `{sender_phone}`.
+
+Four helpers that make the rules above automatic:
+
+| Helper | Becomes |
+|--------|---------|
+| `{greeting}` | "Hi Rahul," (an email to a named contact) · "Hi Drools Team," (verified name) · "Hi Team @droolsindia," (handle only) · "Hi," |
+| `{brand_ref}` | the verified brand name, else its handle |
+| `{celebrity_ref}` | the verified celebrity name, else the handle |
+| `{network_reach}` | the approved reach claim from Settings |
+
+A template that needs a variable with no value is not offered; the composer says which fact is
+missing ("The brand's name isn't verified yet").
+
+### Was it paid?
+
+| Label | Decided by |
+|-------|-----------|
+| Confirmed paid partnership | Meta's branded content search, or a person ticking the "Paid partnership" label |
+| Confirmed active advertisement | An Ad Library link for the campaign |
+| Likely paid campaign | Disclosure words or hashtags in the caption (#ad, #sponsored, "in partnership with") |
+| Organic brand mention | A brand is tagged and nothing says it was paid |
+| Insufficient evidence | Nothing to go on |
+
+Each lead lists its evidence, the source link, the date and a confidence figure. A person can
+set the label by hand; the rules then stop changing it until they hand it back.
+
+## 5. Approval and sending
+
+```
+draft ──approve──▶ approved ──(email: the sender)──▶ sending ──▶ sent
+  ▲                   │                                  │
+  └──take back────────┘                                  └──▶ failed
+                      └──(DM / no mailbox: "Mark as sent" by a person)──▶ sent
+```
+
+- **Nothing is sent without approval.** Admins approve by default. Settings can let the sales
+  team approve.
+- Approval is of the text the approver read. If anyone changed the draft after they opened it,
+  the approval is refused and they read it again.
+- Only a draft can be edited. Taking the approval back returns it to a draft.
+- **Email** goes out from a mailbox used only for outreach. It never uses hr@, which sends every
+  password reset on the platform. Without that mailbox nothing is emailed; an approved email can
+  still be sent by hand and marked as sent.
+- The sender works one email at a time: inside the hours and days in Settings (default Mon–Fri,
+  10:00–18:00 India time), at most 30 a day (a server ceiling of 100 no setting can raise), at
+  least two minutes apart.
+- Just before sending, everything approval checked is checked again. A do-not-contact address, a
+  closed lead, or a party un-verified since approval means the email is cancelled or returned to
+  a draft with the reason.
+- **An email is never sent twice by the system.** If the connection drops mid-send, or the server
+  restarts mid-send, the email is marked failed with "may have gone out — check the Sent folder".
+  A person decides.
+- Every email ends with a line saying how to stop further messages and the company's postal
+  address (both set in Settings), and carries a `List-Unsubscribe` header. The templates end
+  with the sender's name and phone; a message without the sender's name is flagged.
+- The same address is not written to twice within 30 days without a warning to the approver.
+
+### Do not contact
+
+A reply logged as "Do not contact" adds the address and the handle to the list, marks the party,
+and cancels its pending messages. The list also takes whole domains. Listed addresses cannot be
+approved or sent to. Only an admin can remove an entry.
+
+### Instagram messages
+
+A DM goes to the party's account, so it is greeted by the brand's name or handle, never by a
+contact's name. Once approved it shows **Copy message**, **Open Instagram chat**
+(`ig.me/m/<handle>`) and **Mark as sent**.
+
+## 6. Finding contacts
+
+The website scan reads only the party's own site: the home page and up to three pages whose
+link looks like contact, about, team, press, media, partnerships or advertise. A page that
+redirects to another site is ignored.
+
+- It obeys robots.txt. If robots.txt cannot be read because the server errors, the site is
+  skipped.
+- It keeps the addresses published on those pages. It drops careers@, support@, privacy@,
+  grievance@ and similar mailboxes that are not for business proposals.
+- It does not undo an address the owner obscured ("name [at] brand"), does not guess addresses,
+  and reads nothing behind a login.
+- Everything found is a **candidate** showing the page it came from. A person marks it verified
+  or wrong.
+
+An email address in an Instagram bio is kept the same way.
+
+## 7. AI variations
+
+Optional (needs `ANTHROPIC_API_KEY`; off with `OUTREACH_AI_ENABLED=0`). "Add AI variations" asks
+for three more wordings.
+
+- The model is given **only the resolved, verified variables** — never the caption, the bio or
+  anything unverified.
+- Each variation it returns must pass every check with no error and no warning, and must add no
+  handle, link or number that was not in the facts. Variations that fail are discarded.
+- A variation is a draft like any other. It still needs approval.
+
+## 8. Background work
+
+Two workers start with the API.
+
+**The reader** (profiles, posts, watchlist, website scans): one tick a minute, first tick six
+minutes after boot. All queue state is in the database, so a restart loses nothing. It makes at
+most 120 Meta calls an hour, pauses for at least 15 minutes when Meta reports 75 % usage or a
+rate limit, and writes one `api_usage` row per tick. It is on by default; `OUTREACH_DISCOVERY_ENABLED=0`
+stops it. No request from the portal ever waits on Meta.
+
+**The email sender**: one tick a minute, at most one email per tick.
+
+## 9. Data
+
+Nine new tables, all prefixed `outreach_`, none with a foreign key into an existing table:
+
+| Table | Holds |
+|-------|-------|
+| `outreach_parties` | A brand, creator, agency, production house, management or PR agency. One per Instagram handle |
+| `outreach_contacts` | A person or mailbox at a party, with where it was found |
+| `outreach_campaigns` | A lead: the campaign, its evidence and its status. One per post |
+| `outreach_campaign_parties` | Who took part in a campaign, in what role, verified or not |
+| `outreach_messages` | Drafts, approvals, sends and replies |
+| `outreach_events` | The trail of every step |
+| `outreach_suppressions` | The do-not-contact list |
+| `outreach_watch_handles` | The watchlist |
+| `outreach_jobs` | Queued background reads |
+
+Settings and templates live in `system_settings` under `sales.outreach`.
+
+## 10. Screens
+
+| Page | For |
+|------|-----|
+| `/outreach` | The leads, and adding one (a link, or many links pasted at once) |
+| `/outreach/view?id=` | One lead: the campaign, the evidence, who took part, contacts, messages, activity, the linked client |
+| `/outreach/queue` | Messages waiting for approval or to be sent; approve several at once |
+| `/outreach/parties`, `/outreach/parties/view?id=` | The directory, and one party with the campaigns it was in and who it works with |
+| `/outreach/watch` | The watchlist |
+| `/outreach/settings` | Sender, approved claims, tone, who approves, email limits, templates, do-not-contact |
+
+The Dashboard shows a row of Outreach counts. Reading needs the Sales role; changing needs
+`sales:manage`; approving and settings need an admin unless Settings says otherwise.
+
+## 11. Decisions made without the owner, to confirm
+
+1. The PRD stops mid-sentence at "Message tone: conversational, professional or". The third tone
+   was taken to be **formal**. Anything after that in the settings list is not built.
+2. Emails are **off until a dedicated mailbox exists**.
+3. **Admins approve** unless Settings is changed.
+4. Discovery uses **Meta's official API only**.
+5. Branded content search is built and **off** until tried on production.
+
+## 12. Not built
+
+- Reading replies from the mailbox. Replies are logged by hand.
+- Follow-up sequences. Each message is written and approved on its own.
+- Creating a Pipeline project from a lead. A lead links to a sales client; quotes start there.
+- LinkedIn or any people-search source for decision-makers.
+- Campaigns on platforms other than Instagram are accepted as links, but nothing reads them.

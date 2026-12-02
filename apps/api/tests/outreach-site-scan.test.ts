@@ -38,6 +38,15 @@ describe("outreach site scan: extraction", () => {
     expect(classifyMailbox("press@brand.com")).toMatchObject({ role: "PR", decisionMaker: false });
     expect(classifyMailbox("hello@brand.com")).toMatchObject({ role: "General enquiries" });
     expect(classifyMailbox("rahul.sharma@brand.com")).toMatchObject({ role: null, decisionMaker: false });
+    // A talent / bookings desk: the hiring desk at a brand, the business contact at a talent manager.
+    for (const who of ["talent@x.com", "bookings@x.com", "artist.management@x.com"]) {
+      expect(classifyMailbox(who)).toBeNull();
+      expect(classifyMailbox(who, "brand")).toBeNull();
+      expect(classifyMailbox(who, "management")).toMatchObject({ role: "Talent bookings", decisionMaker: true });
+      expect(classifyMailbox(who, "creator")).toMatchObject({ role: "Talent bookings" });
+    }
+    // …but a recruiting mailbox stays out whoever the party is.
+    expect(classifyMailbox("careers@x.com", "management")).toBeNull();
     for (const no of ["careers@brand.com", "support@brand.com", "customer.care@brand.com", "privacy@brand.com", "grievance.officer@brand.com", "no-reply@brand.com", "hr@brand.com"]) {
       expect(classifyMailbox(no)).toBeNull();
     }

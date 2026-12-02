@@ -101,6 +101,10 @@ describe("outreach", () => {
   const put = (path: string, body: unknown = {}, t = salesToken) => request(app).put(`${BASE}${path}`).set(auth(t)).send(body as object);
   const patch = (path: string, body: unknown = {}, t = salesToken) => request(app).patch(`${BASE}${path}`).set(auth(t)).send(body as object);
   const del = (path: string, t = salesToken) => request(app).delete(`${BASE}${path}`).set(auth(t));
+  /** What an approver's screen shows for a message right now (its updatedAt). */
+  const seenOf = async (id: string) => (await prisma.outreachMessage.findUniqueOrThrow({ where: { id }, select: { updatedAt: true } })).updatedAt.toISOString();
+  /** Approve as someone who has the message open as it is now. */
+  const approve = async (id: string, body: Record<string, unknown> = {}, t = salesToken) => post(`/messages/${id}/approve`, { seen: await seenOf(id), ...body }, t);
   const tick = (opts: Parameters<typeof fakeGraph>[1] = {}, seen: string[] = []) => runOutreachDiscoveryTick({ graph: fakeGraph(calls, opts), fetchText: fakeSite(seen), sleep: async () => {} });
 
   beforeEach(async () => {
@@ -165,7 +169,7 @@ describe("outreach", () => {
     const contactId = await withContact(lead, email);
     const m = await post(`/leads/${lead.id}/messages`, { partyId: brandOf(lead).party.id, contactId, channel: "email", subject: "Your Drools placement on 19 Jan", body: "Hi Rahul,\n\nWe saw your Drools placement on 19 Jan.\n\nKapil" });
     expect(m.status).toBe(201);
-    const ok = await post(`/messages/${m.body.data.id}/approve`, {}, adminToken);
+    const ok = await approve(m.body.data.id, {}, adminToken);
     expect(ok.status).toBe(200);
     return { lead, messageId: m.body.data.id, contactId };
   }
@@ -288,11 +292,11 @@ describe("outreach", () => {
     expect((draft.body.data as O.OutreachMessageView).lint.errors.map((e) => e.code)).toEqual(["UNRESOLVED"]);
 
     // The Sales role drafts; by default only an admin approves.
-    const noRight = await post(`/messages/${id}/approve`, {});
+    const noRight = await approve(id, {});
     expect(noRight.status).toBe(403);
     expect(noRight.body.error.code).toBe("CANNOT_APPROVE");
     // An admin can't approve a message with an unresolved placeholder either.
-    const notReady = await post(`/messages/${id}/approve`, {}, adminToken);
+    const notReady = await approve(id, {}, adminToken);
     expect(notReady.status).toBe(422);
     expect(notReady.body.error).toMatchObject({ code: "MESSAGE_NOT_READY" });
     expect(notReady.body.error.message).toContain("{contact_name}");
@@ -300,10 +304,10 @@ describe("outreach", () => {
     const fixed = (await patch(`/messages/${id}`, { body: "Hi Rahul,\n\nHope you are doing well. We reach 900M views a day.\n\nKapil" })).body.data as O.OutreachMessageView;
     expect(fixed.lint.errors).toEqual([]);
     expect(fixed.lint.warnings.map((w) => w.code).sort()).toEqual(["GENERIC_OPENER", "UNAPPROVED_CLAIM"]);
-    const unread = await post(`/messages/${id}/approve`, { ack: ["GENERIC_OPENER"] }, adminToken);
+    const unread = await approve(id, { ack: ["GENERIC_OPENER"] }, adminToken);
     expect(unread.status).toBe(409);
     expect(unread.body.error.code).toBe("WARNINGS_NOT_ACKNOWLEDGED");
-    const ok = await post(`/messages/${id}/approve`, { ack: ["GENERIC_OPENER", "UNAPPROVED_CLAIM"] }, adminToken);
+    const ok = await approve(id, { ack: ["GENERIC_OPENER", "UNAPPROVED_CLAIM"] }, adminToken);
     expect(ok.status).toBe(200);
     expect(ok.body.data).toMatchObject({ status: "approved", approvedBy: "Admin Person" });
 
@@ -317,7 +321,29 @@ describe("outreach", () => {
     const settings = (await get("/settings")).body.data.settings as O.OutreachSettings;
     expect((await put("/settings", { ...settings, approver: "sales" })).status).toBe(403);
     expect((await put("/settings", { ...settings, approver: "sales" }, adminToken)).status).toBe(200);
-    expect((await post(`/messages/${id}/approve`, {})).status).toBe(200);
+    expect((await approve(id, {})).status).toBe(200);
+  });
+
+  it("approval is of the text the approver read: a draft edited since they opened it is refused, one by one and in bulk", async () => {
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    const draft = (await post(`/leads/${lead.id}/messages`, { partyId, channel: "instagram_dm", body: PRD_MESSAGE })).body.data as O.OutreachMessageView;
+    // The approver has the draft open. A colleague then rewrites it — clean text, so every check still passes.
+    const edited = (await patch(`/messages/${draft.id}`, { body: PRD_MESSAGE.replace("Happy to talk tomorrow if useful.", "Call me today.") })).body.data as O.OutreachMessageView;
+    expect(edited.lint).toEqual({ errors: [], warnings: [] });
+    expect(edited.updatedAt).not.toBe(draft.updatedAt);
+
+    const stale = await post(`/messages/${draft.id}/approve`, { seen: draft.updatedAt }, adminToken);
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.code).toBe("MESSAGE_CHANGED");
+    const bulk = (await post("/messages/approve", { items: [{ id: draft.id, seen: draft.updatedAt }] }, adminToken)).body.data;
+    expect(bulk.approved).toEqual([]);
+    expect(bulk.skipped[0].reason).toMatch(/changed after you opened it/);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: draft.id } })).status).toBe("draft");
+    // A caller that doesn't say what it read can't approve at all.
+    expect((await post(`/messages/${draft.id}/approve`, {}, adminToken)).status).toBe(400);
+    // Having read the new text, the approver approves it.
+    expect((await post(`/messages/${draft.id}/approve`, { seen: edited.updatedAt }, adminToken)).status).toBe(200);
   });
 
   it("a message to a recipient whose part in the campaign is not verified, or with no address, can't be approved", async () => {
@@ -325,16 +351,16 @@ describe("outreach", () => {
     const agency = lead.links.find((l) => l.party.igHandle === "the.agency")!;
     const dm = await post(`/leads/${lead.id}/messages`, { partyId: agency.party.id, channel: "instagram_dm", body: "Hi,\n\nWe came across your recent campaign.\n\nKapil" });
     expect((dm.body.data as O.OutreachMessageView).lint.errors.map((e) => e.code)).toEqual(["RECIPIENT_UNVERIFIED"]);
-    expect((await post(`/messages/${dm.body.data.id}/approve`, {}, adminToken)).status).toBe(422);
+    expect((await approve(dm.body.data.id, {}, adminToken)).status).toBe(422);
     // A person says what the tagged account is and verifies it: the same message now passes.
     const linked = (await patch(`/leads/${lead.id}/parties/${agency.id}`, { role: "agency", verified: true })).body.data as O.OutreachLead;
     expect(linked.links.find((l) => l.id === agency.id)).toMatchObject({ role: "agency", verified: true });
     expect(linked.links.find((l) => l.id === agency.id)!.party.kind).toBe("agency");
-    expect((await post(`/messages/${dm.body.data.id}/approve`, {}, adminToken)).status).toBe(200);
+    expect((await approve(dm.body.data.id, {}, adminToken)).status).toBe(200);
 
     const email = await post(`/leads/${lead.id}/messages`, { partyId: brandOf(lead).party.id, channel: "email", subject: "Hello", body: "Hi Drools Team,\n\nKapil" });
     expect((email.body.data as O.OutreachMessageView).lint.errors.map((e) => e.code)).toEqual(["NO_ADDRESS"]);
-    expect((await post(`/messages/${email.body.data.id}/approve`, {}, adminToken)).status).toBe(422);
+    expect((await approve(email.body.data.id, {}, adminToken)).status).toBe(422);
   });
 
   // ── The email sender ──────────────────────────────────────────────────────────────────
@@ -481,7 +507,7 @@ describe("outreach", () => {
     const early = await post(`/messages/${id}/mark-sent`, {});
     expect(early.status).toBe(409);
     expect(early.body.error.code).toBe("NOT_APPROVED");
-    await post(`/messages/${id}/approve`, {}, adminToken);
+    await approve(id, {}, adminToken);
     // The email sender leaves it alone.
     expect((await runOutreachEmailTick({ now: () => nextWeekdayAt(12) })).sent).toBe(0);
     const sent = (await post(`/messages/${id}/mark-sent`, { note: "Sent from the brand account" })).body.data as O.OutreachMessageView;
@@ -728,8 +754,9 @@ describe("outreach", () => {
     const queue = (await get("/messages?status=draft")).body.data as O.OutreachQueueRow[];
     expect(queue.map((q) => q.id)).toEqual([clean.body.data.id, warn.body.data.id]);
     expect(queue[0].lead).toMatchObject({ id: lead.id, brand: { name: "Drools" } });
-    expect((await post("/messages/approve", { ids: [clean.body.data.id, warn.body.data.id] })).status).toBe(403);
-    const bulk = (await post("/messages/approve", { ids: [clean.body.data.id, warn.body.data.id] }, adminToken)).body.data;
+    const items = [{ id: clean.body.data.id as string, seen: clean.body.data.updatedAt as string }, { id: warn.body.data.id as string, seen: warn.body.data.updatedAt as string }];
+    expect((await post("/messages/approve", { items })).status).toBe(403);
+    const bulk = (await post("/messages/approve", { items }, adminToken)).body.data;
     expect(bulk.approved).toEqual([clean.body.data.id]);
     expect(bulk.skipped).toEqual([{ id: warn.body.data.id, reason: expect.stringMatching(/Read and tick each warning/) }]);
     expect((await get("/summary")).body.data).toMatchObject({ drafts: 1, queuedEmails: 1, queuedDms: 0, leads: { new: 1 }, dailyCap: 30 });

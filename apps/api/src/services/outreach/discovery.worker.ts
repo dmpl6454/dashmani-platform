@@ -133,7 +133,7 @@ async function storeContacts(partyId: string, found: FoundContact[], source: O.C
 }
 
 async function doProfile(job: Job, ctx: ReadContext | null): Promise<Outcome> {
-  const party = await prisma.outreachParty.findUnique({ where: { id: job.ref_id }, select: { id: true, igHandle: true, displayName: true, website: true } });
+  const party = await prisma.outreachParty.findUnique({ where: { id: job.ref_id }, select: { id: true, igHandle: true, displayName: true, website: true, kind: true, kindConfirmed: true } });
   if (!party?.igHandle) return { state: "done" };
   if (!ctx) return { state: "failed", message: NO_META };
   const r = await readProfile(party.igHandle, ctx);
@@ -151,7 +151,7 @@ async function doProfile(job: Job, ctx: ReadContext | null): Promise<Outcome> {
       ...(party.website || !p.website ? {} : { website: p.website }),
     },
   });
-  await storeContacts(party.id, contactsInText(p.bio, O.igProfileUrl(party.igHandle)), "instagram_bio");
+  await storeContacts(party.id, contactsInText(p.bio, O.igProfileUrl(party.igHandle), party.kindConfirmed ? party.kind : null), "instagram_bio");
   if (website && outreachConfig.siteScanEnabled()) {
     const had = await prisma.outreachJob.findUnique({ where: { kind_refId: { kind: "site", refId: party.id } }, select: { id: true } });
     if (!had) await queueJob("site", party.id);
@@ -183,9 +183,10 @@ async function doPost(job: Job, ctx: ReadContext | null): Promise<Outcome> {
 }
 
 async function doSite(job: Job, deps: DiscoveryDeps): Promise<Outcome> {
-  const party = await prisma.outreachParty.findUnique({ where: { id: job.ref_id }, select: { id: true, website: true } });
+  const party = await prisma.outreachParty.findUnique({ where: { id: job.ref_id }, select: { id: true, website: true, kind: true, kindConfirmed: true } });
   if (!party?.website) return { state: "done" };
-  const r = await scanSite(party.website, deps.fetchText, deps.sleep);
+  // What a "talent@" mailbox means depends on what the party is — and only on a kind somebody confirmed.
+  const r = await scanSite(party.website, deps.fetchText, deps.sleep, party.kindConfirmed ? party.kind : null);
   if (!r.ok) return { state: "failed", message: r.note ?? "The website couldn't be read." };
   const added = await storeContacts(party.id, r.contacts, "website");
   await logOutreachEvent(prisma, { partyId: party.id, action: "site_scanned", note: `${r.pages} page(s) read, ${added} new contact(s)` });

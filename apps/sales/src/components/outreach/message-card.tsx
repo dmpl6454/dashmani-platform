@@ -1,0 +1,202 @@
+"use client";
+import { useState, type ReactNode } from "react";
+import { apiFetch } from "@/lib/api";
+import { errorSentence } from "@/lib/messages";
+import { todayIST } from "@/lib/format";
+import { when } from "@/lib/links";
+import { MESSAGE_STATUS_LABEL, MESSAGE_STATUS_TONE, OUTREACH, copyText } from "@/lib/outreach";
+import { CHANNEL_LABEL, REPLY_OUTCOMES, REPLY_OUTCOME_LABEL, type OutreachCapabilities, type OutreachContactView, type OutreachMessageView, type ReplyOutcome } from "@dashmani/shared/src/outreach/types";
+import { igDmUrl, igProfileUrl } from "@dashmani/shared/src/outreach/handles";
+import { Check, Pill } from "./ui";
+
+// One message and everything a person can do with it in its current state. The rule on screen is
+// the server's: Approve stays disabled until there is no error and every warning is ticked.
+
+export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
+  m: OutreachMessageView;
+  caps: OutreachCapabilities;
+  /** The recipient party's contacts, to change who an email draft goes to. */
+  contacts?: OutreachContactView[];
+  onChanged: () => void;
+  context?: ReactNode;
+  select?: { checked: boolean; onChange: (v: boolean) => void };
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [ack, setAck] = useState<string[]>([]);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState({ subject: m.subject ?? "", body: m.body, contactId: m.contactId ?? "" });
+  const [replying, setReplying] = useState(false);
+  const [reply, setReply] = useState<{ note: string; outcome: ReplyOutcome; repliedOn: string; optOut: boolean }>({ note: "", outcome: "interested", repliedOn: todayIST(), optOut: false });
+
+  const isEmail = m.channel === "email";
+  const codes = [...new Set(m.lint.warnings.map((w) => w.code))];
+  const allRead = codes.every((c) => ack.includes(c));
+  const to = isEmail ? m.toAddress ?? "no address yet" : m.toHandle ? `@${m.toHandle}` : "no handle";
+
+  async function act(key: string, path: string, body?: unknown, method = "POST", after?: string) {
+    setBusy(key);
+    setErr(null);
+    setNote(null);
+    try {
+      await apiFetch(`${OUTREACH}/messages/${m.id}${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      if (after) setNote(after);
+      setEditing(false);
+      setReplying(false);
+      onChanged();
+    } catch (e) {
+      setErr(errorSentence(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+  const copy = async (text: string, what: string) => setNote((await copyText(text)) ? `${what} copied.` : "Couldn't copy — select the text and copy it by hand.");
+
+  return (
+    <article className="card p-4 min-w-0" aria-label={`${CHANNEL_LABEL[m.channel]} to ${m.partyName}`}>
+      {context}
+      <header className="flex flex-wrap items-center gap-2 mb-3">
+        {select && m.status === "draft" && (
+          <input type="checkbox" aria-label="Select for bulk approval" checked={select.checked} onChange={(e) => select.onChange(e.target.checked)} />
+        )}
+        <Pill tone={MESSAGE_STATUS_TONE[m.status]}>{MESSAGE_STATUS_LABEL[m.status]}</Pill>
+        <span className="text-sm font-bold">{CHANNEL_LABEL[m.channel]}</span>
+        <span className="text-sm text-ink-3 min-w-0 break-all">to {m.partyName}{m.contactName ? ` · ${m.contactName}` : ""} · {to}</span>
+        <span className="ml-auto text-xs text-ink-4">{m.origin === "ai" ? "AI variation" : m.origin === "template" ? "From a template" : "Written by hand"}{m.createdBy ? ` · ${m.createdBy}` : ""}</span>
+      </header>
+
+      {editing ? (
+        <div className="grid grid-cols-1 gap-3">
+          {isEmail && (
+            <>
+              <label className="block">
+                <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Goes to</span>
+                <select className="input w-full" value={draft.contactId} onChange={(e) => setDraft((d) => ({ ...d, contactId: e.target.value }))}>
+                  <option value="">Choose a contact…</option>
+                  {(contacts ?? []).filter((c) => c.email).map((c) => <option key={c.id} value={c.id}>{c.name ? `${c.name} · ` : ""}{c.email}{c.status !== "verified" ? ` (${c.status})` : ""}</option>)}
+                </select>
+              </label>
+              <label className="block">
+                <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Subject</span>
+                <input className="input w-full" value={draft.subject} maxLength={150} onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))} />
+              </label>
+            </>
+          )}
+          <label className="block">
+            <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Message</span>
+            <textarea className="input w-full font-mono text-[13px] leading-relaxed" rows={10} value={draft.body} onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))} />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn btn-sm" disabled={busy !== null || !draft.body.trim()} onClick={() => act("save", "", { body: draft.body, ...(isEmail ? { subject: draft.subject, contactId: draft.contactId || null } : {}) }, "PATCH", "Saved.")}>{busy === "save" ? "Saving…" : "Save"}</button>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => { setEditing(false); setDraft({ subject: m.subject ?? "", body: m.body, contactId: m.contactId ?? "" }); }}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {isEmail && <p className="text-sm mb-2"><span className="text-ink-3">Subject:</span> <b className="break-words">{m.subject || "—"}</b></p>}
+          <pre className="card-inset p-3 text-[13px] leading-relaxed whitespace-pre-wrap break-words font-sans">{m.body}</pre>
+        </>
+      )}
+
+      {m.lint.errors.length > 0 && (
+        <ul className="mt-3 grid grid-cols-1 gap-1 text-sm text-danger" role="alert">
+          {m.lint.errors.map((e) => <li key={`${e.code}${e.message}`}>✕ {e.message}</li>)}
+        </ul>
+      )}
+      {m.lint.warnings.length > 0 && m.status === "draft" && (
+        <div className="mt-3 grid grid-cols-1 gap-1.5">
+          {m.lint.warnings.map((w) => (
+            caps.canApprove ? (
+              <Check key={`${w.code}${w.message}`} checked={ack.includes(w.code)} onChange={(v) => setAck((a) => (v ? [...new Set([...a, w.code])] : a.filter((x) => x !== w.code)))}>
+                <span className="text-attention">{w.message}</span> <span className="text-ink-4">— I've read this</span>
+              </Check>
+            ) : <p key={`${w.code}${w.message}`} className="text-sm text-attention">! {w.message}</p>
+          ))}
+        </div>
+      )}
+
+      {m.lastError && m.status !== "sent" && <p className="mt-3 text-sm text-attention">{m.lastError}</p>}
+      {m.status === "sent" && <p className="mt-3 text-xs text-ink-3">Sent {when(m.sentAt)}{m.sentByHand ? ` by ${m.sentBy ?? "a team member"} (by hand)` : " from the outreach mailbox"}{m.approvedBy ? ` · approved by ${m.approvedBy}` : ""}</p>}
+      {m.repliedAt && (
+        <div className="mt-3 card-inset p-3 text-sm">
+          <p className="text-success font-bold">Reply logged {when(m.repliedAt)}{m.replyOutcome ? ` · ${REPLY_OUTCOME_LABEL[m.replyOutcome]}` : ""}</p>
+          {m.replyNote && <p className="mt-1 whitespace-pre-wrap break-words text-ink-2">{m.replyNote}</p>}
+        </div>
+      )}
+
+      {replying && (
+        <form className="mt-3 grid grid-cols-1 gap-3 card-inset p-3" onSubmit={(e) => { e.preventDefault(); act("reply", "/reply", reply, "POST", "Reply logged."); }}>
+          <label className="block">
+            <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">What they said</span>
+            <textarea className="input w-full" rows={3} value={reply.note} onChange={(e) => setReply((r) => ({ ...r, note: e.target.value }))} autoFocus />
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block">
+              <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Outcome</span>
+              <select className="input w-full" value={reply.outcome} onChange={(e) => setReply((r) => ({ ...r, outcome: e.target.value as ReplyOutcome }))}>
+                {REPLY_OUTCOMES.map((o) => <option key={o} value={o}>{REPLY_OUTCOME_LABEL[o]}</option>)}
+              </select>
+            </label>
+            <label className="block">
+              <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Replied on</span>
+              <input type="date" className="input w-full" max={todayIST()} value={reply.repliedOn} onChange={(e) => setReply((r) => ({ ...r, repliedOn: e.target.value }))} />
+            </label>
+          </div>
+          <Check checked={reply.optOut} onChange={(v) => setReply((r) => ({ ...r, optOut: v }))}>They asked not to be contacted again <span className="text-ink-4">— puts the address and the handle on the do-not-contact list and cancels anything still waiting for them</span></Check>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className="btn btn-sm" disabled={busy !== null || !reply.note.trim()}>{busy === "reply" ? "Saving…" : "Log reply"}</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setReplying(false)}>Cancel</button>
+          </div>
+        </form>
+      )}
+
+      {!editing && !replying && (
+        <footer className="mt-4 flex flex-wrap items-center gap-2">
+          {m.status === "draft" && (
+            <>
+              {caps.canApprove
+                ? <button type="button" className="btn btn-sm" disabled={busy !== null || m.lint.errors.length > 0 || !allRead} onClick={() => act("approve", "/approve", { ack }, "POST", isEmail && caps.emailConfigured ? "Approved. It goes out in the sending hours." : "Approved.")} aria-live="polite">{busy === "approve" ? "Approving…" : "Approve"}</button>
+                : <span className="text-xs text-ink-3">Waiting for an approver.</span>}
+              {caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => setEditing(true)}>Edit</button>}
+              {caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("delete", "", undefined, "DELETE")}>Delete</button>}
+            </>
+          )}
+          {m.status === "approved" && caps.canManage && (
+            <>
+              {isEmail ? (
+                <>
+                  <span className="text-xs text-ink-3">{caps.emailConfigured ? "Queued: the outreach mailbox sends it in the sending hours." : "Email sending isn't set up here. Send it from your own mailbox, then mark it as sent."}</span>
+                  {!caps.emailConfigured && m.toAddress && <a className="btn btn-sm" href={`mailto:${m.toAddress}?subject=${encodeURIComponent(m.subject ?? "")}&body=${encodeURIComponent(m.body)}`}>Open in my mail app</a>}
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(m.body, "Message")}>Copy message</button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="btn btn-sm" onClick={() => copy(m.body, "Message")}>Copy message</button>
+                  {m.toHandle && <a className="btn btn-ghost btn-sm" href={igDmUrl(m.toHandle)} target="_blank" rel="noopener noreferrer">Open Instagram chat ↗</a>}
+                  {m.toHandle && <a className="btn btn-ghost btn-sm" href={igProfileUrl(m.toHandle)} target="_blank" rel="noopener noreferrer">Profile ↗</a>}
+                </>
+              )}
+              {(!isEmail || !caps.emailConfigured) && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("sent", "/mark-sent", {}, "POST", "Marked as sent.")}>{busy === "sent" ? "Saving…" : "Mark as sent"}</button>}
+              <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("unapprove", "/unapprove", {}, "POST")}>Take back approval</button>
+            </>
+          )}
+          {m.status === "sending" && <span className="inline-flex items-center gap-2 text-xs text-ink-3"><span className="spinner" aria-hidden /> Being sent…</span>}
+          {m.status === "sent" && caps.canManage && !m.repliedAt && <button type="button" className="btn btn-sm" onClick={() => setReplying(true)}>Log a reply</button>}
+          {m.status === "sent" && caps.canManage && m.repliedAt && <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setReply((r) => ({ ...r, note: m.replyNote ?? "" })); setReplying(true); }}>Change the reply</button>}
+          {m.status === "failed" && caps.canManage && (
+            <>
+              {caps.canApprove && <button type="button" className="btn btn-sm" disabled={busy !== null || m.lint.errors.length > 0} onClick={() => act("retry", "/retry", {}, "POST", "Queued again.")}>{busy === "retry" ? "Queuing…" : "Send again"}</button>}
+              <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("unapprove", "/unapprove", {}, "POST")}>Back to draft</button>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("cancel", "/cancel", {}, "POST")}>Cancel it</button>
+            </>
+          )}
+          {m.status === "cancelled" && caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("delete", "", undefined, "DELETE")}>Delete</button>}
+          {note && <span className="text-xs text-success" role="status">{note}</span>}
+          {err && <span className="text-sm text-danger basis-full" role="alert">{err}</span>}
+        </footer>
+      )}
+      {(editing || replying) && err && <p className="mt-2 text-sm text-danger" role="alert">{err}</p>}
+    </article>
+  );
+}

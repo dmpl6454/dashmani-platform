@@ -1,0 +1,215 @@
+"use client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { apiFetch } from "@/lib/api";
+import { errorSentence } from "@/lib/messages";
+import { OUTREACH, partyName } from "@/lib/outreach";
+import { CHANNELS, CHANNEL_LABEL, LINK_ROLE_LABEL, OUTREACH_LIMITS, type Channel, type OutreachLead, type OutreachSettings, type VariantView, type VariantsResponse } from "@dashmani/shared/src/outreach/types";
+import { lintMessage } from "@dashmani/shared/src/outreach/personalise";
+import { WideModal } from "./ui";
+
+// Write one message for one recipient of a lead. The variations come from the server (every
+// template whose variables all resolve from VERIFIED facts, plus AI ones on request); the checks
+// under the editor are the shared rules, run here on every keystroke exactly as the server runs
+// them at approval. Saving makes a DRAFT — nothing is sent from here.
+
+export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose, onSaved }: {
+  lead: OutreachLead;
+  settings: OutreachSettings;
+  aiConfigured: boolean;
+  initialPartyId?: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const firstParty = initialPartyId ?? lead.links.find((l) => l.role === "brand")?.party.id ?? lead.links[0]?.party.id ?? "";
+  const [partyId, setPartyId] = useState(firstParty);
+  const [channel, setChannel] = useState<Channel>("email");
+  const link = lead.links.find((l) => l.party.id === partyId);
+  const emailContacts = useMemo(() => (link?.party.contacts ?? []).filter((c) => c.email && c.status !== "invalid" && !c.suppressed), [link]);
+  const [contactId, setContactId] = useState("");
+  const [resp, setResp] = useState<VariantsResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [picked, setPicked] = useState<VariantView | null>(null);
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  const [saving, setSaving] = useState(false);
+  const typed = useRef(false);
+  const request = useRef(0);
+
+  // A sensible default recipient: a decision-maker with an address, else the first address.
+  useEffect(() => {
+    const best = emailContacts.find((c) => c.isDecisionMaker && c.status === "verified") ?? emailContacts.find((c) => c.status === "verified") ?? emailContacts[0];
+    setContactId(channel === "email" ? best?.id ?? "" : "");
+  }, [partyId, channel, emailContacts]);
+
+  function use(v: VariantView) {
+    setPicked(v);
+    setSubject(v.subject ?? "");
+    setBody(v.body);
+    typed.current = false;
+  }
+
+  async function load(ai: boolean) {
+    if (!partyId) return;
+    const mine = ++request.current;
+    setErr(null);
+    if (ai) setAiBusy(true);
+    else setLoading(true);
+    try {
+      const r = await apiFetch<VariantsResponse>(`${OUTREACH}/leads/${lead.id}/variants`, { method: "POST", body: JSON.stringify({ partyId, contactId: contactId || null, channel, ai }) });
+      if (mine !== request.current) return;
+      setResp(r.data);
+      // Never overwrite what a person has typed.
+      if (!typed.current && r.data.variants[0] && !ai) use(r.data.variants[0]);
+      if (!r.data.variants.length && !typed.current) {
+        setPicked(null);
+        setSubject("");
+        setBody("");
+      }
+    } catch (e) {
+      if (mine === request.current) setErr(errorSentence(e));
+    } finally {
+      if (mine === request.current) {
+        setLoading(false);
+        setAiBusy(false);
+      }
+    }
+  }
+  useEffect(() => {
+    load(false);
+    // `load` reads the latest state itself; only a change of recipient or channel asks again.
+  }, [partyId, channel, contactId]); // eslint-disable-line
+
+  const lint = useMemo(
+    () => lintMessage({ channel, subject, body }, {
+      approvedClaims: settings.approvedClaims,
+      senderName: settings.senderName,
+      parties: lead.links.map((l) => ({ name: l.party.displayName, nameVerified: l.party.nameVerified, handle: l.party.igHandle, linkVerified: l.verified, isRecipient: l.party.id === partyId })),
+    }),
+    [channel, subject, body, settings, lead.links, partyId],
+  );
+
+  async function save() {
+    setSaving(true);
+    setErr(null);
+    try {
+      const unchanged = picked && picked.body === body && (picked.subject ?? "") === subject;
+      await apiFetch(`${OUTREACH}/leads/${lead.id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ partyId, contactId: contactId || null, channel, subject: channel === "email" ? subject : null, body, origin: unchanged ? picked!.origin : "manual", templateKey: unchanged ? picked!.templateKey : null }),
+      });
+      onSaved();
+    } catch (e) {
+      setErr(errorSentence(e));
+      setSaving(false);
+    }
+  }
+
+  const known = resp ? Object.entries(resp.variables).filter(([, v]) => v.value != null) : [];
+  const unknown = resp ? Object.entries(resp.variables).filter(([, v]) => v.value == null) : [];
+  const limit = channel === "email" ? OUTREACH_LIMITS.emailBodyMax : OUTREACH_LIMITS.dmMax;
+
+  return (
+    <WideModal title="Write a message" onClose={onClose}>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <label className="block min-w-0">
+          <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">To</span>
+          <select className="input w-full" value={partyId} onChange={(e) => setPartyId(e.target.value)}>
+            {lead.links.map((l) => <option key={l.id} value={l.party.id}>{partyName(l.party)} · {LINK_ROLE_LABEL[l.role]}{l.verified ? "" : " (not verified)"}</option>)}
+          </select>
+        </label>
+        <label className="block min-w-0">
+          <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Channel</span>
+          <select className="input w-full" value={channel} onChange={(e) => setChannel(e.target.value as Channel)}>
+            {CHANNELS.map((c) => <option key={c} value={c}>{CHANNEL_LABEL[c]}{c === "instagram_dm" ? " (you send it)" : ""}</option>)}
+          </select>
+        </label>
+        {channel === "email" ? (
+          <label className="block min-w-0">
+            <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Contact</span>
+            <select className="input w-full" value={contactId} onChange={(e) => setContactId(e.target.value)}>
+              <option value="">{emailContacts.length ? "Choose a contact…" : "No email contact yet"}</option>
+              {emailContacts.map((c) => <option key={c.id} value={c.id}>{c.name ? `${c.name} · ` : ""}{c.email}{c.status === "candidate" ? " (not verified)" : ""}</option>)}
+            </select>
+          </label>
+        ) : (
+          <div className="min-w-0">
+            <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Instagram</span>
+            <p className="text-sm break-all pt-2">{link?.party.igHandle ? `@${link.party.igHandle}` : <span className="text-attention">No handle on file</span>}</p>
+          </div>
+        )}
+      </div>
+      {channel === "email" && !emailContacts.length && <p className="text-sm text-attention">This party has no usable email address yet. Add a contact on the lead, or write an Instagram message instead. You can still save a draft.</p>}
+
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 min-w-0">
+        <section className="lg:col-span-2 min-w-0" aria-label="Variations">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h3 className="text-[11px] uppercase tracking-[0.12em] text-ink-3 font-bold">Variations</h3>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={aiBusy || loading || !aiConfigured} title={aiConfigured ? undefined : "AI variations aren't set up on this server"} onClick={() => load(true)}>
+              {aiBusy ? "Writing…" : "Add AI variations"}
+            </button>
+          </div>
+          {loading && !resp ? <p className="text-sm text-ink-3 flex items-center gap-2"><span className="spinner" aria-hidden /> Looking at what is verified…</p> : null}
+          <ul className="grid grid-cols-1 gap-2">
+            {resp?.variants.map((v, i) => {
+              const on = picked?.body === v.body && picked?.name === v.name;
+              return (
+                <li key={`${v.name}${i}`}>
+                  <button type="button" onClick={() => use(v)} aria-pressed={on}
+                    className={`w-full text-left p-3 border-2 min-w-0 ${on ? "border-indigo bg-indigo-soft/40" : "border-border hover:border-white/50"}`}>
+                    <span className="block text-xs font-bold mb-1">{v.name}{v.origin === "ai" ? " · AI" : ""}</span>
+                    <span className="block text-xs text-ink-3 whitespace-pre-wrap break-words max-h-24 overflow-hidden">{v.body}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {resp && !resp.variants.length && <p className="text-sm text-ink-3">No template fits what is verified so far. Write the message by hand, or verify more below.</p>}
+          {resp?.ai.note && <p className="text-xs text-ink-3 mt-2">{resp.ai.note}</p>}
+          {resp && resp.unusable.length > 0 && (
+            <details className="mt-3">
+              <summary className="text-xs text-ink-3 cursor-pointer">{resp.unusable.length} more template{resp.unusable.length === 1 ? "" : "s"} need{resp.unusable.length === 1 ? "s" : ""} something first</summary>
+              <ul className="mt-2 grid grid-cols-1 gap-2 text-xs">
+                {resp.unusable.map((u) => <li key={u.templateKey} className="card-inset p-2"><b>{u.name}</b><span className="block text-ink-3">{u.why.join(" ")}</span></li>)}
+              </ul>
+            </details>
+          )}
+        </section>
+
+        <section className="lg:col-span-3 min-w-0 grid grid-cols-1 gap-3 content-start" aria-label="Message">
+          {channel === "email" && (
+            <label className="block">
+              <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Subject</span>
+              <input className="input w-full" value={subject} maxLength={OUTREACH_LIMITS.subjectMax} onChange={(e) => { typed.current = true; setSubject(e.target.value); }} />
+            </label>
+          )}
+          <label className="block">
+            <span className="flex justify-between text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1"><span>Message</span><span className={`tabular-nums ${body.length > limit ? "text-danger" : ""}`}>{body.length} / {limit}</span></span>
+            <textarea className="input w-full font-mono text-[13px] leading-relaxed" rows={12} value={body} onChange={(e) => { typed.current = true; setBody(e.target.value); }} />
+          </label>
+          {lint.errors.length > 0 && <ul className="grid grid-cols-1 gap-1 text-sm text-danger" role="alert">{lint.errors.map((e) => <li key={`${e.code}${e.message}`}>✕ {e.message}</li>)}</ul>}
+          {lint.warnings.length > 0 && <ul className="grid grid-cols-1 gap-1 text-sm text-attention">{lint.warnings.map((w) => <li key={`${w.code}${w.message}`}>! {w.message}</li>)}</ul>}
+          {body.trim() && !lint.errors.length && !lint.warnings.length && <p className="text-sm text-success">Passes every check.</p>}
+          <p className="text-xs text-ink-3">{lint.errors.length ? "It can be saved as a draft, but it can't be approved until the points in red are fixed." : lint.warnings.length ? "The approver has to read and tick each warning." : channel === "email" ? "Saving makes a draft. An approved email is sent from the outreach mailbox." : "Saving makes a draft. Once approved you copy it and send it on Instagram yourself."}</p>
+        </section>
+      </div>
+
+      {resp && (
+        <details>
+          <summary className="text-xs text-ink-3 cursor-pointer">What a message may say about this campaign ({known.length} known, {unknown.length} not yet)</summary>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1 mt-2 text-xs">
+            {known.map(([k, v]) => <p key={k} className="min-w-0 break-words"><code className="text-indigo-light">{`{${k}}`}</code> {v.value}</p>)}
+            {unknown.map(([k, v]) => <p key={k} className="min-w-0 break-words text-ink-3"><code>{`{${k}}`}</code> — {v.why}</p>)}
+          </div>
+        </details>
+      )}
+
+      {err && <p className="text-sm text-danger" role="alert">{err}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn" disabled={saving || !body.trim() || !partyId} onClick={save} aria-live="polite">{saving ? "Saving…" : "Save draft"}</button>
+        <button type="button" className="btn btn-ghost" disabled={saving} onClick={onClose}>Cancel</button>
+      </div>
+    </WideModal>
+  );
+}

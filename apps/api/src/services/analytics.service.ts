@@ -1,6 +1,6 @@
 import { prisma } from "@dashmani/db";
 import { countTeams } from "./team.service";
-import { todayIST, istMidnight, dateToIST } from "@dashmani/shared";
+import { todayIST, istMidnight, istDayStart, dateToIST } from "@dashmani/shared";
 
 // ===== Date helpers =====
 // All "today" computations use IST (UTC+5:30) so they remain correct between
@@ -17,7 +17,7 @@ function startOfMonth(): Date {
  * timestamp it dropped everything done between 00:00 and 05:30 IST on the 1st.
  */
 function monthStartInstant(): Date {
-  return new Date(startOfMonth().getTime() - 5.5 * 3600_000);
+  return istDayStart(dateToIST(startOfMonth()));
 }
 
 function todayDate(): Date {
@@ -512,6 +512,11 @@ export async function getClientContentAnalytics(clientId: string) {
   // getUTCDay() on the IST-midnight date gives us the correct IST day-of-week
   const weekStart = new Date(todayMid.getTime() - todayMid.getUTCDay() * 86400000);
   const weekEnd = new Date(weekStart.getTime() + 7 * 86400000);
+  // scheduledAt/publishedAt are TIMESTAMPS: bound them by the real 00:00 IST
+  // instants, not the DATE keys above (00:00Z = 05:30 IST) — same trap as
+  // monthStartInstant(). The DATE keys stay for the bucket arithmetic below.
+  const weekStartAt = istDayStart(dateToIST(weekStart));
+  const weekEndAt = istDayStart(dateToIST(weekEnd));
 
   const thirtyDaysAgo = new Date(todayMid.getTime() - 30 * 86400000);
 
@@ -548,7 +553,7 @@ export async function getClientContentAnalytics(clientId: string) {
       where: {
         ...projectFilter,
         status: "SCHEDULED",
-        scheduledAt: { gte: weekStart, lt: weekEnd },
+        scheduledAt: { gte: weekStartAt, lt: weekEndAt },
       },
     }),
 
@@ -556,7 +561,7 @@ export async function getClientContentAnalytics(clientId: string) {
       where: {
         ...projectFilter,
         status: "PUBLISHED",
-        publishedAt: { gte: weekStart, lt: weekEnd },
+        publishedAt: { gte: weekStartAt, lt: weekEndAt },
       },
     }),
 

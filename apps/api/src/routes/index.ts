@@ -38,6 +38,7 @@ import salesBankRoutes from "./sales-bank.routes";
 import salesReconcileRoutes from "./sales-reconcile.routes";
 import salesLinksRoutes from "./sales-links.routes";
 import salesVendorsRoutes from "./sales-vendors.routes";
+import salesOutreachRoutes from "./sales-outreach.routes";
 import creatorAuthRoutes from "./creator-auth.routes";
 import creatorRoutes from "./creator.routes";
 import creatorMetaRoutes from "./creator-meta.routes";
@@ -94,6 +95,9 @@ router.use(salesReconcileRoutes);
 router.use(salesLinksRoutes);
 // External pages + vendors, and a Pipeline campaign's page list and revenue (2026-11-18).
 router.use(salesVendorsRoutes);
+// Outreach (sales portal /outreach, 2026-12-02): after every other sales router — sales-seams.test.ts
+// pins the order of the first six, and /sales/outreach/* collides with none of them.
+router.use(salesOutreachRoutes);
 // Creator portal (creators.digitalsukoon.com): /creator/* (own auth, dark unless CREATORS_ENABLED=1),
 // the staff review queue /admin/creators* (before any parameterised /admin/:x router), and Meta's
 // app-wide deauthorize / data-deletion callbacks.

@@ -52,6 +52,8 @@ const LLM_PRICES: Record<string, { inPerM: number; cachedPerM: number; outPerM: 
   "claude-haiku-4-5": { inPerM: 1.0, cachedPerM: 1.0, outPerM: 5.0 },
   "claude-haiku-4-5-20251001": { inPerM: 1.0, cachedPerM: 1.0, outPerM: 5.0 },
   "claude-sonnet-4-20250514": { inPerM: 3.0, cachedPerM: 3.0, outPerM: 15.0 },
+  // Outreach message variations (services/outreach/ai.ts). $4 / $20 per MTok, cache reads $0.20.
+  "claude-opus-5-5": { inPerM: 4.0, cachedPerM: 0.2, outPerM: 20.0 },
   // DeepSeek V4-Flash (non-thinking) — the ACTIVE extraction provider (2026-07-15).
   // Cache-hit input $0.0028/M, cache-miss $0.14/M, output $0.28/M — OFFICIAL, from
   // api-docs.deepseek.com. Cache is on-disk, enabled by default, NO storage fee.

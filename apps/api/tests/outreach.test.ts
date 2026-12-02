@@ -1,0 +1,702 @@
+/**
+ * Outreach (sales portal /outreach) — routes, the approval rule, the email sender against a fake
+ * mailer, the background reader against a fake Graph and a fake website, and the AI writer filter.
+ * Spec: docs/superpowers/specs/2026-12-02-sales-outreach-design.md.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import request from "supertest";
+import { prisma } from "@dashmani/db";
+import { outreach as O } from "@dashmani/shared";
+import app from "../src/app";
+import { encryptToken } from "../src/utils/token-crypto";
+import { runOutreachEmailTick, __resetOutreachEmailWorker } from "../src/services/outreach/email.worker";
+import { runOutreachDiscoveryTick, __resetOutreachDiscovery } from "../src/services/outreach/discovery.worker";
+import { setOutreachMailer, type OutreachMail } from "../src/services/outreach/mailer";
+import { setOutreachAiWriter } from "../src/services/outreach/ai";
+import { __resetOutreachMeta, type GraphFn } from "../src/services/outreach/meta";
+import { OUTREACH_SETTINGS_KEY } from "../src/services/outreach/settings";
+import type { FetchText } from "../src/services/outreach/site-scan";
+import { createTestRole, createTestUser, generateClientToken, generateToken } from "./helpers";
+
+const auth = (t: string) => ({ Authorization: `Bearer ${t}` });
+const BASE = "/v1/sales/outreach";
+const IST = 330 * 60_000;
+const YEAR = new Date(Date.now() + IST).getUTCFullYear();
+const DAY = `${YEAR}-01-19`;
+const REEL = "https://www.instagram.com/someactor/reel/ABC123xyz/";
+const PRD_MESSAGE = "Hi Drools Team,\n\nWe saw your Drools placement on 19 Jan. We can put that same campaign in front of 300M+ views a day across our network.\n\nHappy to talk tomorrow if useful.\n\n+91 60001 89766\nKapil";
+
+/** The next Mon–Fri at `hhmm` India time that is still ahead of the real clock. */
+function nextWeekdayAt(hour: number, minute = 0): Date {
+  const start = new Date(Date.now() + IST);
+  for (let i = 0; i < 9; i++) {
+    const d = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate() + i, hour, minute));
+    const at = new Date(d.getTime() - IST);
+    if (d.getUTCDay() >= 1 && d.getUTCDay() <= 5 && at.getTime() > Date.now() + 5_000) return at;
+  }
+  throw new Error("no weekday found");
+}
+
+type Call = { path: string; fields: string; label: string };
+const recent = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+const ACCOUNTS: Record<string, { id: string; name: string; bio: string; followers: number; website?: string; media: Array<Record<string, unknown>> }> = {
+  droolsindia: { id: "IG-DROOLS", name: "Drools India 🐾", bio: "Real nutrition. Collabs: collabs@drools.test | support@drools.test", followers: 250_000, website: "https://www.drools.test/", media: [] },
+  someactor: {
+    id: "IG-ACTOR", name: "Some Actor", bio: "Actor.", followers: 4_000_000,
+    media: [
+      { id: "m3", permalink: "https://www.instagram.com/p/ORGANIC0001/", caption: "Sunday with the family", media_product_type: "FEED", timestamp: recent(1) },
+      { id: "m2", permalink: "https://www.instagram.com/reel/PAID000001/", caption: "Treat time with @droolsindia 🐶 #ad", media_product_type: "REELS", timestamp: recent(2) },
+      { id: "m1", permalink: "https://www.instagram.com/reel/ABC123xyz/", caption: "Shoot day with @droolsindia and @the.agency #sponsored", media_product_type: "REELS", timestamp: `${DAY}T06:00:00+0000` },
+      { id: "m0", permalink: "https://www.instagram.com/reel/OLDPAID0001/", caption: "Throwback with @oldbrand #ad", media_product_type: "REELS", timestamp: recent(40) },
+    ],
+  },
+};
+
+function fakeGraph(calls: Call[], opts: { rateLimit?: boolean; refuseWebsite?: boolean; usagePct?: number; branded?: unknown } = {}): GraphFn {
+  return (async (path: string, params: Record<string, string | number | undefined>, _token: string, label: string) => {
+    const fields = String(params.fields ?? "");
+    calls.push({ path, fields, label });
+    if (opts.rateLimit) return { ok: false, rateLimited: true, authInvalid: false, status: 400, usage: null, error: "(#4) Application request limit reached", errorCode: 4 };
+    const ok = (data: unknown) => ({ ok: true, rateLimited: false, authInvalid: false, status: 200, usage: { source: "buc" as const, callCountPct: 5, usagePct: opts.usagePct ?? 5, regainMinutes: null }, data });
+    const err = (code: number, error: string) => ({ ok: false, rateLimited: false, authInvalid: false, status: 400, usage: null, error, errorCode: code });
+    if (path === "branded_content_search") return opts.branded === undefined ? err(10, "(#10) Application does not have permission for this action") : ok(opts.branded);
+    if (path !== "IGBIZ") return err(100, `unexpected ${path}`);
+    // Meta rejects `shortcode` inside business_discovery media (live, 2026-11-25): mirror that.
+    if (/media[^{]*\{[^}]*\bshortcode\b/.test(fields)) return err(100, "(#100) Please read documentation for supported fields.");
+    if (opts.refuseWebsite && fields.includes(",website")) return err(100, "(#100) Tried accessing nonexisting field (website) on node type (IGUser)");
+    const handle = fields.match(/username\(([a-z0-9._]+)\)/)?.[1] ?? "";
+    const a = ACCOUNTS[handle];
+    if (!a) return err(110, "(#110) Cannot find User");
+    const bd: Record<string, unknown> = { id: a.id, username: handle, name: a.name, biography: a.bio, followers_count: a.followers };
+    if (fields.includes(",website") && a.website) bd.website = a.website;
+    if (fields.includes("media.limit")) bd.media = { data: a.media };
+    return ok({ business_discovery: bd });
+  }) as GraphFn;
+}
+
+const SITE: Record<string, { status?: number; text?: string }> = {
+  "https://www.drools.test/robots.txt": { status: 404 },
+  "https://www.drools.test/": { text: `<a href="/contact-us">Contact</a> hello@drools.test` },
+  "https://www.drools.test/contact-us": { text: `<a href="mailto:marketing@drools.test">Marketing</a> careers@drools.test <a href="tel:+91 22 4000 1234">call</a>` },
+};
+const fakeSite = (seen: string[]): FetchText =>
+  (async (raw: string) => {
+    seen.push(raw);
+    const p = SITE[raw];
+    return { url: raw, status: p?.status ?? (p ? 200 : 404), text: p?.text ?? "" };
+  }) as FetchText;
+
+describe("outreach", () => {
+  let salesToken: string;
+  let adminToken: string;
+  let employeeToken: string;
+  let clientToken: string;
+  let salesId: string;
+  const calls: Call[] = [];
+  const mails: OutreachMail[] = [];
+  let mailMode: "ok" | "refused" | "auth" | "ambiguous" | "temporary" = "ok";
+
+  const get = (path: string, t = salesToken) => request(app).get(`${BASE}${path}`).set(auth(t));
+  const post = (path: string, body: unknown = {}, t = salesToken) => request(app).post(`${BASE}${path}`).set(auth(t)).send(body as object);
+  const put = (path: string, body: unknown = {}, t = salesToken) => request(app).put(`${BASE}${path}`).set(auth(t)).send(body as object);
+  const patch = (path: string, body: unknown = {}, t = salesToken) => request(app).patch(`${BASE}${path}`).set(auth(t)).send(body as object);
+  const del = (path: string, t = salesToken) => request(app).delete(`${BASE}${path}`).set(auth(t));
+  const tick = (opts: Parameters<typeof fakeGraph>[1] = {}, seen: string[] = []) => runOutreachDiscoveryTick({ graph: fakeGraph(calls, opts), fetchText: fakeSite(seen), sleep: async () => {} });
+
+  beforeEach(async () => {
+    __resetOutreachDiscovery();
+    __resetOutreachEmailWorker();
+    __resetOutreachMeta();
+    calls.length = 0;
+    mails.length = 0;
+    mailMode = "ok";
+    await prisma.systemSetting.deleteMany({ where: { key: OUTREACH_SETTINGS_KEY } });
+    await createTestRole("Sales", ["view", "manage"].map((action) => ({ resource: "sales", action, scope: "global" })));
+    await createTestRole("Admin", ["view", "manage", "approve"].map((action) => ({ resource: "sales", action, scope: "global" })));
+    await createTestRole("Employee", [{ resource: "tasks", action: "view", scope: "own" }]);
+    const s = await createTestUser({ roleNames: ["Sales"], name: "Sales Person" });
+    const a = await createTestUser({ roleNames: ["Admin"], name: "Admin Person" });
+    const e = await createTestUser({ roleNames: ["Employee"] });
+    salesId = s.id;
+    salesToken = generateToken(s.id, s.email, ["Sales"]);
+    adminToken = generateToken(a.id, a.email, ["Admin"]);
+    employeeToken = generateToken(e.id, e.email, ["Employee"]);
+    clientToken = generateClientToken("00000000-0000-4000-8000-000000000001", "client@example.com");
+    const conn = await prisma.metaConnection.create({ data: { metaUserId: "fbuser1", connectedById: s.id, userTokenEnc: encryptToken("USER-TOKEN") } });
+    await prisma.metaAsset.create({ data: { connectionId: conn.id, kind: "INSTAGRAM_ACCOUNT", metaId: "IGBIZ", name: "Our Page", username: "ourpage", followerCount: 50_000 } });
+    setOutreachMailer({
+      sendMail: async (m) => {
+        if (mailMode === "refused") throw Object.assign(new Error("550 5.1.1 The email account does not exist"), { code: "EENVELOPE", command: "RCPT TO", responseCode: 550 });
+        if (mailMode === "auth") throw Object.assign(new Error("Invalid login: 535 5.7.8"), { code: "EAUTH", command: "AUTH PLAIN", responseCode: 535 });
+        if (mailMode === "ambiguous") throw Object.assign(new Error("Timeout"), { code: "ETIMEDOUT" });
+        if (mailMode === "temporary") throw Object.assign(new Error("451 4.3.0 try again"), { code: "EMESSAGE", command: "DATA", responseCode: 451 });
+        mails.push(m);
+        return { messageId: `<${mails.length}@outreach.test>` };
+      },
+    });
+  });
+  afterEach(() => {
+    setOutreachMailer(null);
+    setOutreachAiWriter(null);
+    vi.unstubAllEnvs();
+    __resetOutreachDiscovery();
+    __resetOutreachEmailWorker();
+  });
+
+  const emailOn = () => {
+    vi.stubEnv("OUTREACH_SMTP_USER", "outreach@digitalsukoon.test");
+    vi.stubEnv("OUTREACH_SMTP_PASS", "app-password");
+  };
+
+  async function newLead(extra: Record<string, unknown> = {}): Promise<O.OutreachLead> {
+    const r = await post("/leads", { url: REEL, brandName: "Drools", brandNameVerified: true, brandHandle: "@droolsindia", postedOn: DAY, ...extra });
+    expect(r.status).toBe(201);
+    return (await get(`/leads/${r.body.data.id}`)).body.data;
+  }
+  const brandOf = (l: O.OutreachLead) => l.links.find((x) => x.role === "brand")!;
+  async function withContact(l: O.OutreachLead, email = "marketing@drools.test"): Promise<string> {
+    const r = await post(`/parties/${brandOf(l).party.id}/contacts`, { name: "Rahul Sharma", role: "Marketing head", email, isDecisionMaker: true });
+    expect(r.status).toBe(201);
+    return (r.body.data as O.OutreachPartyPage).party.contacts.find((c) => c.email === email)!.id;
+  }
+  /** A lead with a verified brand contact and an approved email to it. */
+  async function approvedEmail(email = "marketing@drools.test", leadExtra: Record<string, unknown> = {}): Promise<{ lead: O.OutreachLead; messageId: string; contactId: string }> {
+    const lead = await newLead(leadExtra);
+    const contactId = await withContact(lead, email);
+    const m = await post(`/leads/${lead.id}/messages`, { partyId: brandOf(lead).party.id, contactId, channel: "email", subject: "Your Drools placement on 19 Jan", body: "Hi Rahul,\n\nWe saw your Drools placement on 19 Jan.\n\nKapil" });
+    expect(m.status).toBe(201);
+    const ok = await post(`/messages/${m.body.data.id}/approve`, {}, adminToken);
+    expect(ok.status).toBe(200);
+    return { lead, messageId: m.body.data.id, contactId };
+  }
+
+  // ── Gates ─────────────────────────────────────────────────────────────────────────────
+  it("is for the sales team: no token 401, an employee without the Sales role and a client 403", async () => {
+    expect((await request(app).get(`${BASE}/leads`)).status).toBe(401);
+    expect((await get("/leads", employeeToken)).status).toBe(403);
+    expect((await get("/leads", clientToken)).status).toBe(403);
+    expect((await post("/leads", { brandName: "X" }, employeeToken)).status).toBe(403);
+    expect((await get("/leads")).status).toBe(200);
+    expect((await get("/settings")).body.data.capabilities).toMatchObject({ canManage: true, canApprove: false, canAdmin: false, emailConfigured: false, metaConnected: true, aiConfigured: false });
+    expect((await get("/settings", adminToken)).body.data.capabilities).toMatchObject({ canApprove: true, canAdmin: true });
+  });
+
+  // ── Leads ─────────────────────────────────────────────────────────────────────────────
+  it("adds a lead from a campaign link: one lead per post, the brand and the creator linked as verified", async () => {
+    const lead = await newLead({ caption: "Shoot day with @droolsindia and @the.agency #sponsored", paidLabelSeen: false });
+    expect(lead).toMatchObject({ platform: "instagram", url: "https://www.instagram.com/reel/ABC123xyz/", postedOn: DAY, classification: "likely_paid", status: "new", source: "manual", ownerHandle: "someactor" });
+    expect(lead.brand).toMatchObject({ name: "Drools", handle: "droolsindia" });
+    expect(lead.creator).toMatchObject({ handle: "someactor" });
+    expect(lead.links.map((l) => [l.role, l.verified, l.party.igHandle])).toEqual([["brand", true, "droolsindia"], ["creator", true, "someactor"], ["mentioned", false, "the.agency"]]);
+    expect(brandOf(lead).party.nameVerified).toBe(true);
+    expect(lead.evidence.map((e) => e.detail)).toEqual(expect.arrayContaining(["#sponsored"]));
+
+    // The same post again (another tracking token, no username in the link): the same lead, not a second one.
+    const again = await post("/leads", { url: "https://instagram.com/reel/ABC123xyz/?igsh=zzz", brandName: "Drools" });
+    expect(again.status).toBe(200);
+    expect(again.body.data).toEqual({ id: lead.id, created: false });
+    expect(await prisma.outreachCampaign.count()).toBe(1);
+    expect(await prisma.outreachParty.count()).toBe(3);
+
+    const list = (await get("/leads?q=drools")).body.data as O.Paged<O.OutreachLeadRow>;
+    expect(list.total).toBe(1);
+    expect(list.rows[0]).toMatchObject({ id: lead.id, brand: { name: "Drools" }, messageCount: 0, owner: "Sales Person" });
+    expect(((await get("/leads?status=won")).body.data as O.Paged<O.OutreachLeadRow>).total).toBe(0);
+  });
+
+  it("refuses a profile link as a campaign, and adds several links at once", async () => {
+    const bad = await post("/leads", { url: "https://www.instagram.com/droolsindia/" });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.message).toMatch(/profile link/);
+    const bulk = await post("/leads/bulk", { text: `${REEL} @someactor\nhttps://www.instagram.com/p/XYZ98765/\nnot a link\nhttps://www.instagram.com/reel/ABC123xyz/` });
+    expect(bulk.status).toBe(201);
+    expect(bulk.body.data).toMatchObject({ created: 2, existing: 1 });
+    expect(bulk.body.data.invalid).toHaveLength(1);
+  });
+
+  it("a person's own classification is kept; handing it back returns the rules' answer", async () => {
+    const lead = await newLead({ caption: "Dinner with @droolsindia" });
+    expect(lead.classification).toBe("organic");
+    const seen = (await patch(`/leads/${lead.id}`, { paidLabelSeen: true })).body.data as O.OutreachLead;
+    expect(seen).toMatchObject({ classification: "confirmed_partnership", classificationBy: "rules", confidence: 95 });
+    const hand = (await patch(`/leads/${lead.id}`, { classification: "confirmed_ad" })).body.data as O.OutreachLead;
+    expect(hand).toMatchObject({ classification: "confirmed_ad", classificationBy: "staff" });
+    // New signals refresh the evidence but not a person's label.
+    expect(((await patch(`/leads/${lead.id}`, { paidLabelSeen: false })).body.data as O.OutreachLead).classification).toBe("confirmed_ad");
+    expect(((await patch(`/leads/${lead.id}`, { classification: null })).body.data as O.OutreachLead)).toMatchObject({ classification: "organic", classificationBy: "rules" });
+  });
+
+  // ── Variations and the approval rule ─────────────────────────────────────────────────
+  it("offers the PRD's message for a verified brand, and the handle greeting when the name isn't verified", async () => {
+    const lead = await newLead();
+    const v = (await post(`/leads/${lead.id}/variants`, { partyId: brandOf(lead).party.id, channel: "instagram_dm" })).body.data as O.VariantsResponse;
+    expect(v.variants[0]).toMatchObject({ origin: "template", templateKey: "brand-placement", body: PRD_MESSAGE, subject: null });
+    expect(v.variants[0].lint).toEqual({ errors: [], warnings: [] });
+    expect(v.variables.brand_name).toEqual({ value: "Drools", why: null });
+    expect(v.to).toEqual({ address: null, handle: "droolsindia" });
+    expect(v.ai).toEqual({ status: "none", note: null });
+
+    await patch(`/parties/${brandOf(lead).party.id}`, { nameVerified: false });
+    const h = (await post(`/leads/${lead.id}/variants`, { partyId: brandOf(lead).party.id, channel: "instagram_dm" })).body.data as O.VariantsResponse;
+    // The creator who posted it is a verified part of the campaign, so the "celebrity campaign" wording is offered too.
+    expect(h.variants.map((x) => x.templateKey)).toEqual(["brand-amplify", "brand-celebrity-campaign", "brand-campaign"]);
+    expect(h.variants[0].body.startsWith("Hi Team @droolsindia,\n\nWe saw your recent placement on 19 Jan.")).toBe(true);
+    expect(h.unusable.find((u) => u.templateKey === "brand-placement")?.why).toEqual(["The brand's name isn't verified yet."]);
+    // A party that isn't on the lead can't be written to.
+    expect((await post(`/leads/${lead.id}/variants`, { partyId: "00000000-0000-4000-8000-000000000009", channel: "email" })).status).toBe(400);
+  });
+
+  it("nothing is approved with an error, by someone who may not approve, or with an unread warning", async () => {
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    const contactId = await withContact(lead);
+    const draft = await post(`/leads/${lead.id}/messages`, { partyId, contactId, channel: "email", subject: "Your Drools placement", body: "Hi {contact_name},\n\nHope you are doing well. We reach 900M views a day.\n\nKapil" });
+    expect(draft.status).toBe(201);
+    const id = draft.body.data.id as string;
+    expect(draft.body.data).toMatchObject({ status: "draft", toAddress: "marketing@drools.test", recipientType: "brand" });
+    expect((draft.body.data as O.OutreachMessageView).lint.errors.map((e) => e.code)).toEqual(["UNRESOLVED"]);
+
+    // The Sales role drafts; by default only an admin approves.
+    const noRight = await post(`/messages/${id}/approve`, {});
+    expect(noRight.status).toBe(403);
+    expect(noRight.body.error.code).toBe("CANNOT_APPROVE");
+    // An admin can't approve a message with an unresolved placeholder either.
+    const notReady = await post(`/messages/${id}/approve`, {}, adminToken);
+    expect(notReady.status).toBe(422);
+    expect(notReady.body.error).toMatchObject({ code: "MESSAGE_NOT_READY" });
+    expect(notReady.body.error.message).toContain("{contact_name}");
+
+    const fixed = (await patch(`/messages/${id}`, { body: "Hi Rahul,\n\nHope you are doing well. We reach 900M views a day.\n\nKapil" })).body.data as O.OutreachMessageView;
+    expect(fixed.lint.errors).toEqual([]);
+    expect(fixed.lint.warnings.map((w) => w.code).sort()).toEqual(["GENERIC_OPENER", "UNAPPROVED_CLAIM"]);
+    const unread = await post(`/messages/${id}/approve`, { ack: ["GENERIC_OPENER"] }, adminToken);
+    expect(unread.status).toBe(409);
+    expect(unread.body.error.code).toBe("WARNINGS_NOT_ACKNOWLEDGED");
+    const ok = await post(`/messages/${id}/approve`, { ack: ["GENERIC_OPENER", "UNAPPROVED_CLAIM"] }, adminToken);
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toMatchObject({ status: "approved", approvedBy: "Admin Person" });
+
+    // Approved text is locked; taking the approval back unlocks it.
+    expect((await patch(`/messages/${id}`, { body: "changed" })).status).toBe(409);
+    expect((await del(`/messages/${id}`)).status).toBe(409);
+    expect(((await post(`/messages/${id}/unapprove`)).body.data as O.OutreachMessageView)).toMatchObject({ status: "draft", approvedBy: null });
+    expect((await patch(`/messages/${id}`, { body: "Hi Rahul,\n\nKapil" })).status).toBe(200);
+
+    // With the setting changed, the Sales role may approve.
+    const settings = (await get("/settings")).body.data.settings as O.OutreachSettings;
+    expect((await put("/settings", { ...settings, approver: "sales" })).status).toBe(403);
+    expect((await put("/settings", { ...settings, approver: "sales" }, adminToken)).status).toBe(200);
+    expect((await post(`/messages/${id}/approve`, {})).status).toBe(200);
+  });
+
+  it("a message to a recipient whose part in the campaign is not verified, or with no address, can't be approved", async () => {
+    const lead = await newLead({ caption: "With @droolsindia and @the.agency #ad" });
+    const agency = lead.links.find((l) => l.party.igHandle === "the.agency")!;
+    const dm = await post(`/leads/${lead.id}/messages`, { partyId: agency.party.id, channel: "instagram_dm", body: "Hi,\n\nWe came across your recent campaign.\n\nKapil" });
+    expect((dm.body.data as O.OutreachMessageView).lint.errors.map((e) => e.code)).toEqual(["RECIPIENT_UNVERIFIED"]);
+    expect((await post(`/messages/${dm.body.data.id}/approve`, {}, adminToken)).status).toBe(422);
+    // A person says what the tagged account is and verifies it: the same message now passes.
+    const linked = (await patch(`/leads/${lead.id}/parties/${agency.id}`, { role: "agency", verified: true })).body.data as O.OutreachLead;
+    expect(linked.links.find((l) => l.id === agency.id)).toMatchObject({ role: "agency", verified: true });
+    expect(linked.links.find((l) => l.id === agency.id)!.party.kind).toBe("agency");
+    expect((await post(`/messages/${dm.body.data.id}/approve`, {}, adminToken)).status).toBe(200);
+
+    const email = await post(`/leads/${lead.id}/messages`, { partyId: brandOf(lead).party.id, channel: "email", subject: "Hello", body: "Hi Drools Team,\n\nKapil" });
+    expect((email.body.data as O.OutreachMessageView).lint.errors.map((e) => e.code)).toEqual(["NO_ADDRESS"]);
+    expect((await post(`/messages/${email.body.data.id}/approve`, {}, adminToken)).status).toBe(422);
+  });
+
+  // ── The email sender ──────────────────────────────────────────────────────────────────
+  it("sends nothing without the dedicated outreach mailbox", async () => {
+    await approvedEmail();
+    const r = await runOutreachEmailTick({ now: () => nextWeekdayAt(12) });
+    expect(r.sent).toBe(0);
+    expect(r.hold).toMatch(/isn't set up/);
+    expect(mails).toEqual([]);
+    expect((await get("/summary")).body.data).toMatchObject({ queuedEmails: 1, emailHold: expect.stringMatching(/isn't set up/) });
+  });
+
+  it("sends an approved email once, with the footer, and moves the lead to contacted", async () => {
+    emailOn();
+    const { lead, messageId } = await approvedEmail();
+    const now = nextWeekdayAt(12);
+    expect(await runOutreachEmailTick({ now: () => now })).toEqual({ sent: 1, hold: null });
+    expect(mails).toHaveLength(1);
+    expect(mails[0]).toMatchObject({ to: "marketing@drools.test", subject: "Your Drools placement on 19 Jan", from: '"Kapil" <outreach@digitalsukoon.test>' });
+    expect(mails[0].text).toContain("We saw your Drools placement on 19 Jan.");
+    expect(mails[0].text).toContain("Digital Sukoon Private Limited, 702, Parinee I");
+    const after = (await get(`/leads/${lead.id}`)).body.data as O.OutreachLead;
+    expect(after.status).toBe("contacted");
+    expect(after.messages[0]).toMatchObject({ id: messageId, status: "sent", sentByHand: false });
+    // Nothing left to send, and the same email never goes twice.
+    expect((await runOutreachEmailTick({ now: () => new Date(now.getTime() + 10 * 60_000) })).sent).toBe(0);
+    expect(mails).toHaveLength(1);
+  });
+
+  it("keeps to the hours, the gap between emails and the daily cap", async () => {
+    emailOn();
+    await approvedEmail("a@drools.test");
+    await approvedEmail("b@drools.test", { url: "https://www.instagram.com/reel/SECOND00001/" });
+    await approvedEmail("c@drools.test", { url: "https://www.instagram.com/reel/THIRD000001/" });
+    const night = await runOutreachEmailTick({ now: () => nextWeekdayAt(22) });
+    expect(night.sent).toBe(0);
+    expect(night.hold).toMatch(/10:00–18:00 India time/);
+    const noon = nextWeekdayAt(12);
+    expect((await runOutreachEmailTick({ now: () => noon })).sent).toBe(1);
+    // 30 seconds later: inside the 120-second gap.
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 30_000) })).sent).toBe(0);
+    const settings = (await get("/settings")).body.data.settings as O.OutreachSettings;
+    await put("/settings", { ...settings, email: { ...settings.email, dailyCap: 2 } }, adminToken);
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 5 * 60_000) })).sent).toBe(1);
+    const capped = await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 10 * 60_000) });
+    expect(capped.sent).toBe(0);
+    expect(capped.hold).toMatch(/limit of 2 emails/);
+    expect(mails.map((m) => m.to)).toEqual(["a@drools.test", "b@drools.test"]);
+  });
+
+  it("re-checks at send time: a do-not-contact address or a closed lead is cancelled, never sent", async () => {
+    emailOn();
+    const one = await approvedEmail("a@drools.test");
+    const two = await approvedEmail("b@other.test", { url: "https://www.instagram.com/reel/SECOND00001/", brandHandle: "otherbrand", brandName: "Other" });
+    expect((await post("/suppressions", { kind: "domain", value: "drools.test", reason: "Asked us to stop" })).status).toBe(201);
+    await put(`/leads/${two.lead.id}/status`, { status: "lost", note: "Not a fit" });
+    const noon = nextWeekdayAt(12);
+    await runOutreachEmailTick({ now: () => noon });
+    await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 5 * 60_000) });
+    expect(mails).toEqual([]);
+    const a = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: one.messageId } });
+    const b = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: two.messageId } });
+    expect(a).toMatchObject({ status: "cancelled", lastError: "a@drools.test was put on the do-not-contact list." });
+    expect(b.status).toBe("cancelled");
+    expect(b.lastError).toMatch(/marked Lost/);
+  });
+
+  it("a link un-verified after approval sends the email back to draft instead of out", async () => {
+    emailOn();
+    const { lead, messageId } = await approvedEmail();
+    await patch(`/leads/${lead.id}/parties/${brandOf(lead).id}`, { verified: false });
+    await runOutreachEmailTick({ now: () => nextWeekdayAt(12) });
+    expect(mails).toEqual([]);
+    const m = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    expect(m).toMatchObject({ status: "draft", approvedById: null });
+    expect(m.lastError).toMatch(/no longer passes the checks/);
+  });
+
+  it("failures: a refused address is final, a login failure pauses and keeps the email, an unclear one is never retried", async () => {
+    emailOn();
+    const { messageId, contactId } = await approvedEmail();
+    const noon = nextWeekdayAt(12);
+
+    mailMode = "auth";
+    const paused = await runOutreachEmailTick({ now: () => noon });
+    expect(paused.hold).toMatch(/refused the login/);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } }))).toMatchObject({ status: "approved", attempts: 0 });
+    mailMode = "ok";
+    // Still paused 5 minutes later; it resumes after the pause.
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 5 * 60_000) })).sent).toBe(0);
+
+    __resetOutreachEmailWorker();
+    mailMode = "temporary";
+    await runOutreachEmailTick({ now: () => noon });
+    const retry = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    expect(retry).toMatchObject({ status: "approved", attempts: 1 });
+    expect(retry.nextAttemptAt!.getTime()).toBe(noon.getTime() + 5 * 60_000);
+    // Not yet due.
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 60_000) })).sent).toBe(0);
+
+    mailMode = "refused";
+    await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 6 * 60_000) });
+    const refused = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    expect(refused.status).toBe("failed");
+    expect(refused.lastError).toMatch(/refused this address/);
+    expect((await prisma.outreachContact.findUniqueOrThrow({ where: { id: contactId } })).status).toBe("invalid");
+    // Sending it again is refused while the address is marked invalid.
+    expect((await post(`/messages/${messageId}/retry`, {}, adminToken)).status).toBe(422);
+  });
+
+  it("an email that may have gone out is never sent again by itself", async () => {
+    emailOn();
+    const { messageId } = await approvedEmail();
+    const noon = nextWeekdayAt(12);
+    mailMode = "ambiguous";
+    await runOutreachEmailTick({ now: () => noon });
+    const m = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    expect(m.status).toBe("failed");
+    expect(m.lastError).toMatch(/may have gone out/);
+    mailMode = "ok";
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 60 * 60_000) })).sent).toBe(0);
+    expect(mails).toEqual([]);
+
+    // A send interrupted by a restart is treated the same way.
+    const two = await approvedEmail("b@other.test", { url: "https://www.instagram.com/reel/SECOND00001/" });
+    await prisma.outreachMessage.update({ where: { id: two.messageId }, data: { status: "sending", lockedUntil: new Date(noon.getTime() - 60_000) } });
+    await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 2 * 60 * 60_000) });
+    const stale = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: two.messageId } });
+    expect(stale.status).toBe("failed");
+    expect(stale.lastError).toMatch(/server restarted/);
+    expect(mails).toEqual([]);
+    // A person checks, then sends it again on purpose.
+    expect((await post(`/messages/${two.messageId}/retry`, {})).status).toBe(403);
+    expect(((await post(`/messages/${two.messageId}/retry`, {}, adminToken)).body.data as O.OutreachMessageView).status).toBe("approved");
+  });
+
+  // ── Instagram DMs, replies, opt-outs ──────────────────────────────────────────────────
+  it("an Instagram DM is never sent by the system: it is approved, sent by a person and marked", async () => {
+    emailOn();
+    const lead = await newLead();
+    const dm = await post(`/leads/${lead.id}/messages`, { partyId: brandOf(lead).party.id, channel: "instagram_dm", body: PRD_MESSAGE, origin: "template", templateKey: "brand-placement" });
+    const id = dm.body.data.id as string;
+    expect(dm.body.data).toMatchObject({ toHandle: "droolsindia", toAddress: null, subject: null });
+    const early = await post(`/messages/${id}/mark-sent`, {});
+    expect(early.status).toBe(409);
+    expect(early.body.error.code).toBe("NOT_APPROVED");
+    await post(`/messages/${id}/approve`, {}, adminToken);
+    // The email sender leaves it alone.
+    expect((await runOutreachEmailTick({ now: () => nextWeekdayAt(12) })).sent).toBe(0);
+    const sent = (await post(`/messages/${id}/mark-sent`, { note: "Sent from the brand account" })).body.data as O.OutreachMessageView;
+    expect(sent).toMatchObject({ status: "sent", sentByHand: true, sentBy: "Sales Person" });
+    expect(((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).status).toBe("contacted");
+    expect((await post(`/messages/${id}/mark-sent`, {})).status).toBe(409);
+  });
+
+  it("logging a reply moves the lead on; an opt-out closes the address, the handle and the party", async () => {
+    emailOn();
+    const { lead, messageId } = await approvedEmail();
+    const partyId = brandOf(lead).party.id;
+    const other = await post(`/leads/${lead.id}/messages`, { partyId, channel: "instagram_dm", body: "Hi Drools Team,\n\nKapil" });
+    expect((await post(`/messages/${messageId}/reply`, { note: "Too early" })).status).toBe(409);
+    await runOutreachEmailTick({ now: () => nextWeekdayAt(12) });
+    const r = await post(`/messages/${messageId}/reply`, { note: "Please remove us from your list.", outcome: "not_interested", optOut: true });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ replyOutcome: "not_interested", replyNote: "Please remove us from your list." });
+    const after = (await get(`/leads/${lead.id}`)).body.data as O.OutreachLead;
+    expect(after.status).toBe("replied");
+    expect(brandOf(after).party).toMatchObject({ doNotContact: true });
+    expect(after.messages.find((m) => m.id === other.body.data.id)!.status).toBe("cancelled");
+    expect(((await get("/suppressions")).body.data as O.OutreachSuppressionRow[]).map((s) => `${s.kind}:${s.value}`).sort()).toEqual(["email:marketing@drools.test"]);
+    // Nothing new can be approved for that party.
+    const again = await post(`/leads/${lead.id}/messages`, { partyId, channel: "instagram_dm", body: "Hi Drools Team,\n\nKapil" });
+    expect((again.body.data as O.OutreachMessageView).lint.errors.map((e) => e.code)).toContain("DO_NOT_CONTACT");
+    // Only an admin takes someone off the list.
+    const row = ((await get("/suppressions")).body.data as O.OutreachSuppressionRow[])[0];
+    expect((await del(`/suppressions/${row.id}`)).status).toBe(403);
+    expect((await del(`/suppressions/${row.id}`, adminToken)).status).toBe(200);
+  });
+
+  it("a lead with sent messages can't be deleted, and a party on a lead can't be either", async () => {
+    emailOn();
+    const { lead } = await approvedEmail();
+    expect((await del(`/leads/${lead.id}`)).status).toBe(409);
+    expect((await del(`/parties/${brandOf(lead).party.id}`)).status).toBe(409);
+    const fresh = await newLead({ url: "https://www.instagram.com/reel/SECOND00001/" });
+    expect((await del(`/leads/${fresh.id}`)).status).toBe(200);
+    expect((await get(`/leads/${fresh.id}`)).status).toBe(404);
+    // Two parties can't share an Instagram handle.
+    const other = await post("/parties", { kind: "agency", displayName: "Agency One", igHandle: "agencyone" });
+    const clash = await patch(`/parties/${other.body.data.party.id}`, { igHandle: "droolsindia" });
+    expect(clash.status).toBe(409);
+    expect(clash.body.error.code).toBe("HANDLE_TAKEN");
+  });
+
+  // ── The background reader ─────────────────────────────────────────────────────────────
+  it("reads the post and the profiles through Meta, then the brand's own website, without a request ever waiting", async () => {
+    const lead = await newLead({ postedOn: null, brandName: null, brandNameVerified: false });
+    expect(lead.postRead).toMatchObject({ state: "queued" });
+    expect(calls).toEqual([]);
+    const seen: string[] = [];
+    // Two profiles and the post through Meta, then the website scan the brand's profile queued.
+    expect(await tick({}, seen)).toMatchObject({ jobs: 4 });
+    const after = (await get(`/leads/${lead.id}`)).body.data as O.OutreachLead;
+    // The post: caption and date from Meta, re-classified, the tagged agency linked (unverified).
+    expect(after).toMatchObject({ caption: "Shoot day with @droolsindia and @the.agency #sponsored", postedOn: DAY, classification: "likely_paid", postRead: { state: "done" } });
+    expect(after.links.find((l) => l.party.igHandle === "the.agency")).toMatchObject({ role: "mentioned", verified: false });
+    // The brand's profile: Instagram's own name is only a suggestion, the bio's business address a candidate.
+    const b = brandOf(after).party;
+    expect(b).toMatchObject({ displayName: "Drools India 🐾", nameVerified: false, followers: 250_000, website: "https://www.drools.test", bio: expect.stringContaining("Real nutrition") });
+    expect(b.contacts.filter((c) => c.source === "instagram_bio").map((c) => [c.email, c.status])).toEqual([["collabs@drools.test", "candidate"]]);
+    expect(calls.every((c) => c.path === "IGBIZ")).toBe(true);
+
+    // Later ticks read the newly tagged account's profile and never scan the site a second time.
+    await tick({}, seen);
+    await tick({}, seen);
+    expect(seen).toEqual(["https://www.drools.test/robots.txt", "https://www.drools.test/", "https://www.drools.test/contact-us"]);
+    const scanned = (await get(`/parties/${b.id}`)).body.data as O.OutreachPartyPage;
+    expect(scanned.party.siteScan).toMatchObject({ state: "done" });
+    expect(scanned.party.contacts.map((c) => c.email ?? c.phone).sort()).toEqual(["+91 22 4000 1234", "collabs@drools.test", "hello@drools.test", "marketing@drools.test"]);
+    expect(scanned.party.contacts.find((c) => c.email === "marketing@drools.test")).toMatchObject({ source: "website", sourceUrl: "https://www.drools.test/contact-us", status: "candidate", isDecisionMaker: true, role: "Marketing" });
+    // The relationship map: who else appears with this brand.
+    expect(scanned.related.map((r) => r.handle).sort()).toEqual(["someactor", "the.agency"]);
+    expect(scanned.campaigns).toHaveLength(1);
+  });
+
+  it("an account Meta can't see fails with the reason; a rate limit pauses the reader without using up a try", async () => {
+    const lead = await newLead({ brandHandle: "privateperson", brandName: "Private", postedOn: DAY, caption: "x" });
+    await tick();
+    const p = brandOf((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).party;
+    expect(p.lookup).toMatchObject({ state: "failed", error: expect.stringMatching(/personal or private account/) });
+
+    const two = await newLead({ url: "https://www.instagram.com/reel/SECOND00001/", brandHandle: "droolsindia", postedOn: DAY, caption: "x" });
+    await prisma.outreachJob.updateMany({ where: { state: "queued" }, data: { nextAttemptAt: null } });
+    calls.length = 0;
+    await tick({ rateLimit: true });
+    const job = await prisma.outreachJob.findFirstOrThrow({ where: { kind: "profile", refId: brandOf(two).party.id } });
+    expect(job).toMatchObject({ state: "queued", attempts: 0 });
+    expect((await get("/summary")).body.data.reader).toMatchObject({ pauseReason: "Meta asked us to slow down" });
+    // Paused: the next tick makes no Meta call at all.
+    const before = calls.length;
+    await tick();
+    expect(calls.length).toBe(before);
+  });
+
+  it("reads profiles without the website field once Meta refuses it", async () => {
+    const lead = await newLead({ postedOn: DAY, caption: "x" });
+    await tick({ refuseWebsite: true });
+    const p = brandOf((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).party;
+    expect(p).toMatchObject({ followers: 250_000, website: null, lookup: { state: "done" } });
+    // Asked once with the field, refused, asked again without — and never with it again in this process.
+    expect(calls.filter((c) => c.label === "outreach-profile").map((c) => c.fields.includes(",website"))).toEqual([true, false, false]);
+  });
+
+  it("the watchlist turns only new, paid-looking posts into leads", async () => {
+    expect((await post("/watch", { igHandle: "https://www.instagram.com/SomeActor/", label: "Actor" })).status).toBe(201);
+    expect((await post("/watch", { igHandle: "someactor" })).status).toBe(409);
+    expect((await post("/watch", { igHandle: "nobodyhere" })).status).toBe(201);
+    expect(await tick()).toMatchObject({ watches: 2 });
+    const rows = ((await get("/watch")).body.data.rows as O.OutreachWatchRow[]).sort((a, b) => a.igHandle.localeCompare(b.igHandle));
+    expect(rows[0]).toMatchObject({ igHandle: "nobodyhere", lastScanStatus: "not_found" });
+    expect(rows[1]).toMatchObject({ igHandle: "someactor", lastScanStatus: "ok", leadsFound: 1 });
+    // The organic post and the 40-day-old paid post are not leads.
+    const leads = (await get("/leads")).body.data as O.Paged<O.OutreachLeadRow>;
+    expect(leads.rows.map((r) => [r.url, r.source, r.classification])).toEqual([["https://www.instagram.com/reel/PAID000001/", "watch", "likely_paid"]]);
+    const lead = (await get(`/leads/${leads.rows[0].id}`)).body.data as O.OutreachLead;
+    // Who posted it is a fact; the tagged account is only "mentioned" until a person says what it is.
+    expect(lead.links.map((l) => [l.role, l.verified, l.party.igHandle, l.source])).toEqual([["creator", true, "someactor", "post_owner"], ["mentioned", false, "droolsindia", "caption_mention"]]);
+    // The next scan (forced) finds nothing new.
+    await post(`/watch/${rows[1].id}/scan`);
+    await tick();
+    expect(((await get("/leads")).body.data as O.Paged<O.OutreachLeadRow>).total).toBe(1);
+  });
+
+  it("Meta's branded content search confirms a partnership, only when switched on", async () => {
+    await post("/watch", { igHandle: "someactor" });
+    await tick();
+    expect(calls.some((c) => c.path === "branded_content_search")).toBe(false);
+
+    vi.stubEnv("OUTREACH_BRANDED_CONTENT_ENABLED", "1");
+    const w = ((await get("/watch")).body.data.rows as O.OutreachWatchRow[])[0];
+    await post(`/watch/${w.id}/scan`);
+    await tick({ branded: { data: [{ url: "https://www.instagram.com/reel/PAID000001/", creation_date: recent(2), type: "INSTAGRAM_REEL", partners: [{ name: "Drools", username: "droolsindia" }] }] } });
+    const leads = (await get("/leads")).body.data as O.Paged<O.OutreachLeadRow>;
+    expect(leads.rows).toHaveLength(1);
+    expect(leads.rows[0]).toMatchObject({ classification: "confirmed_partnership", confidence: 98 });
+    const lead = (await get(`/leads/${leads.rows[0].id}`)).body.data as O.OutreachLead;
+    expect(lead.evidence[0]).toMatchObject({ kind: "branded_content_api", detail: "Brand partner: Drools" });
+
+    // A refusal from Meta never fails the scan: the watch still reports ok, with the reason.
+    await post(`/watch/${w.id}/scan`);
+    await tick();
+    const row = ((await get("/watch")).body.data.rows as O.OutreachWatchRow[])[0];
+    expect(row).toMatchObject({ lastScanStatus: "ok", lastError: expect.stringMatching(/^Branded content search:/) });
+  });
+
+  it("does nothing at all when switched off", async () => {
+    vi.stubEnv("OUTREACH_DISCOVERY_ENABLED", "0");
+    const lead = await newLead();
+    expect(lead.postRead).toBeNull();
+    expect(await tick()).toEqual({ jobs: 0, watches: 0 });
+    expect(calls).toEqual([]);
+    expect((await post(`/leads/${lead.id}/refresh`)).status).toBe(409);
+    expect((await get("/settings")).body.data.capabilities.discoveryEnabled).toBe(false);
+  });
+
+  // ── AI variations ─────────────────────────────────────────────────────────────────────
+  it("keeps only AI variations that pass every check and add nothing to the facts", async () => {
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    const off = (await post(`/leads/${lead.id}/variants`, { partyId, channel: "instagram_dm", ai: true })).body.data as O.VariantsResponse;
+    expect(off.ai.status).toBe("off");
+    expect(off.variants.length).toBeGreaterThan(0);
+
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+    let asked: Record<string, string> = {};
+    setOutreachAiWriter(async (req) => {
+      asked = req.facts;
+      return {
+        status: "ok",
+        variants: [
+          { subject: null, body: "Hi Drools Team,\n\nYour Drools placement on 19 Jan caught our eye. We can take it to 300M+ views a day across our network.\n\nKapil\n+91 60001 89766" },
+          { subject: null, body: "Hi Drools Team,\n\nLoved your film with @viratkohli on 19 Jan.\n\nKapil\n+91 60001 89766" },
+          { subject: null, body: "Hi Drools Team,\n\nHope you are doing well. We saw your placement on 19 Jan.\n\nKapil\n+91 60001 89766" },
+          { subject: null, body: "Hi Drools Team,\n\nYour 19 Jan placement can reach 900M views a day with us.\n\nKapil\n+91 60001 89766" },
+          { subject: null, body: "Hi Drools Team,\n\nAfter your 19 Jan placement, we work with 500 brands like you.\n\nKapil\n+91 60001 89766" },
+          { subject: null, body: "Hi {brand_name} Team,\n\nKapil" },
+        ],
+      };
+    });
+    const v = (await post(`/leads/${lead.id}/variants`, { partyId, channel: "instagram_dm", ai: true })).body.data as O.VariantsResponse;
+    const ai = v.variants.filter((x) => x.origin === "ai");
+    expect(ai.map((x) => x.name)).toEqual(["AI variation 1"]);
+    expect(ai[0].body).toContain("caught our eye");
+    expect(v.ai).toEqual({ status: "ok", note: null });
+    // The model is given verified facts only: never a caption or a bio.
+    expect(Object.keys(asked).sort()).toEqual(["brand_handle", "brand_name", "brand_ref", "campaign_date", "campaign_url", "celebrity_handle", "celebrity_ref", "greeting", "sender_name", "sender_phone"]);
+
+    setOutreachAiWriter(async () => {
+      throw new Error("network down");
+    });
+    const failed = (await post(`/leads/${lead.id}/variants`, { partyId, channel: "instagram_dm", ai: true })).body.data as O.VariantsResponse;
+    expect(failed.ai.status).toBe("failed");
+    expect(failed.variants.every((x) => x.origin === "template")).toBe(true);
+  });
+
+  // ── Settings, queue, client link ──────────────────────────────────────────────────────
+  it("settings: defaults, admin-only saving, a broken template refused, a damaged document salvaged", async () => {
+    const d = (await get("/settings")).body.data.settings as O.OutreachSettings;
+    expect(d).toMatchObject({ senderName: "Kapil", senderPhone: "+91 60001 89766", approver: "admin", networkReach: "300M+ views a day" });
+    expect(d.templates.map((t) => t.recipientType)).toEqual(expect.arrayContaining(["brand", "celebrity", "agency", "production"]));
+    expect((await put("/settings", d)).status).toBe(403);
+    const bad = await put("/settings", { ...d, templates: [{ ...d.templates[0], body: "{greeting}\n\nAbout {brand_nam}\n\n{sender_name}" }] }, adminToken);
+    expect(bad.status).toBe(400);
+    const saved = await put("/settings", { ...d, senderName: "Kapil Jain", tone: "professional" }, adminToken);
+    expect(saved.body.data.settings).toMatchObject({ senderName: "Kapil Jain", tone: "professional" });
+
+    // One template stored with a variable that no longer exists: that template is dropped, the rest survives.
+    const row = await prisma.systemSetting.findUniqueOrThrow({ where: { key: OUTREACH_SETTINGS_KEY } });
+    const doc = JSON.parse(row.value);
+    doc.templates[0].body = "{greeting} {removed_variable}";
+    await prisma.systemSetting.update({ where: { key: OUTREACH_SETTINGS_KEY }, data: { value: JSON.stringify(doc) } });
+    const salvaged = (await get("/settings")).body.data.settings as O.OutreachSettings;
+    expect(salvaged.senderName).toBe("Kapil Jain");
+    expect(salvaged.templates).toHaveLength(d.templates.length - 1);
+  });
+
+  it("the queue lists what is waiting, approves clean drafts in bulk, and the summary counts", async () => {
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    const contactId = await withContact(lead);
+    const clean = await post(`/leads/${lead.id}/messages`, { partyId, contactId, channel: "email", subject: "Your Drools placement on 19 Jan", body: "Hi Rahul,\n\nWe saw your Drools placement on 19 Jan.\n\nKapil" });
+    const warn = await post(`/leads/${lead.id}/messages`, { partyId, channel: "instagram_dm", body: "Hi Drools Team,\n\nHope you are doing well.\n\nKapil" });
+    const queue = (await get("/messages?status=draft")).body.data as O.OutreachQueueRow[];
+    expect(queue.map((q) => q.id)).toEqual([clean.body.data.id, warn.body.data.id]);
+    expect(queue[0].lead).toMatchObject({ id: lead.id, brand: { name: "Drools" } });
+    expect((await post("/messages/approve", { ids: [clean.body.data.id, warn.body.data.id] })).status).toBe(403);
+    const bulk = (await post("/messages/approve", { ids: [clean.body.data.id, warn.body.data.id] }, adminToken)).body.data;
+    expect(bulk.approved).toEqual([clean.body.data.id]);
+    expect(bulk.skipped).toEqual([{ id: warn.body.data.id, reason: expect.stringMatching(/Read and tick each warning/) }]);
+    expect((await get("/summary")).body.data).toMatchObject({ drafts: 1, queuedEmails: 1, queuedDms: 0, leads: { new: 1 }, dailyCap: 30 });
+    expect(((await get("/messages?status=approved")).body.data as O.OutreachQueueRow[]).map((q) => q.id)).toEqual([clean.body.data.id]);
+  });
+
+  it("links a lead to a sales client and records every step on the lead's trail", async () => {
+    const lead = await newLead();
+    const client = await prisma.client.create({ data: { companyName: "Drools Pet Food", contactName: "Rahul", email: "rahul@drools.test", passwordHash: "x" } });
+    expect((await put(`/leads/${lead.id}/client`, { clientId: "00000000-0000-4000-8000-000000000009" })).status).toBe(400);
+    const linked = (await put(`/leads/${lead.id}/client`, { clientId: client.id })).body.data as O.OutreachLead;
+    expect(linked.client).toEqual({ id: client.id, companyName: "Drools Pet Food" });
+    const won = (await put(`/leads/${lead.id}/status`, { status: "won", note: "Signed for December" })).body.data as O.OutreachLead;
+    expect(won.status).toBe("won");
+    expect(won.events.map((e) => e.action)).toEqual(expect.arrayContaining(["lead_created", "client_linked", "status_changed"]));
+    expect(won.events.find((e) => e.action === "status_changed")).toMatchObject({ actor: "Sales Person", note: "New → Won — Signed for December" });
+    expect(salesId).toBeTruthy();
+  });
+});

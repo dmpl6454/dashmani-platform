@@ -1,0 +1,306 @@
+/**
+ * Outreach — the pure rules shared by the API and the sales portal: handles and links, the
+ * campaign classifier, the message personalisation engine and its checks.
+ * Spec: docs/superpowers/specs/2026-12-02-sales-outreach-design.md (the PRD's twelve rules).
+ */
+import { describe, it, expect } from "vitest";
+import { outreach as O, outreachValidators as V } from "@dashmani/shared";
+
+const SETTINGS = O.DEFAULT_OUTREACH_SETTINGS;
+const TODAY = "2026-12-02";
+
+const brand = (over: Partial<O.PartyFacts> = {}): O.PartyFacts => ({ kind: "brand", name: "Drools", nameVerified: true, handle: "droolsindia", linkVerified: true, ...over });
+const facts = (over: Partial<O.OutreachFacts> = {}): O.OutreachFacts => ({
+  recipient: { kind: "brand", name: "Drools", nameVerified: true, handle: "droolsindia", contactName: null },
+  brand: brand(),
+  celebrity: null,
+  agency: null,
+  production: null,
+  campaign: { date: "2026-11-19", name: null, url: "https://www.instagram.com/reel/ABC123xyz/", product: null },
+  sender: { name: SETTINGS.senderName, phone: SETTINGS.senderPhone },
+  networkReach: SETTINGS.networkReach,
+  today: TODAY,
+  ...over,
+});
+const tpl = (key: string) => SETTINGS.templates.find((t) => t.key === key)!;
+const ctx = (parties: O.LintParty[] = []): O.LintContext => ({ approvedClaims: SETTINGS.approvedClaims, senderName: SETTINGS.senderName, parties });
+
+describe("outreach: handles and links", () => {
+  it("reads a handle from @name, a bare name or a profile link, and refuses a post link", () => {
+    expect(O.normalizeIgHandle("@DroolsIndia")).toBe("droolsindia");
+    expect(O.normalizeIgHandle("droolsindia.")).toBe("droolsindia");
+    expect(O.normalizeIgHandle("https://www.instagram.com/droolsindia/?igsh=abc")).toBe("droolsindia");
+    expect(O.normalizeIgHandle("instagram.com/drools.india_")).toBe("drools.india_");
+    expect(O.normalizeIgHandle("https://www.instagram.com/droolsindia/reel/ABC123xyz/")).toBeNull();
+    expect(O.normalizeIgHandle("https://www.instagram.com/reel/ABC123xyz/")).toBeNull();
+    expect(O.normalizeIgHandle("not a handle!")).toBeNull();
+    expect(O.normalizeIgHandle("https://evil.example/droolsindia")).toBeNull();
+    expect(O.normalizeIgHandle("explore")).toBeNull();
+  });
+
+  it("finds tagged accounts and never reads an email address as a tag", () => {
+    const caption = "Loving my new bowl from @DroolsIndia! Shot by @the.studio. Write to hello@brand.com #ad @droolsindia";
+    expect(O.extractMentions(caption)).toEqual(["droolsindia", "the.studio"]);
+    expect(O.extractMentions(caption, ["the.studio"])).toEqual(["droolsindia"]);
+    expect(O.extractHashtags("#Ad #PaidPartnership with x #ad")).toEqual(["ad", "paidpartnership"]);
+  });
+
+  it("parses campaign links and gives one key per post", () => {
+    const a = O.parseCampaignUrl("https://www.instagram.com/someactor/reel/ABC123xyz/?igsh=tok");
+    expect(a).toMatchObject({ ok: true, platform: "instagram", postKey: "ig:ABC123xyz", ownerHandle: "someactor" });
+    const b = O.parseCampaignUrl("instagram.com/p/ABC123xyz");
+    expect(b.postKey).toBe("ig:ABC123xyz");
+    expect(b.ownerHandle).toBeNull();
+    expect(O.parseCampaignUrl("https://www.instagram.com/droolsindia/").ok).toBe(false);
+    expect(O.parseCampaignUrl("https://www.instagram.com/droolsindia/").reason).toMatch(/profile link/);
+    expect(O.parseCampaignUrl("https://youtu.be/dQw4w9WgXcQ")).toMatchObject({ ok: true, platform: "youtube", postKey: "yt:dQw4w9WgXcQ" });
+    const press = O.parseCampaignUrl("https://www.Example.com/press/drools-campaign/?utm_source=x");
+    expect(press).toMatchObject({ ok: true, platform: "other", postKey: "web:example.com/press/drools-campaign" });
+    expect(O.parseCampaignUrl("javascript:alert(1)").ok).toBe(false);
+    expect(O.parseCampaignUrl("").ok).toBe(false);
+  });
+
+  it("accepts a website, and refuses a social profile or credentials in the address", () => {
+    expect(O.normalizeWebsite("drools.com")).toBe("https://drools.com");
+    expect(O.normalizeWebsite("https://www.drools.com/in/")).toBe("https://www.drools.com/in");
+    expect(O.normalizeWebsite("https://instagram.com/droolsindia")).toBeNull();
+    expect(O.normalizeWebsite("https://user:pw@drools.com")).toBeNull();
+    expect(O.normalizeWebsite("ftp://drools.com")).toBeNull();
+    expect(O.isAdLibraryUrl("https://www.facebook.com/ads/library/?id=123")).toBe(true);
+    expect(O.isAdLibraryUrl("https://www.facebook.com/droolsindia")).toBe(false);
+  });
+});
+
+describe("outreach: campaign classifier", () => {
+  it("a disclosure tag with a tagged brand is a likely paid campaign, with the evidence it used", () => {
+    const r = O.classifyCampaign({ caption: "Treat time with @droolsindia 🐶 #ad #DogsOfInstagram", ownerHandle: "someactor" });
+    expect(r.classification).toBe("likely_paid");
+    expect(r.confidence).toBeGreaterThanOrEqual(70);
+    expect(r.mentions).toEqual(["droolsindia"]);
+    expect(r.evidence.map((e) => e.detail)).toEqual(expect.arrayContaining(["#ad", "@droolsindia"]));
+  });
+
+  it("a caption can never CONFIRM: only Meta's label, its branded content list or the Ad Library can", () => {
+    const caption = "Paid partnership with @droolsindia #sponsored #ad";
+    expect(O.classifyCampaign({ caption }).classification).toBe("likely_paid");
+    expect(O.classifyCampaign({ caption, paidLabelSeen: true })).toMatchObject({ classification: "confirmed_partnership", confidence: 95 });
+    expect(O.classifyCampaign({ caption: null, brandedContent: { partners: ["Drools"] } })).toMatchObject({ classification: "confirmed_partnership", confidence: 98 });
+    const ad = O.classifyCampaign({ caption: null, adLibraryUrl: "https://www.facebook.com/ads/library/?id=1" });
+    expect(ad.classification).toBe("confirmed_ad");
+    expect(ad.evidence[0]).toMatchObject({ kind: "ad_library", url: "https://www.facebook.com/ads/library/?id=1" });
+  });
+
+  it("a tag without any disclosure is an organic mention; nothing to go on is insufficient", () => {
+    expect(O.classifyCampaign({ caption: "Dinner at @thebombaycanteen was lovely" }).classification).toBe("organic");
+    expect(O.classifyCampaign({ caption: "Sunday." }).classification).toBe("insufficient");
+    expect(O.classifyCampaign({ caption: null }).classification).toBe("insufficient");
+  });
+
+  it("the post's own author is not a tagged brand, and words match whole", () => {
+    expect(O.classifyCampaign({ caption: "New drop from @myownbrand", ownerHandle: "myownbrand" }).classification).toBe("insufficient");
+    // "gifted" inside another word, "ad" inside "bad": no signal.
+    expect(O.classifyCampaign({ caption: "So #bad at this" }).classification).toBe("insufficient");
+    // "% off" still matches after a digit.
+    const promo = O.classifyCampaign({ caption: "Get 20% off with @brand, use code ACT20, link in bio #collab" });
+    expect(promo.classification).toBe("likely_paid");
+    expect(promo.evidence.some((e) => e.detail === "% off")).toBe(true);
+  });
+});
+
+describe("outreach: personalisation", () => {
+  it("renders the PRD's own example for Drools, word for word", () => {
+    const vars = O.resolveVariables(facts({ recipient: { kind: "brand", name: null, nameVerified: false, handle: null, contactName: null } }));
+    const r = O.renderTemplate(tpl("brand-placement"), vars);
+    expect(r.missing).toEqual([]);
+    expect(r.body).toBe("Hi,\n\nWe saw your Drools placement on 19 Nov. We can put that same campaign in front of 300M+ views a day across our network.\n\nHappy to talk tomorrow if useful.\n\n+91 60001 89766\nKapil");
+    expect(r.subject).toBe("Your Drools placement on 19 Nov");
+  });
+
+  it("greets by contact, by verified name, by handle, or plainly — never with an unverified name", () => {
+    const g = (r: Partial<O.OutreachFacts["recipient"]>) => O.greetingFor({ kind: "brand", name: "Drools", nameVerified: true, handle: "droolsindia", contactName: null, ...r });
+    expect(g({ contactName: "Rahul Sharma" })).toBe("Hi Rahul,");
+    expect(g({})).toBe("Hi Drools Team,");
+    expect(g({ nameVerified: false })).toBe("Hi Team @droolsindia,");
+    expect(g({ nameVerified: false, handle: null })).toBe("Hi,");
+    expect(g({ kind: "agency", name: "Agency One", handle: "agencyhandle" })).toBe("Hi Agency One Team,");
+    expect(g({ kind: "agency", nameVerified: false, handle: "agencyhandle" })).toBe("Hi @agencyhandle Team,");
+    expect(g({ kind: "creator", name: "Asha Rao" })).toBe("Hi Asha,");
+    expect(g({ kind: "creator", nameVerified: false })).toBe("Hi,");
+    expect(g({ name: "Drools Team" })).toBe("Hi Drools Team,");
+  });
+
+  it("a name resolves only once verified; the handle stands in (rules 1 and 2)", () => {
+    const v = O.resolveVariables(facts({ brand: brand({ nameVerified: false }) }));
+    expect(v.brand_name.value).toBeNull();
+    expect(v.brand_name.why).toMatch(/name isn't verified/);
+    expect(v.brand_handle.value).toBe("@droolsindia");
+    expect(v.brand_ref.value).toBe("@droolsindia");
+    expect(O.resolveVariables(facts()).brand_ref.value).toBe("Drools");
+  });
+
+  it("nothing about a party resolves until its link to the campaign is verified (rules 4 and 8)", () => {
+    const celebrity: O.PartyFacts = { kind: "creator", name: "Asha Rao", nameVerified: true, handle: "asharao", linkVerified: false };
+    const v = O.resolveVariables(facts({ celebrity }));
+    expect(v.celebrity_name.value).toBeNull();
+    expect(v.celebrity_handle.value).toBeNull();
+    expect(v.celebrity_ref.value).toBeNull();
+    expect(v.celebrity_handle.why).toMatch(/link to this campaign isn't verified/);
+    const ok = O.resolveVariables(facts({ celebrity: { ...celebrity, linkVerified: true } }));
+    expect(ok.celebrity_handle.value).toBe("@asharao");
+    expect(ok.celebrity_name.value).toBe("Asha Rao");
+    expect(O.resolveVariables(facts()).celebrity_ref.why).toMatch(/No celebrity is linked/);
+  });
+
+  it("prints the year only for a campaign from another year", () => {
+    expect(O.formatCampaignDate("2026-11-19", TODAY)).toBe("19 Nov");
+    expect(O.formatCampaignDate("2025-11-19", TODAY)).toBe("19 Nov 2025");
+    expect(O.formatCampaignDate("19 Nov", TODAY)).toBeNull();
+    expect(O.resolveVariables(facts({ campaign: { date: null, name: null, url: null, product: null } })).campaign_date.why).toMatch(/date isn't known/);
+  });
+
+  it("offers only templates whose every variable resolves, most specific first, and says what the others need", () => {
+    const full = O.chooseTemplates(SETTINGS.templates, "brand", "email", O.resolveVariables(facts()), "conversational");
+    expect(full.usable[0].template.key).toBe("brand-placement");
+    expect(full.usable.map((u) => u.template.key)).toContain("brand-campaign");
+    // No verified celebrity → the "celebrity campaign" wording is not offered.
+    expect(full.usable.map((u) => u.template.key)).not.toContain("brand-celebrity-campaign");
+    expect(full.unusable.find((u) => u.template.key === "brand-celebrity-campaign")?.missing).toEqual(["celebrity_ref"]);
+
+    const handleOnly = O.chooseTemplates(SETTINGS.templates, "brand", "instagram_dm", O.resolveVariables(facts({ brand: brand({ nameVerified: false }), recipient: { kind: "brand", name: null, nameVerified: false, handle: "droolsindia", contactName: null }, campaign: { date: null, name: null, url: null, product: null } })));
+    expect(handleOnly.usable.map((u) => u.template.key)).toEqual(["brand-campaign"]);
+    expect(handleOnly.usable[0].body.startsWith("Hi Team @droolsindia,")).toBe(true);
+    expect(handleOnly.unusable.find((u) => u.template.key === "brand-placement")?.why.join(" ")).toMatch(/name isn't verified|date isn't known/);
+    // A rendered template never carries a placeholder.
+    for (const u of [...full.usable, ...handleOnly.usable]) expect(O.unresolvedPlaceholder(`${u.subject}\n${u.body}`)).toBeNull();
+  });
+
+  it("the celebrity and agency templates name the brand and celebrity only from verified links", () => {
+    const celebrity: O.PartyFacts = { kind: "creator", name: null, nameVerified: false, handle: "celebrityhandle", linkVerified: true };
+    const f = facts({ recipient: { kind: "management", name: null, nameVerified: false, handle: null, contactName: null }, celebrity });
+    const c = O.chooseTemplates(SETTINGS.templates, "celebrity", "email", O.resolveVariables(f));
+    expect(c.usable[0].template.key).toBe("celebrity-collab");
+    expect(c.usable[0].body).toContain("We noticed the recent collaboration between @droolsindia and @celebrityhandle.");
+    const unverified = O.chooseTemplates(SETTINGS.templates, "celebrity", "email", O.resolveVariables({ ...f, brand: brand({ linkVerified: false }) }));
+    expect(unverified.usable.map((u) => u.template.key)).toEqual(["celebrity-brand-work"]);
+    const agency = O.chooseTemplates(SETTINGS.templates, "agency", "email", O.resolveVariables(facts({ recipient: { kind: "agency", name: null, nameVerified: false, handle: "agencyhandle", contactName: null } })));
+    expect(agency.usable[0].body).toBe("Hi @agencyhandle Team,\n\nWe came across the recent campaign you executed for Drools. We can extend the campaign's reach through our entertainment and celebrity-focused digital network.\n\nHappy to explore a collaboration.\n\nKapil\n+91 60001 89766");
+  });
+
+  it("turns an edited message back into a template (rule 12)", () => {
+    const vars = O.resolveVariables(facts());
+    const r = O.renderTemplate(tpl("brand-placement"), vars);
+    expect(O.templatize(r.body, vars)).toBe(tpl("brand-placement").body.replace("{network_reach}", "{network_reach}"));
+    expect(O.tokensIn(O.templatize("Hi Drools Team,\n\nLoved the Drools film with @droolsindia.\n\nKapil", vars))).toEqual(["greeting", "brand_name", "brand_handle", "sender_name"]);
+  });
+});
+
+describe("outreach: message checks", () => {
+  const good = { channel: "email" as const, subject: "Your Drools placement on 19 Nov", body: O.renderTemplate(tpl("brand-placement"), O.resolveVariables(facts())).body };
+  const parties: O.LintParty[] = [{ name: "Drools", nameVerified: true, handle: "droolsindia", linkVerified: true, isRecipient: true }];
+
+  it("a rendered default template passes clean", () => {
+    expect(O.lintMessage(good, ctx(parties))).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("an unresolved placeholder is an error, in any of its shapes (rule 9)", () => {
+    for (const body of ["Hi {brand_name} Team,\n\nKapil", "Hi {{name}},\n\nKapil", "Hi [Brand Name],\n\nKapil", "Hi <brand name>,\n\nKapil"]) {
+      expect(O.lintMessage({ ...good, body }, ctx(parties)).errors.map((e) => e.code)).toContain("UNRESOLVED");
+    }
+    expect(O.lintMessage({ ...good, subject: "About {campaign_name}" }, ctx(parties)).errors.map((e) => e.code)).toContain("UNRESOLVED");
+  });
+
+  it("an email needs a one-line subject, a DM fits Instagram's limit, and nothing is empty", () => {
+    expect(O.lintMessage({ ...good, subject: "" }, ctx(parties)).errors.map((e) => e.code)).toEqual(["NO_SUBJECT"]);
+    expect(O.lintMessage({ ...good, subject: "a\nb" }, ctx(parties)).errors.map((e) => e.code)).toContain("SUBJECT_MULTILINE");
+    expect(O.lintMessage({ channel: "instagram_dm", body: "x".repeat(1001) }, ctx(parties)).errors.map((e) => e.code)).toContain("TOO_LONG");
+    expect(O.lintMessage({ channel: "instagram_dm", body: "  " }, ctx(parties)).errors.map((e) => e.code)).toContain("EMPTY");
+    expect(O.lintMessage({ channel: "instagram_dm", subject: null, body: good.body }, ctx(parties)).errors).toEqual([]);
+  });
+
+  it("a generic opener, an unapproved claim, a long message and a missing sign-off are warnings", () => {
+    const opener = O.lintMessage({ ...good, body: `Hi,\n\nHope you are doing well. ${good.body}` }, ctx(parties));
+    expect(opener.warnings.map((w) => w.code)).toContain("GENERIC_OPENER");
+    const claim = O.lintMessage({ ...good, body: good.body.replace("300M+ views a day", "500M views a day") }, ctx(parties));
+    expect(claim.warnings.map((w) => w.code)).toEqual(["UNAPPROVED_CLAIM"]);
+    expect(claim.warnings[0].message).toContain("500M views");
+    expect(O.lintMessage({ ...good, body: good.body.replace("300M+ views a day", "300M+ views") }, ctx(parties)).warnings).toEqual([]);
+    expect(O.lintMessage({ ...good, body: `${"word ".repeat(140)}\n\nKapil` }, ctx(parties)).warnings.map((w) => w.code)).toContain("LONG");
+    expect(O.lintMessage({ ...good, body: "Hi Drools Team,\n\nWe saw your placement." }, ctx(parties)).warnings.map((w) => w.code)).toContain("NO_SIGNATURE");
+    expect(O.claimsIn("We reach 2 people and 25,000 followers, 1 million views, 3 crore users.")).toEqual(["25,000 followers", "1 million views", "3 crore users"]);
+  });
+
+  it("naming a party whose link is not verified is an error; an unknown handle and an unverified name are warnings", () => {
+    const withCeleb: O.LintParty[] = [...parties, { name: "Asha Rao", nameVerified: true, handle: "asharao", linkVerified: false }];
+    const r = O.lintMessage({ ...good, body: `Hi Drools Team,\n\nLoved the film with @asharao and Asha Rao.\n\nKapil` }, ctx(withCeleb));
+    expect(r.errors.map((e) => e.code).sort()).toEqual(["UNVERIFIED_HANDLE", "UNVERIFIED_LINK"]);
+    const unknown = O.lintMessage({ ...good, body: `Hi Drools Team,\n\nLoved the film with @someoneelse.\n\nKapil` }, ctx(parties));
+    expect(unknown.warnings.map((w) => w.code)).toEqual(["UNKNOWN_HANDLE"]);
+    const unverifiedName = O.lintMessage(good, ctx([{ ...parties[0], nameVerified: false }]));
+    expect(unverifiedName.warnings.map((w) => w.code)).toEqual(["UNVERIFIED_NAME"]);
+    const recipientUnverified = O.lintMessage(good, ctx([{ ...parties[0], linkVerified: false }]));
+    expect(recipientUnverified.errors.map((e) => e.code)).toEqual(["RECIPIENT_UNVERIFIED"]);
+  });
+
+  it("machine-written text may not add a handle, a link or a number that is not in the facts (rule 8)", () => {
+    const allowed = { handles: ["droolsindia"], urls: ["https://www.instagram.com/reel/ABC123xyz/"], texts: ["19 Nov", "+91 60001 89766", "300M+ views a day", "Kapil", "Drools"] };
+    expect(O.unsupportedFacts(good.body, allowed)).toEqual([]);
+    expect(O.unsupportedFacts("See https://www.instagram.com/reel/ABC123xyz", allowed)).toEqual([]);
+    expect(O.unsupportedFacts("Hi @droolsindia and @someoneelse", allowed)).toEqual(["mentions @someoneelse"]);
+    expect(O.unsupportedFacts("We work with 500 brands", allowed)).toEqual(["uses the number 500"]);
+    expect(O.unsupportedFacts("Deck: https://evil.example/deck", allowed)).toEqual(["links to https://evil.example/deck"]);
+  });
+
+  it("stays fast on hostile input (every scan is linear)", () => {
+    const started = Date.now();
+    const hostile = `${"@".repeat(20_000)}${"{".repeat(20_000)}${"9".repeat(20_000)} views ${"a@".repeat(10_000)}${"hope ".repeat(5_000)}`;
+    O.extractMentions(hostile);
+    O.extractHashtags("#".repeat(50_000));
+    O.classifyCampaign({ caption: hostile });
+    O.lintMessage({ channel: "email", subject: "s", body: hostile.slice(0, 60_000) }, ctx([{ name: "aaa", nameVerified: false, handle: "aaa", linkVerified: false }]));
+    O.unsupportedFacts(hostile, { handles: [], urls: [], texts: [] });
+    O.templatize(hostile.slice(0, 20_000), O.resolveVariables(facts()));
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("outreach: settings and templates", () => {
+  it("the default settings are valid, and every default template passes its own checks", () => {
+    const parsed = V.outreachSettingsSchema.safeParse(SETTINGS);
+    expect(parsed.success).toBe(true);
+    for (const t of SETTINGS.templates) expect(O.templateProblems(t)).toEqual([]);
+    // Every recipient type has a template that needs nothing but a greeting and the sender.
+    for (const type of O.RECIPIENT_TYPES) {
+      const bare = O.resolveVariables(facts({ recipient: { kind: type === "brand" ? "brand" : type === "celebrity" ? "creator" : type === "agency" ? "agency" : "production_house", name: null, nameVerified: false, handle: null, contactName: null }, brand: null, campaign: { date: null, name: null, url: null, product: null } }));
+      const c = O.chooseTemplates(SETTINGS.templates, type, "email", bare);
+      if (type !== "celebrity") expect(c.usable.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("refuses a template with an unknown variable, a generic opener or no subject", () => {
+    const bad = (over: Partial<O.OutreachTemplate>) => V.outreachSettingsSchema.safeParse({ ...SETTINGS, templates: [{ ...tpl("brand-campaign"), ...over }] });
+    expect(bad({ body: "{greeting}\n\nAbout {brand_nam}.\n\n{sender_name}" }).success).toBe(false);
+    expect(bad({ body: "{greeting}\n\nHope you are doing well.\n\n{sender_name}" }).success).toBe(false);
+    expect(bad({ subject: "" }).success).toBe(false);
+    expect(bad({ subject: "", channel: "instagram_dm" }).success).toBe(true);
+    expect(bad({ requires: ["not_a_variable"] }).success).toBe(false);
+  });
+
+  it("the reach claim must be an approved claim, the window must make sense, keys are unique", () => {
+    expect(V.outreachSettingsSchema.safeParse({ ...SETTINGS, networkReach: "1B views a day" }).success).toBe(false);
+    expect(V.outreachSettingsSchema.safeParse({ ...SETTINGS, email: { ...SETTINGS.email, windowStart: "18:00", windowEnd: "10:00" } }).success).toBe(false);
+    expect(V.outreachSettingsSchema.safeParse({ ...SETTINGS, templates: [tpl("brand-campaign"), tpl("brand-campaign")] }).success).toBe(false);
+    expect(V.outreachSettingsSchema.safeParse({ ...SETTINGS, email: { ...SETTINGS.email, dailyCap: 5000 } }).success).toBe(false);
+  });
+
+  it("validators normalise what people type", () => {
+    const lead = V.outreachLeadCreateSchema.parse({ url: " https://www.instagram.com/reel/ABC123xyz/ ", brandHandle: "@DroolsIndia", brandName: "<b>Drools</b>", creatorHandle: "https://instagram.com/SomeActor/" });
+    expect(lead).toMatchObject({ url: "https://www.instagram.com/reel/ABC123xyz/", brandHandle: "droolsindia", brandName: "Drools", creatorHandle: "someactor" });
+    expect(V.outreachLeadCreateSchema.safeParse({ notes: "nothing" }).success).toBe(false);
+    expect(V.outreachLeadCreateSchema.safeParse({ brandHandle: "not a handle!" }).success).toBe(false);
+    expect(V.outreachLeadCreateSchema.safeParse({ brandName: "Drools", adLibraryUrl: "https://example.com/ads" }).success).toBe(false);
+    expect(V.outreachSuppressionCreateSchema.parse({ kind: "handle", value: "@DroolsIndia" }).value).toBe("droolsindia");
+    expect(V.outreachSuppressionCreateSchema.safeParse({ kind: "domain", value: "not a domain" }).success).toBe(false);
+    // A message body is kept as typed: an unfilled "<brand name>" must reach the check, not be stripped.
+    expect(V.outreachMessageCreateSchema.parse({ partyId: "00000000-0000-4000-8000-000000000000", channel: "email", body: "Hi <brand name>" }).body).toBe("Hi <brand name>");
+  });
+});

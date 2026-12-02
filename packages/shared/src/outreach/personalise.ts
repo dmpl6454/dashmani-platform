@@ -1,0 +1,643 @@
+// Outreach — the message personalisation engine (PRD §5). Pure and shared: the API decides with
+// it, and the portal runs the SAME code while a person types, so the checks on screen are the
+// checks the server applies at approval.
+//
+// THE RULES IT ENFORCES (the PRD's twelve, by number):
+//  1  the real brand / company name is used only once a person has VERIFIED it;
+//  2  otherwise the Instagram handle stands in ({greeting}, {brand_ref}, {celebrity_ref});
+//  3  the first sentence is about the actual campaign ({campaign_date}, {brand_name} …);
+//  4  a celebrity or creator is named only when their link to the campaign is VERIFIED;
+//  5  one template family per recipient type (brand / celebrity / agency / production);
+//  6  short and conversational (a word-count warning);
+//  7  no generic opener ("Hope you are doing well") — a warning a person must acknowledge;
+//  8  nothing invented: a variable resolves only from verified facts, and unsupportedFacts()
+//     drops an AI variation that adds a handle, link or number that is not in the facts;
+//  9  a message with an unresolved placeholder can never be approved (an error);
+//  10 only approved audience claims (any other numeric claim is a warning);
+//  11 several variations per recipient (every usable template, plus AI ones);
+//  12 templates are data an admin edits (templatize() turns an edited draft back into one).
+//
+// ⚠️ Every scan is linear with bounded look-ahead, and there is no regex lookbehind.
+
+import { extractMentions } from "./handles";
+import {
+  OUTREACH_LIMITS,
+  type Channel,
+  type LintIssue,
+  type LintResult,
+  type OutreachSettings,
+  type OutreachTemplate,
+  type PartyKind,
+  type RecipientType,
+  type Tone,
+} from "./types";
+
+/** The PRD's fifteen variables. */
+export const VARIABLES = [
+  "brand_name",
+  "brand_handle",
+  "contact_name",
+  "celebrity_name",
+  "celebrity_handle",
+  "agency_name",
+  "agency_handle",
+  "production_house",
+  "production_handle",
+  "campaign_date",
+  "campaign_name",
+  "campaign_url",
+  "product_name",
+  "sender_name",
+  "sender_phone",
+] as const;
+/** Helpers that apply rules 1, 2 and 10 for the writer. */
+export const HELPER_VARIABLES = ["greeting", "brand_ref", "celebrity_ref", "network_reach"] as const;
+export const ALL_VARIABLES = [...VARIABLES, ...HELPER_VARIABLES] as const;
+export type VariableName = (typeof ALL_VARIABLES)[number];
+const KNOWN = new Set<string>(ALL_VARIABLES);
+
+export const VARIABLE_HELP: Record<VariableName, string> = {
+  brand_name: "The brand's real name (Drools). Only once the name is verified.",
+  brand_handle: "The brand's Instagram handle (@droolsindia).",
+  contact_name: "The contact person's name, when one is chosen.",
+  celebrity_name: "The celebrity's or creator's name. Only once their link to the campaign and the name are verified.",
+  celebrity_handle: "The celebrity's or creator's Instagram handle. Only once their link to the campaign is verified.",
+  agency_name: "The agency's name. Only once verified.",
+  agency_handle: "The agency's Instagram handle.",
+  production_house: "The production house's name. Only once verified.",
+  production_handle: "The production house's Instagram handle.",
+  campaign_date: "The day the campaign was posted, as “19 Nov”.",
+  campaign_name: "The campaign's name, when known.",
+  campaign_url: "The campaign's link.",
+  product_name: "The product in the campaign, when known.",
+  sender_name: "Who the message is from (Settings).",
+  sender_phone: "The sender's phone number (Settings).",
+  greeting: "“Hi Rahul,” with a contact, “Hi Drools Team,” with a verified name, “Hi Team @droolsindia,” with only a handle, else “Hi,”.",
+  brand_ref: "The brand's verified name, or its @handle when the name isn't verified.",
+  celebrity_ref: "The celebrity's verified name, or their @handle.",
+  network_reach: "Our approved reach claim (Settings).",
+};
+
+export interface PartyFacts {
+  kind: PartyKind;
+  name: string | null;
+  nameVerified: boolean;
+  handle: string | null;
+  /** A person confirmed this party's part in THIS campaign. */
+  linkVerified: boolean;
+}
+
+export interface OutreachFacts {
+  recipient: { kind: PartyKind; name: string | null; nameVerified: boolean; handle: string | null; contactName: string | null };
+  brand: PartyFacts | null;
+  celebrity: PartyFacts | null;
+  agency: PartyFacts | null;
+  production: PartyFacts | null;
+  campaign: { date: string | null; name: string | null; url: string | null; product: string | null };
+  sender: { name: string; phone: string };
+  networkReach: string;
+  /** Today in IST (YYYY-MM-DD): a campaign from another year prints its year. */
+  today: string;
+}
+
+export interface ResolvedVariable {
+  value: string | null;
+  /** Why it has no value, in words a person can act on. */
+  why: string | null;
+}
+export type ResolvedVariables = Record<VariableName, ResolvedVariable>;
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-11-19" → "19 Nov" (with the year when it is not this year's). Null for anything else. */
+export function formatCampaignDate(day: string | null | undefined, today: string): string | null {
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const [y, m, d] = day.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const sameYear = today.slice(0, 4) === String(y);
+  return `${d} ${MONTHS[m - 1]}${sameYear ? "" : ` ${y}`}`;
+}
+
+function firstName(full: string): string {
+  const t = full.trim().split(/\s+/)[0] ?? "";
+  return t.replace(/[,.;:]+$/, "");
+}
+
+/** Rules 1 and 2 for the opening line. */
+export function greetingFor(r: OutreachFacts["recipient"]): string {
+  const contact = r.contactName?.trim();
+  if (contact) return `Hi ${firstName(contact)},`;
+  const name = r.nameVerified ? r.name?.trim() || null : null;
+  if (r.kind === "creator") return name ? `Hi ${firstName(name)},` : "Hi,";
+  const team = (n: string) => (/\bteam$/i.test(n) ? `Hi ${n},` : `Hi ${n} Team,`);
+  if (r.kind === "brand") return name ? team(name) : r.handle ? `Hi Team @${r.handle},` : "Hi,";
+  return name ? team(name) : r.handle ? `Hi @${r.handle} Team,` : "Hi,";
+}
+
+const no = (why: string): ResolvedVariable => ({ value: null, why });
+const yes = (value: string): ResolvedVariable => ({ value, why: null });
+
+function nameOf(p: PartyFacts | null, what: string): ResolvedVariable {
+  if (!p) return no(`No ${what} is linked to this campaign.`);
+  if (!p.linkVerified) return no(`The ${what}'s link to this campaign isn't verified yet.`);
+  if (!p.name?.trim()) return no(`The ${what} has no name on file.`);
+  if (!p.nameVerified) return no(`The ${what}'s name isn't verified yet.`);
+  return yes(p.name.trim());
+}
+function handleOf(p: PartyFacts | null, what: string): ResolvedVariable {
+  if (!p) return no(`No ${what} is linked to this campaign.`);
+  if (!p.linkVerified) return no(`The ${what}'s link to this campaign isn't verified yet.`);
+  if (!p.handle) return no(`The ${what} has no Instagram handle on file.`);
+  return yes(`@${p.handle}`);
+}
+function refOf(p: PartyFacts | null, what: string): ResolvedVariable {
+  const n = nameOf(p, what);
+  if (n.value) return n;
+  const h = handleOf(p, what);
+  if (h.value) return h;
+  return !p || !p.linkVerified ? n : no(`The ${what} has no verified name and no Instagram handle on file.`);
+}
+const text = (v: string | null | undefined, why: string): ResolvedVariable => (v && v.trim() ? yes(v.trim()) : no(why));
+
+/** Every variable for one recipient of one campaign. A variable WITHOUT a value says why. */
+export function resolveVariables(f: OutreachFacts): ResolvedVariables {
+  const date = formatCampaignDate(f.campaign.date, f.today);
+  return {
+    brand_name: nameOf(f.brand, "brand"),
+    brand_handle: handleOf(f.brand, "brand"),
+    contact_name: text(f.recipient.contactName, "No contact person is chosen."),
+    celebrity_name: nameOf(f.celebrity, "celebrity"),
+    celebrity_handle: handleOf(f.celebrity, "celebrity"),
+    agency_name: nameOf(f.agency, "agency"),
+    agency_handle: handleOf(f.agency, "agency"),
+    production_house: nameOf(f.production, "production house"),
+    production_handle: handleOf(f.production, "production house"),
+    campaign_date: date ? yes(date) : no("The campaign's date isn't known."),
+    campaign_name: text(f.campaign.name, "The campaign has no name on file."),
+    campaign_url: text(f.campaign.url, "The campaign has no link on file."),
+    product_name: text(f.campaign.product, "The product isn't on file."),
+    sender_name: text(f.sender.name, "Add the sender's name in Settings."),
+    sender_phone: text(f.sender.phone, "Add the sender's phone number in Settings."),
+    greeting: yes(greetingFor(f.recipient)),
+    brand_ref: refOf(f.brand, "brand"),
+    celebrity_ref: refOf(f.celebrity, "celebrity"),
+    network_reach: text(f.networkReach, "Add the approved reach claim in Settings."),
+  };
+}
+
+const TOKEN = /\{([A-Za-z_][A-Za-z0-9_]{0,39})\}/g;
+
+/** The variable names a text uses (known or not), in order, without duplicates. */
+export function tokensIn(textIn: string | null | undefined): string[] {
+  const out: string[] = [];
+  if (!textIn) return out;
+  for (const m of textIn.matchAll(TOKEN)) if (!out.includes(m[1])) out.push(m[1]);
+  return out;
+}
+
+export interface RenderResult {
+  subject: string;
+  body: string;
+  /** Known variables the template needs that have no value. */
+  missing: VariableName[];
+  /** Tokens that are not variables at all (a typo in the template). */
+  unknown: string[];
+}
+
+function fill(textIn: string, vars: ResolvedVariables, missing: Set<VariableName>, unknown: Set<string>): string {
+  return textIn.replace(TOKEN, (whole, name: string) => {
+    if (!KNOWN.has(name)) {
+      unknown.add(name);
+      return whole;
+    }
+    const v = vars[name as VariableName];
+    if (v.value == null) {
+      missing.add(name as VariableName);
+      return whole;
+    }
+    return v.value;
+  });
+}
+
+/**
+ * Fill a template. A variable without a value stays in the text as {name} and is listed in
+ * `missing` — such a template is not offered, and lint refuses the text if it is used anyway.
+ */
+export function renderTemplate(t: Pick<OutreachTemplate, "subject" | "body" | "requires">, vars: ResolvedVariables): RenderResult {
+  const missing = new Set<VariableName>();
+  const unknown = new Set<string>();
+  const subject = fill(t.subject ?? "", vars, missing, unknown);
+  const body = fill(t.body ?? "", vars, missing, unknown);
+  for (const r of t.requires ?? []) {
+    if (!KNOWN.has(r)) unknown.add(r);
+    else if (vars[r as VariableName].value == null) missing.add(r as VariableName);
+  }
+  return { subject, body, missing: [...missing], unknown: [...unknown] };
+}
+
+/** What is wrong with a template as written (for the settings editor and the save check). */
+export function templateProblems(t: Pick<OutreachTemplate, "subject" | "body" | "requires" | "channel" | "name">): string[] {
+  const out: string[] = [];
+  if (!t.name.trim()) out.push("Give the template a name.");
+  if (!t.body.trim()) out.push("The message is empty.");
+  if (t.body.length > OUTREACH_LIMITS.emailBodyMax) out.push(`The message is longer than ${OUTREACH_LIMITS.emailBodyMax} characters.`);
+  if (t.channel === "instagram_dm" && t.body.length > OUTREACH_LIMITS.dmMax) out.push(`An Instagram message can be at most ${OUTREACH_LIMITS.dmMax} characters.`);
+  if (t.channel !== "instagram_dm" && !t.subject.trim()) out.push("Add a subject line (used when this goes by email).");
+  if (t.subject.length > OUTREACH_LIMITS.subjectMax) out.push(`The subject is longer than ${OUTREACH_LIMITS.subjectMax} characters.`);
+  const unknown = [...tokensIn(t.subject), ...tokensIn(t.body), ...(t.requires ?? [])].filter((n) => !KNOWN.has(n));
+  for (const u of [...new Set(unknown)]) out.push(`{${u}} is not a variable.`);
+  const opener = genericOpener(t.body);
+  if (opener) out.push(`It opens with “${opener}” — start with the campaign instead.`);
+  return out;
+}
+
+export interface TemplateChoice {
+  template: OutreachTemplate;
+  subject: string;
+  body: string;
+}
+export interface TemplateRefusal {
+  template: OutreachTemplate;
+  missing: VariableName[];
+  why: string[];
+}
+
+/**
+ * Every template that can be sent to this recipient right now (most specific first, the chosen
+ * tone first), and the ones that can't with what each still needs.
+ */
+export function chooseTemplates(
+  templates: readonly OutreachTemplate[],
+  recipientType: RecipientType,
+  channel: Channel,
+  vars: ResolvedVariables,
+  tone: Tone | null = null,
+): { usable: TemplateChoice[]; unusable: TemplateRefusal[] } {
+  const usable: Array<TemplateChoice & { score: number; order: number }> = [];
+  const unusable: TemplateRefusal[] = [];
+  templates.forEach((template, order) => {
+    if (!template.active || template.recipientType !== recipientType) return;
+    if (template.channel !== "any" && template.channel !== channel) return;
+    const r = renderTemplate(template, vars);
+    if (r.unknown.length) return; // a broken template is never offered
+    if (channel === "instagram_dm" && r.body.length > OUTREACH_LIMITS.dmMax) return;
+    if (r.missing.length) {
+      unusable.push({ template, missing: r.missing, why: r.missing.map((m) => vars[m].why ?? `{${m}} has no value.`) });
+      return;
+    }
+    // More variables = more about THIS campaign (rule 3). Helpers count for less than real facts.
+    const used = new Set([...tokensIn(template.subject), ...tokensIn(template.body), ...template.requires]);
+    let score = 0;
+    for (const u of used) score += (HELPER_VARIABLES as readonly string[]).includes(u) || u.startsWith("sender_") ? 1 : 3;
+    if (tone && template.tone === tone) score += 2;
+    usable.push({ template, subject: r.subject, body: r.body, score, order });
+  });
+  usable.sort((a, b) => b.score - a.score || a.order - b.order);
+  return { usable: usable.map(({ template, subject, body }) => ({ template, subject, body })), unusable };
+}
+
+/**
+ * Turn an edited message back into a template (rule 12): every value a variable printed is
+ * replaced by the variable, longest value first so "@droolsindia" is never cut by "Drools".
+ */
+export function templatize(textIn: string, vars: ResolvedVariables): string {
+  const pairs: Array<[string, string]> = [];
+  // Order matters when two variables print the same text: the PRD's own names win over helpers.
+  for (const name of ALL_VARIABLES) {
+    const v = vars[name].value;
+    if (!v || v.length < 3 || name === "greeting") continue;
+    if (!pairs.some(([value]) => value === v)) pairs.push([v, name]);
+  }
+  pairs.sort((a, b) => b[0].length - a[0].length);
+  let out = textIn;
+  const greeting = vars.greeting.value;
+  if (greeting && out.startsWith(greeting)) out = `{greeting}${out.slice(greeting.length)}`;
+  for (const [value, name] of pairs) out = out.split(value).join(`{${name}}`);
+  return out;
+}
+
+// ── Lint ──────────────────────────────────────────────────────────────────────────────────
+
+const GENERIC_OPENERS = [
+  "hope you are doing well",
+  "hope you're doing well",
+  "hope you are well",
+  "hope you're well",
+  "hope this email finds you",
+  "hope this mail finds you",
+  "hope this message finds you",
+  "hope this finds you",
+  "hope all is well",
+  "hope you had a great",
+  "hope you are having a great",
+  "hope you're having a great",
+  "trust you are well",
+  "trust you are doing well",
+  "trust this email finds you",
+  "greetings of the day",
+  "greetings for the day",
+  "i am writing to",
+  "i'm writing to",
+  "my name is",
+  "allow me to introduce",
+  "let me introduce",
+  "dear sir",
+  "dear madam",
+  "to whom it may concern",
+];
+
+function normalise(textIn: string): string {
+  return textIn.toLowerCase().replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
+}
+
+/** The generic opener a message starts with (rule 7), or null. Only the opening is checked. */
+export function genericOpener(body: string): string | null {
+  const head = normalise(body.slice(0, 400));
+  for (const g of GENERIC_OPENERS) if (head.includes(g)) return g;
+  return null;
+}
+
+// A number, an optional size word, then an audience word: "300M+ views", "1 million followers".
+const CLAIM = /\d[\d,.]{0,12}\s?(?:\+|k|m|b|mn|bn|cr|million|billion|lakhs?|crores?)?\+?\s{0,2}(?:views?|followers|reach|impressions|audience|subscribers|people|users)/gi;
+
+/** Audience / performance claims in a text: a size ("300M+", "1 million", "25,000") and what it counts. */
+export function claimsIn(textIn: string): string[] {
+  const out: string[] = [];
+  for (const m of textIn.slice(0, 8000).matchAll(CLAIM)) {
+    const phrase = m[0].trim();
+    const digits = phrase.replace(/\D/g, "").length;
+    const sized = /\+|[kmb]\b|mn|bn|cr|million|billion|lakh|crore/i.test(phrase.replace(/(views?|followers|reach|impressions|audience|subscribers|people|users)$/i, ""));
+    if (digits >= 4 || sized) out.push(phrase);
+  }
+  return out;
+}
+
+/** Rule 10: a claim is fine when it is (part of) a claim an admin approved in Settings. */
+export function unapprovedClaims(textIn: string, approved: readonly string[]): string[] {
+  const ok = approved.map(normalise).filter(Boolean);
+  return claimsIn(textIn).filter((c) => !ok.some((a) => a.includes(normalise(c))));
+}
+
+const PLACEHOLDERS = [
+  /\{\{?\s*[A-Za-z_][A-Za-z0-9_ ]{0,40}\s*\}?\}/, // {brand_name}, {{name}}
+  /\[[A-Za-z][A-Za-z _]{1,30}\]/, //                [Brand name]
+  /<[A-Za-z][A-Za-z _]{1,30}>/, //                  <brand name>
+];
+
+/** The first unfilled placeholder in a text (rule 9), or null. */
+export function unresolvedPlaceholder(textIn: string): string | null {
+  for (const re of PLACEHOLDERS) {
+    const m = textIn.match(re);
+    if (m) return m[0];
+  }
+  return null;
+}
+
+const isWord = (c: number) => (c >= 48 && c <= 57) || (c >= 97 && c <= 122);
+/** Whole-word, case-insensitive containment (no regex built from data). */
+function containsWord(hayLower: string, needleLower: string): boolean {
+  let from = 0;
+  for (;;) {
+    const i = hayLower.indexOf(needleLower, from);
+    if (i < 0) return false;
+    const end = i + needleLower.length;
+    const before = i === 0 || !isWord(hayLower.charCodeAt(i - 1));
+    const after = end >= hayLower.length || !isWord(hayLower.charCodeAt(end));
+    if (before && after) return true;
+    from = i + 1;
+  }
+}
+
+export interface LintParty {
+  name: string | null;
+  nameVerified: boolean;
+  handle: string | null;
+  linkVerified: boolean;
+  /** The party the message goes to. */
+  isRecipient?: boolean;
+}
+
+export interface LintContext {
+  approvedClaims: readonly string[];
+  senderName: string;
+  /** Every party linked to the campaign, whatever its role. */
+  parties: readonly LintParty[];
+}
+
+/**
+ * Check a message as it would be sent. Errors block approval; each warning must be acknowledged
+ * by the approver.
+ */
+export function lintMessage(m: { channel: Channel; subject?: string | null; body: string }, ctx: LintContext): LintResult {
+  const errors: LintIssue[] = [];
+  const warnings: LintIssue[] = [];
+  const body = m.body ?? "";
+  const subject = (m.subject ?? "").trim();
+  const all = m.channel === "email" ? `${subject}\n${body}` : body;
+
+  if (!body.trim()) errors.push({ code: "EMPTY", message: "The message is empty." });
+  if (m.channel === "email") {
+    if (!subject) errors.push({ code: "NO_SUBJECT", message: "An email needs a subject line." });
+    if (subject.length > OUTREACH_LIMITS.subjectMax) errors.push({ code: "SUBJECT_TOO_LONG", message: `The subject is longer than ${OUTREACH_LIMITS.subjectMax} characters.` });
+    if (/[\r\n]/.test(m.subject ?? "")) errors.push({ code: "SUBJECT_MULTILINE", message: "The subject must be one line." });
+    if (body.length > OUTREACH_LIMITS.emailBodyMax) errors.push({ code: "TOO_LONG", message: `The message is longer than ${OUTREACH_LIMITS.emailBodyMax} characters.` });
+  } else if (body.length > OUTREACH_LIMITS.dmMax) {
+    errors.push({ code: "TOO_LONG", message: `Instagram accepts at most ${OUTREACH_LIMITS.dmMax} characters in a message; this is ${body.length}.` });
+  }
+
+  const hole = unresolvedPlaceholder(all);
+  if (hole) errors.push({ code: "UNRESOLVED", message: `“${hole}” was never filled in.` });
+
+  const recipient = ctx.parties.find((p) => p.isRecipient);
+  if (recipient && !recipient.linkVerified) {
+    errors.push({ code: "RECIPIENT_UNVERIFIED", message: "Verify this recipient's part in the campaign before sending." });
+  }
+
+  const lower = all.toLowerCase();
+  const known = new Set<string>();
+  for (const p of ctx.parties) if (p.handle) known.add(p.handle.toLowerCase());
+  const unverified = new Set(ctx.parties.filter((p) => !p.linkVerified && !p.isRecipient && p.handle).map((p) => p.handle!.toLowerCase()));
+  for (const h of extractMentions(all)) {
+    if (unverified.has(h)) errors.push({ code: "UNVERIFIED_HANDLE", message: `@${h} is named, but its link to this campaign isn't verified.` });
+    else if (!known.has(h)) warnings.push({ code: "UNKNOWN_HANDLE", message: `@${h} isn't linked to this campaign.` });
+  }
+  for (const p of ctx.parties) {
+    const name = p.name?.trim();
+    if (!name || name.length < 3 || p.isRecipient) continue;
+    if (!containsWord(lower, name.toLowerCase())) continue;
+    if (!p.linkVerified) errors.push({ code: "UNVERIFIED_LINK", message: `${name} is named, but its link to this campaign isn't verified.` });
+    else if (!p.nameVerified) warnings.push({ code: "UNVERIFIED_NAME", message: `“${name}” is used as a name, but the name isn't verified.` });
+  }
+  if (recipient?.name && !recipient.nameVerified && recipient.name.trim().length >= 3 && containsWord(lower, recipient.name.trim().toLowerCase())) {
+    warnings.push({ code: "UNVERIFIED_NAME", message: `“${recipient.name.trim()}” is used as a name, but the name isn't verified.` });
+  }
+
+  const opener = genericOpener(body);
+  if (opener) warnings.push({ code: "GENERIC_OPENER", message: `It opens with “${opener}”. Start with the campaign instead.` });
+  for (const c of [...new Set(unapprovedClaims(all, ctx.approvedClaims))]) {
+    warnings.push({ code: "UNAPPROVED_CLAIM", message: `“${c}” is not one of the approved claims.` });
+  }
+  const words = body.trim() ? body.trim().split(/\s+/).length : 0;
+  if (words > OUTREACH_LIMITS.wordsWarn) warnings.push({ code: "LONG", message: `This is ${words} words. Keep it under ${OUTREACH_LIMITS.wordsWarn}.` });
+  const sender = ctx.senderName.trim().toLowerCase();
+  if (sender && body.trim() && !body.slice(-300).toLowerCase().includes(sender)) {
+    warnings.push({ code: "NO_SIGNATURE", message: `It isn't signed “${ctx.senderName.trim()}”.` });
+  }
+
+  // One row per (code, message): a name used twice is one finding.
+  const dedupe = (list: LintIssue[]) => list.filter((x, i) => list.findIndex((y) => y.code === x.code && y.message === x.message) === i);
+  return { errors: dedupe(errors), warnings: dedupe(warnings) };
+}
+
+/** Warning codes of a result, for the "acknowledged" check. */
+export const warningCodes = (r: LintResult): string[] => [...new Set(r.warnings.map((w) => w.code))];
+
+/**
+ * Rule 8 for machine-written text: everything concrete in it must come from the facts. Returns
+ * what it added (an empty list = nothing invented).
+ */
+export function unsupportedFacts(textIn: string, allowed: { handles: readonly string[]; urls: readonly string[]; texts: readonly string[] }): string[] {
+  const out: string[] = [];
+  const t = textIn.slice(0, 8000);
+  const handles = new Set(allowed.handles.map((h) => h.toLowerCase().replace(/^@/, "")));
+  for (const h of extractMentions(t)) if (!handles.has(h)) out.push(`mentions @${h}`);
+
+  const cleanUrl = (u: string) => u.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[).,;!?]+$/, "").replace(/\/+$/, "");
+  const urls = new Set(allowed.urls.map(cleanUrl));
+  for (const m of t.matchAll(/(?:https?:\/\/|www\.)[^\s<>"']{3,300}/gi)) if (!urls.has(cleanUrl(m[0]))) out.push(`links to ${m[0]}`);
+
+  const digits = new Set<string>();
+  for (const a of [...allowed.texts, ...allowed.urls]) for (const m of a.matchAll(/\d+/g)) digits.add(m[0]);
+  for (const m of t.matchAll(/\d+/g)) if (!digits.has(m[0])) out.push(`uses the number ${m[0]}`);
+  return [...new Set(out)];
+}
+
+// ── Defaults ──────────────────────────────────────────────────────────────────────────────
+
+const SIGN_A = "{sender_phone}\n{sender_name}";
+const SIGN_B = "{sender_name}\n{sender_phone}";
+const tpl = (
+  key: string,
+  name: string,
+  recipientType: RecipientType,
+  subject: string,
+  body: string,
+  requires: string[] = [],
+): OutreachTemplate => ({ key, name, recipientType, channel: "any", tone: "conversational", subject, body, requires, active: true });
+
+/** The PRD's example messages, as templates. An admin edits these in Settings. */
+export const DEFAULT_TEMPLATES: OutreachTemplate[] = [
+  tpl(
+    "brand-placement",
+    "Brand — their placement, by name and date",
+    "brand",
+    "Your {brand_name} placement on {campaign_date}",
+    `{greeting}\n\nWe saw your {brand_name} placement on {campaign_date}. We can put that same campaign in front of {network_reach} across our network.\n\nHappy to talk tomorrow if useful.\n\n${SIGN_A}`,
+  ),
+  tpl(
+    "brand-amplify",
+    "Brand — recent placement, by date",
+    "brand",
+    "Your placement on {campaign_date}",
+    `{greeting}\n\nWe saw your recent placement on {campaign_date}. We can help amplify your campaigns across our entertainment network, with {network_reach}.\n\nHappy to talk tomorrow if useful.\n\n${SIGN_B}`,
+  ),
+  tpl(
+    "brand-celebrity-campaign",
+    "Brand — recent celebrity campaign",
+    "brand",
+    "Your recent celebrity campaign",
+    `{greeting}\n\nWe came across your recent celebrity campaign. We work with a large entertainment-focused digital network and would love to explore amplification opportunities for your upcoming campaigns.\n\n${SIGN_B}`,
+    ["celebrity_ref"],
+  ),
+  tpl(
+    "brand-campaign",
+    "Brand — recent campaign (handle only)",
+    "brand",
+    "Amplifying your campaigns",
+    `{greeting}\n\nWe came across your recent campaign on Instagram. We work with a large entertainment-focused digital network and would love to explore amplification opportunities for your upcoming campaigns.\n\n${SIGN_B}`,
+  ),
+  tpl(
+    "celebrity-collab",
+    "Celebrity / talent management — a named collaboration",
+    "celebrity",
+    "Amplifying brand collaborations",
+    `{greeting}\n\nWe noticed the recent collaboration between {brand_handle} and {celebrity_handle}. We can help amplify similar brand campaigns across our entertainment network, reaching {network_reach}.\n\nWould love to connect.\n\n${SIGN_B}`,
+  ),
+  tpl(
+    "celebrity-brand-work",
+    "Celebrity / talent management — recent brand work",
+    "celebrity",
+    "Amplifying brand collaborations",
+    `{greeting}\n\nWe noticed {celebrity_ref}'s recent brand collaboration. We can help amplify similar brand campaigns across our entertainment network, reaching {network_reach}.\n\nWould love to connect.\n\n${SIGN_B}`,
+  ),
+  tpl(
+    "agency-campaign",
+    "Agency — a campaign they ran",
+    "agency",
+    "Extending the {brand_ref} campaign's reach",
+    `{greeting}\n\nWe came across the recent campaign you executed for {brand_ref}. We can extend the campaign's reach through our entertainment and celebrity-focused digital network.\n\nHappy to explore a collaboration.\n\n${SIGN_B}`,
+  ),
+  tpl(
+    "agency-general",
+    "Agency — recent work",
+    "agency",
+    "Extending your campaigns' reach",
+    `{greeting}\n\nWe came across a recent campaign of yours on Instagram. We can extend your campaigns' reach through our entertainment and celebrity-focused digital network.\n\nHappy to explore a collaboration.\n\n${SIGN_B}`,
+  ),
+  tpl(
+    "production-project",
+    "Production house — a project with a brand",
+    "production",
+    "Amplifying your upcoming projects",
+    `{greeting}\n\nWe came across your recent project involving {brand_ref}. We work with a large entertainment network and can help amplify your upcoming projects, releases and promotional campaigns.\n\nHappy to connect.\n\n${SIGN_B}`,
+  ),
+  tpl(
+    "production-general",
+    "Production house — recent project",
+    "production",
+    "Amplifying your upcoming projects",
+    `{greeting}\n\nWe came across your recent project on Instagram. We work with a large entertainment network and can help amplify your upcoming projects, releases and promotional campaigns.\n\nHappy to connect.\n\n${SIGN_B}`,
+  ),
+];
+
+export const DEFAULT_OUTREACH_SETTINGS: OutreachSettings = {
+  senderName: "Kapil",
+  senderPhone: "+91 60001 89766",
+  approvedClaims: ["300M+ views a day"],
+  networkReach: "300M+ views a day",
+  tone: "conversational",
+  approver: "admin",
+  email: {
+    dailyCap: 30,
+    minGapSeconds: 120,
+    windowStart: "10:00",
+    windowEnd: "18:00",
+    sendDays: [1, 2, 3, 4, 5],
+    repeatDays: 30,
+    footer: "If this isn't relevant, reply “no” and we won't write again.",
+    postalAddress: "Digital Sukoon Private Limited, 702, Parinee I, Andheri West, Mumbai 400053, India",
+    replyTo: null,
+  },
+  watch: { everyHours: 12 },
+  templates: DEFAULT_TEMPLATES,
+};
+
+/** The PRD's own example (Drools, 19 Nov), for previewing a template in Settings. */
+export function sampleFacts(recipientKind: PartyKind, settings: Pick<OutreachSettings, "senderName" | "senderPhone" | "networkReach">, today: string): OutreachFacts {
+  const brand: PartyFacts = { kind: "brand", name: "Drools", nameVerified: true, handle: "droolsindia", linkVerified: true };
+  const celebrity: PartyFacts = { kind: "creator", name: null, nameVerified: false, handle: "celebrityhandle", linkVerified: true };
+  const agency: PartyFacts = { kind: "agency", name: null, nameVerified: false, handle: "agencyhandle", linkVerified: true };
+  const production: PartyFacts = { kind: "production_house", name: "Sample Productions", nameVerified: true, handle: "productionhandle", linkVerified: true };
+  const me = recipientKind === "brand" ? brand : recipientKind === "creator" || recipientKind === "management" ? celebrity : recipientKind === "production_house" ? production : agency;
+  return {
+    recipient: { kind: recipientKind, name: me.name, nameVerified: me.nameVerified, handle: me.handle, contactName: null },
+    brand,
+    celebrity,
+    agency,
+    production,
+    campaign: { date: `${today.slice(0, 4)}-11-19`, name: null, url: "https://www.instagram.com/reel/EXAMPLE/", product: null },
+    sender: { name: settings.senderName, phone: settings.senderPhone },
+    networkReach: settings.networkReach,
+    today,
+  };
+}

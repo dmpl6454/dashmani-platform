@@ -1,0 +1,416 @@
+// Outreach — messages: variations, drafts, approval and what happens after a message goes out.
+//
+// THE ONE RULE: nothing is sent without a person's approval, and a message can be approved only
+// when every check passes (views.messageChecks: no unresolved placeholder, verified facts only,
+// a real address that is not on the do-not-contact list) and every warning has been read.
+//
+// Emails are sent by the worker (email.worker.ts) through the dedicated outreach mailbox.
+// Instagram DMs are NEVER automated: Meta's messaging API only lets a business answer someone who
+// wrote first, so a DM is a draft a person copies, sends on Instagram and marks as sent.
+import { prisma, Prisma } from "@dashmani/db";
+import { outreach as O } from "@dashmani/shared";
+import { AppError } from "../../middleware/error-handler";
+import { writeVariants } from "./ai";
+import { dateToDay, istDay, istStart, loadSuppressions, logOutreachEvent, type SuppressionIndex } from "./common";
+import { outreachConfig } from "./config";
+import { addSuppression } from "./parties.service";
+import { canApprove, getOutreachSettings } from "./settings";
+import { buildFacts, lintContext, messageChecks, messageViews, partyInclude, recentlySent, recipientTypeFor, type LinkLike, type MessageRow } from "./views";
+
+const MAX_MESSAGES_PER_LEAD = 100;
+
+const leadForMessages = {
+  links: { include: { party: { include: partyInclude } } },
+} satisfies Prisma.OutreachCampaignInclude;
+type LeadRow = Prisma.OutreachCampaignGetPayload<{ include: typeof leadForMessages }>;
+
+async function loadLead(leadId: string): Promise<LeadRow> {
+  const lead = await prisma.outreachCampaign.findUnique({ where: { id: leadId }, include: leadForMessages });
+  if (!lead) throw new AppError(404, "NOT_FOUND", "That lead doesn't exist");
+  return lead;
+}
+const linkLikes = (lead: LeadRow): LinkLike[] => lead.links.map((l) => ({ partyId: l.partyId, role: l.role, verified: l.verified, party: l.party }));
+const contactMap = (lead: LeadRow) => new Map(lead.links.flatMap((l) => l.party.contacts).map((c) => [c.id, { id: c.id, name: c.name, status: c.status, email: c.email }]));
+
+function recipient(lead: LeadRow, partyId: string, contactId: string | null | undefined) {
+  const link = lead.links.find((l) => l.partyId === partyId);
+  if (!link) throw new AppError(400, "BAD_PARTY", "That party isn't part of this lead — add it to the lead first");
+  const contact = contactId ? link.party.contacts.find((c) => c.id === contactId) ?? null : null;
+  if (contactId && !contact) throw new AppError(400, "BAD_CONTACT", "That contact doesn't belong to this party");
+  return { link, contact };
+}
+
+// ── Variations ────────────────────────────────────────────────────────────────────────────
+export async function getVariants(leadId: string, input: { partyId: string; contactId?: string | null; channel: O.Channel; ai?: boolean }): Promise<O.VariantsResponse> {
+  const lead = await loadLead(leadId);
+  const { link, contact } = recipient(lead, input.partyId, input.contactId);
+  const [settings, suppress] = await Promise.all([getOutreachSettings(), loadSuppressions()]);
+  const links = linkLikes(lead);
+  const today = istDay(new Date());
+  const facts = buildFacts(lead, links, input.partyId, contact?.name ?? null, settings, today)!;
+  const vars = O.resolveVariables(facts);
+  const type = recipientTypeFor(link);
+  const to = { address: input.channel === "email" ? contact?.email ?? null : null, handle: link.party.igHandle };
+  const recent = await recentlySent([to.address], settings.email.repeatDays);
+  const ctx = lintContext(links, input.partyId, settings);
+  const check = (subject: string | null, body: string) =>
+    messageChecks({ channel: input.channel, subject, body, toAddress: to.address, toHandle: to.handle }, ctx, {
+      suppress,
+      partyDoNotContact: link.party.doNotContact,
+      contact: contact ? { status: contact.status, email: contact.email } : null,
+      lastSentToAddress: to.address ? recent.get(to.address)?.[0]?.sentAt ?? null : null,
+      repeatDays: settings.email.repeatDays,
+    });
+
+  const chosen = O.chooseTemplates(settings.templates, type, input.channel, vars, settings.tone);
+  const variants: O.VariantView[] = chosen.usable.slice(0, O.OUTREACH_LIMITS.variantsMax).map((c) => {
+    const subject = input.channel === "email" ? c.subject || null : null;
+    return { origin: "template", templateKey: c.template.key, name: c.template.name, subject, body: c.body, lint: check(subject, c.body) };
+  });
+
+  let ai: O.VariantsResponse["ai"] = { status: "none", note: null };
+  if (input.ai) {
+    if (!outreachConfig.aiConfigured()) ai = { status: "off", note: "AI variations aren't set up on this server. The template variations above always work." };
+    else {
+      const resolved: Record<string, string> = {};
+      for (const [k, v] of Object.entries(vars)) if (v.value != null && k !== "network_reach") resolved[k] = v.value;
+      const r = await writeVariants({
+        recipientType: type, channel: input.channel, tone: settings.tone, facts: resolved, reachClaim: settings.networkReach,
+        examples: variants.slice(0, 3).map((v) => ({ subject: v.subject, body: v.body })), count: 3,
+      });
+      const allowed = {
+        // Only handles the message may name: verified links, and the recipient itself.
+        handles: links.filter((l) => l.verified || l.partyId === input.partyId).map((l) => l.party.igHandle).filter((h): h is string => Boolean(h)),
+        urls: lead.url ? [lead.url] : [],
+        texts: [...Object.values(resolved), ...settings.approvedClaims, settings.networkReach],
+      };
+      let kept = 0;
+      const seen = new Set(variants.map((v) => v.body));
+      for (const v of r.variants) {
+        const subject = input.channel === "email" ? v.subject : null;
+        const lint = check(subject, v.body);
+        // Machine-written text must be CLEAN: no error, no text warning, nothing that isn't in the facts.
+        const textWarnings = lint.warnings.filter((w) => !["CONTACT_UNVERIFIED", "RECENTLY_CONTACTED"].includes(w.code));
+        const textErrors = lint.errors.filter((e) => !["NO_ADDRESS", "NO_HANDLE", "SUPPRESSED", "DO_NOT_CONTACT", "CONTACT_INVALID", "RECIPIENT_UNVERIFIED"].includes(e.code));
+        if (textErrors.length || textWarnings.length) continue;
+        if (O.unsupportedFacts(`${subject ?? ""}\n${v.body}`, allowed).length) continue;
+        if (seen.has(v.body)) continue;
+        seen.add(v.body);
+        kept++;
+        variants.push({ origin: "ai", templateKey: null, name: `AI variation ${kept}`, subject, body: v.body, lint });
+      }
+      ai = r.status === "ok"
+        ? { status: "ok", note: kept ? null : "The AI variations didn't pass the checks, so none are shown." }
+        : { status: "failed", note: r.note };
+    }
+  }
+
+  return {
+    variables: Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, { value: v.value, why: v.why }])),
+    variants,
+    unusable: chosen.unusable.map((u) => ({ templateKey: u.template.key, name: u.template.name, missing: u.missing, why: [...new Set(u.why)] })),
+    ai,
+    to,
+  };
+}
+
+// ── Drafts ────────────────────────────────────────────────────────────────────────────────
+export interface MessageInput {
+  partyId: string;
+  contactId?: string | null;
+  channel: O.Channel;
+  subject?: string | null;
+  body: string;
+  origin?: O.MessageOrigin;
+  templateKey?: string | null;
+}
+
+async function viewOne(id: string): Promise<O.OutreachMessageView> {
+  const m = await prisma.outreachMessage.findUnique({ where: { id } });
+  if (!m) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  const lead = await loadLead(m.campaignId);
+  const settings = await getOutreachSettings();
+  return (await messageViews([m], linkLikes(lead), contactMap(lead), settings))[0];
+}
+
+export async function createMessage(leadId: string, input: MessageInput, actorId: string): Promise<O.OutreachMessageView> {
+  const lead = await loadLead(leadId);
+  const { link, contact } = recipient(lead, input.partyId, input.contactId);
+  if ((await prisma.outreachMessage.count({ where: { campaignId: leadId } })) >= MAX_MESSAGES_PER_LEAD) {
+    throw new AppError(409, "TOO_MANY_MESSAGES", `A lead can hold at most ${MAX_MESSAGES_PER_LEAD} messages — delete old drafts first`);
+  }
+  const row = await prisma.$transaction(async (tx) => {
+    const m = await tx.outreachMessage.create({
+      data: {
+        campaignId: leadId,
+        partyId: input.partyId,
+        contactId: contact?.id ?? null,
+        recipientType: recipientTypeFor(link),
+        channel: input.channel,
+        toAddress: input.channel === "email" ? contact?.email ?? null : null,
+        toHandle: input.channel === "instagram_dm" ? link.party.igHandle : null,
+        subject: input.channel === "email" ? input.subject ?? null : null,
+        body: input.body,
+        origin: input.origin ?? "manual",
+        templateKey: input.templateKey ?? null,
+        createdById: actorId,
+      },
+    });
+    await logOutreachEvent(tx, { campaignId: leadId, partyId: input.partyId, messageId: m.id, actorId, action: "message_drafted", note: O.CHANNEL_LABEL[input.channel] });
+    return m;
+  });
+  return viewOne(row.id);
+}
+
+export async function updateMessage(id: string, input: { contactId?: string | null; subject?: string | null; body?: string }): Promise<O.OutreachMessageView> {
+  const cur = await prisma.outreachMessage.findUnique({ where: { id } });
+  if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  if (cur.status !== "draft") throw new AppError(409, "MESSAGE_LOCKED", "Only a draft can be edited — take the approval back first");
+  const data: Prisma.OutreachMessageUncheckedUpdateManyInput = {};
+  if (input.body !== undefined) data.body = input.body;
+  if (input.subject !== undefined && cur.channel === "email") data.subject = input.subject ?? null;
+  if (input.contactId !== undefined) {
+    const lead = await loadLead(cur.campaignId);
+    const { contact } = recipient(lead, cur.partyId, input.contactId);
+    data.contactId = contact?.id ?? null;
+    if (cur.channel === "email") data.toAddress = contact?.email ?? null;
+  }
+  // Text typed by a person is theirs, whatever it started as.
+  if (input.body !== undefined && input.body !== cur.body && cur.origin !== "manual") data.origin = "manual";
+  if (Object.keys(data).length) {
+    const done = await prisma.outreachMessage.updateMany({ where: { id, status: "draft" }, data });
+    if (!done.count) throw new AppError(409, "MESSAGE_LOCKED", "This message was approved a moment ago — take the approval back to edit it");
+  }
+  return viewOne(id);
+}
+
+export async function deleteMessage(id: string, actorId: string): Promise<void> {
+  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true, status: true } });
+  if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  const done = await prisma.outreachMessage.deleteMany({ where: { id, status: { in: ["draft", "cancelled"] } } });
+  if (!done.count) throw new AppError(409, "MESSAGE_LOCKED", "Only a draft or a cancelled message can be deleted");
+  await logOutreachEvent(prisma, { campaignId: cur.campaignId, partyId: cur.partyId, actorId, action: "message_deleted" });
+}
+
+// ── Approval ──────────────────────────────────────────────────────────────────────────────
+interface Loaded {
+  msg: MessageRow;
+  lead: LeadRow;
+  settings: O.OutreachSettings;
+  checks: O.LintResult;
+}
+
+async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
+  const msg = await prisma.outreachMessage.findUnique({ where: { id } });
+  if (!msg) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  const lead = await loadLead(msg.campaignId);
+  const settings = await getOutreachSettings();
+  const idx = suppress ?? (await loadSuppressions());
+  const link = lead.links.find((l) => l.partyId === msg.partyId);
+  if (!link) throw new AppError(409, "PARTY_GONE", "This message's party is no longer part of the lead");
+  const contact = msg.contactId ? link.party.contacts.find((c) => c.id === msg.contactId) ?? null : null;
+  const recent = await recentlySent([msg.toAddress], settings.email.repeatDays);
+  const last = msg.toAddress ? recent.get(msg.toAddress)?.find((r) => r.id !== msg.id)?.sentAt ?? null : null;
+  const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings), {
+    suppress: idx,
+    partyDoNotContact: link.party.doNotContact,
+    contact: contact ? { status: contact.status, email: contact.email } : null,
+    lastSentToAddress: last,
+    repeatDays: settings.email.repeatDays,
+  });
+  return { msg, lead, settings, checks };
+}
+
+/** The reason a message can't be approved right now, or null. `ack` = warning codes the approver has read. */
+function refusal(checks: O.LintResult, ack: readonly string[]): { status: number; code: string; message: string } | null {
+  if (checks.errors.length) {
+    const more = checks.errors.length - 1;
+    return { status: 422, code: "MESSAGE_NOT_READY", message: `${checks.errors[0].message}${more ? ` (and ${more} more)` : ""}` };
+  }
+  const unread = checks.warnings.filter((w) => !ack.includes(w.code));
+  if (unread.length) return { status: 409, code: "WARNINGS_NOT_ACKNOWLEDGED", message: `Read and tick each warning first: ${unread.map((w) => w.message).join(" ")}` };
+  return null;
+}
+
+async function approveLoaded(l: Loaded, ack: readonly string[], actorId: string): Promise<void> {
+  const no = refusal(l.checks, ack);
+  if (no) throw new AppError(no.status, no.code, no.message);
+  const now = new Date();
+  // ⚠️ updatedAt in the WHERE: an edit that landed after the approver read the text makes this a
+  // no-op, so nobody approves words they did not see.
+  const done = await prisma.outreachMessage.updateMany({
+    where: { id: l.msg.id, status: { in: ["draft", "failed"] }, updatedAt: l.msg.updatedAt },
+    data: {
+      status: "approved", approvedById: actorId, approvedAt: now, attempts: 0, nextAttemptAt: now, lockedUntil: null, lastError: null,
+      ackWarnings: [...new Set(l.checks.warnings.map((w) => w.code))] as unknown as Prisma.InputJsonValue,
+    },
+  });
+  if (!done.count) throw new AppError(409, "MESSAGE_CHANGED", "This message changed while you were reading it — look at it again");
+  await logOutreachEvent(prisma, {
+    campaignId: l.msg.campaignId, partyId: l.msg.partyId, messageId: l.msg.id, actorId, action: "message_approved",
+    note: l.msg.channel === "email" ? `Email to ${l.msg.toAddress}` : `Instagram DM to @${l.msg.toHandle}`,
+  });
+}
+
+export async function approveMessage(id: string, ack: string[], actorId: string): Promise<O.OutreachMessageView> {
+  const l = await load(id);
+  if (l.msg.status !== "draft" && l.msg.status !== "failed") throw new AppError(409, "BAD_STATE", "Only a draft can be approved");
+  if (!(await canApprove(actorId, l.settings))) throw new AppError(403, "CANNOT_APPROVE", "Only an admin can approve a message for sending (Settings decides who may)");
+  await approveLoaded(l, ack, actorId);
+  return viewOne(id);
+}
+
+/** Approve several drafts at once. Only messages with NO error and NO warning go through: a warning needs a person to read it. */
+export async function bulkApprove(ids: string[], actorId: string): Promise<{ approved: string[]; skipped: Array<{ id: string; reason: string }> }> {
+  const settings = await getOutreachSettings();
+  if (!(await canApprove(actorId, settings))) throw new AppError(403, "CANNOT_APPROVE", "Only an admin can approve a message for sending (Settings decides who may)");
+  const suppress = await loadSuppressions();
+  const out = { approved: [] as string[], skipped: [] as Array<{ id: string; reason: string }> };
+  for (const id of [...new Set(ids)]) {
+    try {
+      const l = await load(id, suppress);
+      if (l.msg.status !== "draft") {
+        out.skipped.push({ id, reason: "Not a draft any more" });
+        continue;
+      }
+      await approveLoaded(l, [], actorId);
+      out.approved.push(id);
+    } catch (e) {
+      out.skipped.push({ id, reason: e instanceof AppError ? e.message : "Couldn't be approved" });
+    }
+  }
+  return out;
+}
+
+/** Take an approval back (before the email has left). */
+export async function unapproveMessage(id: string, actorId: string): Promise<O.OutreachMessageView> {
+  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true } });
+  if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  const done = await prisma.outreachMessage.updateMany({
+    where: { id, status: { in: ["approved", "failed"] } },
+    data: { status: "draft", approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull },
+  });
+  if (!done.count) throw new AppError(409, "BAD_STATE", "It is being sent right now, or has already gone");
+  await logOutreachEvent(prisma, { campaignId: cur.campaignId, partyId: cur.partyId, messageId: id, actorId, action: "message_unapproved" });
+  return viewOne(id);
+}
+
+export async function cancelMessage(id: string, actorId: string): Promise<O.OutreachMessageView> {
+  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true } });
+  if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  const done = await prisma.outreachMessage.updateMany({ where: { id, status: { in: ["draft", "approved", "failed"] } }, data: { status: "cancelled", nextAttemptAt: null, lockedUntil: null } });
+  if (!done.count) throw new AppError(409, "BAD_STATE", "It is being sent right now, or has already gone");
+  await logOutreachEvent(prisma, { campaignId: cur.campaignId, partyId: cur.partyId, messageId: id, actorId, action: "message_cancelled" });
+  return viewOne(id);
+}
+
+/** new → contacted, the first time anything goes out for a lead. */
+export async function markContacted(db: Prisma.TransactionClient | typeof prisma, campaignId: string): Promise<void> {
+  await db.outreachCampaign.updateMany({ where: { id: campaignId, status: "new" }, data: { status: "contacted" } });
+}
+
+/**
+ * A person sent an APPROVED message themselves — a DM on Instagram, or an email from their own
+ * mailbox while the outreach mailbox isn't set up — and records it.
+ */
+export async function markSent(id: string, note: string | null, actorId: string): Promise<O.OutreachMessageView> {
+  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true, channel: true, status: true } });
+  if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  if (cur.status === "draft") throw new AppError(409, "NOT_APPROVED", "It needs approval before it is sent");
+  await prisma.$transaction(async (tx) => {
+    const done = await tx.outreachMessage.updateMany({ where: { id, status: "approved" }, data: { status: "sent", sentById: actorId, sentAt: new Date(), nextAttemptAt: null, lockedUntil: null, lastError: null } });
+    if (!done.count) throw new AppError(409, "BAD_STATE", "It is being sent right now, or has already gone");
+    await markContacted(tx, cur.campaignId);
+    await logOutreachEvent(tx, { campaignId: cur.campaignId, partyId: cur.partyId, messageId: id, actorId, action: "message_sent", note: `${O.CHANNEL_LABEL[cur.channel as O.Channel]}, sent by hand${note ? ` — ${note}` : ""}` });
+  });
+  return viewOne(id);
+}
+
+/** A failed email goes back to the queue. An approver decides, after checking it did not already go out. */
+export async function retryMessage(id: string, actorId: string): Promise<O.OutreachMessageView> {
+  const l = await load(id);
+  if (l.msg.status !== "failed") throw new AppError(409, "BAD_STATE", "Only a failed message can be sent again");
+  if (!(await canApprove(actorId, l.settings))) throw new AppError(403, "CANNOT_APPROVE", "Only an admin can approve a message for sending (Settings decides who may)");
+  const acked = Array.isArray(l.msg.ackWarnings) ? (l.msg.ackWarnings as unknown[]).filter((x): x is string => typeof x === "string") : [];
+  await approveLoaded(l, acked, actorId);
+  return viewOne(id);
+}
+
+export async function logReply(id: string, input: { note: string; repliedOn?: string | null; outcome?: O.ReplyOutcome; optOut?: boolean }, actorId: string): Promise<O.OutreachMessageView> {
+  const cur = await prisma.outreachMessage.findUnique({ where: { id } });
+  if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
+  if (cur.status !== "sent") throw new AppError(409, "BAD_STATE", "A reply can only be logged on a message that was sent");
+  const today = istDay(new Date());
+  if (input.repliedOn && input.repliedOn > today) throw new AppError(400, "FUTURE_DATE", "The reply date can't be in the future");
+  const repliedAt = input.repliedOn && input.repliedOn !== today ? new Date(istStart(input.repliedOn).getTime() + 12 * 3600_000) : new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.outreachMessage.update({ where: { id }, data: { repliedAt, replyNote: input.note, replyOutcome: input.outcome ?? "other" } });
+    await tx.outreachCampaign.updateMany({ where: { id: cur.campaignId, status: { in: ["new", "contacted"] } }, data: { status: "replied" } });
+    if (input.optOut) {
+      // They asked us to stop: the address, the handle and the party itself are closed to outreach.
+      if (cur.toAddress) await addSuppression({ kind: "email", value: cur.toAddress.toLowerCase(), reason: "Asked not to be contacted" }, actorId, tx);
+      if (cur.toHandle) await addSuppression({ kind: "handle", value: cur.toHandle.toLowerCase(), reason: "Asked not to be contacted" }, actorId, tx);
+      await tx.outreachParty.update({ where: { id: cur.partyId }, data: { doNotContact: true, doNotContactReason: "Asked not to be contacted" } });
+      await tx.outreachMessage.updateMany({ where: { partyId: cur.partyId, status: { in: ["draft", "approved", "failed"] } }, data: { status: "cancelled", nextAttemptAt: null, lockedUntil: null, lastError: "The recipient asked not to be contacted" } });
+    }
+    await logOutreachEvent(tx, {
+      campaignId: cur.campaignId, partyId: cur.partyId, messageId: id, actorId, action: "reply_logged",
+      note: `${O.REPLY_OUTCOME_LABEL[input.outcome ?? "other"]}${input.optOut ? " — asked not to be contacted" : ""}: ${input.note.slice(0, 300)}`,
+    });
+  });
+  return viewOne(id);
+}
+
+// ── The queue and the numbers ─────────────────────────────────────────────────────────────
+const QUEUE_STATUSES: Record<string, string[]> = { draft: ["draft"], approved: ["approved", "sending"], failed: ["failed"], sent: ["sent"] };
+
+export async function listQueue(q: { status?: string; channel?: string }): Promise<O.OutreachQueueRow[]> {
+  const statuses = QUEUE_STATUSES[q.status ?? "draft"] ?? QUEUE_STATUSES.draft;
+  const messages = await prisma.outreachMessage.findMany({
+    where: { status: { in: statuses }, ...(q.channel === "email" || q.channel === "instagram_dm" ? { channel: q.channel } : {}) },
+    orderBy: q.status === "sent" ? { sentAt: "desc" } : { createdAt: "asc" },
+    take: 200,
+  });
+  if (!messages.length) return [];
+  const leads = await prisma.outreachCampaign.findMany({ where: { id: { in: [...new Set(messages.map((m) => m.campaignId))] } }, include: leadForMessages });
+  const byId = new Map(leads.map((l) => [l.id, l]));
+  const [settings, suppress] = await Promise.all([getOutreachSettings(), loadSuppressions()]);
+  const out: O.OutreachQueueRow[] = [];
+  for (const lead of leads) {
+    const mine = messages.filter((m) => m.campaignId === lead.id);
+    const views = await messageViews(mine, linkLikes(lead), contactMap(lead), settings, suppress);
+    const party = (role: string) => {
+      const l = lead.links.find((x) => x.role === role && x.verified) ?? lead.links.find((x) => x.role === role);
+      return l ? { id: l.party.id, name: l.party.displayName, handle: l.party.igHandle } : null;
+    };
+    for (const v of views) {
+      out.push({ ...v, lead: { id: lead.id, brand: party("brand"), creator: party("creator"), postedOn: dateToDay(lead.postedOn), classification: lead.classification as O.Classification, status: lead.status as O.LeadStatus } });
+    }
+  }
+  const order = new Map(messages.map((m, i) => [m.id, i]));
+  return out.filter((r) => byId.has(r.campaignId)).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+}
+
+/** Emails the worker sent today (IST) — what the daily cap counts. Hand-sent ones don't use the mailbox. */
+export async function workerSentToday(now = new Date()): Promise<number> {
+  return prisma.outreachMessage.count({ where: { channel: "email", status: "sent", sentById: null, sentAt: { gte: istStart(istDay(now)) } } });
+}
+
+export async function getSummary(emailHold: string | null): Promise<O.OutreachSummary> {
+  const now = new Date();
+  const weekAgo = new Date(now.getTime() - 7 * 86_400_000);
+  const [byStatus, drafts, queuedEmails, queuedDms, failed, sentToday, sentThisWeek, repliesThisWeek, settings] = await Promise.all([
+    prisma.outreachCampaign.groupBy({ by: ["status"], _count: { _all: true } }),
+    prisma.outreachMessage.count({ where: { status: "draft" } }),
+    prisma.outreachMessage.count({ where: { status: { in: ["approved", "sending"] }, channel: "email" } }),
+    prisma.outreachMessage.count({ where: { status: "approved", channel: "instagram_dm" } }),
+    prisma.outreachMessage.count({ where: { status: "failed" } }),
+    prisma.outreachMessage.count({ where: { status: "sent", sentAt: { gte: istStart(istDay(now)) } } }),
+    prisma.outreachMessage.count({ where: { status: "sent", sentAt: { gte: weekAgo } } }),
+    prisma.outreachMessage.count({ where: { repliedAt: { gte: weekAgo } } }),
+    getOutreachSettings(),
+  ]);
+  const leads = Object.fromEntries(O.LEAD_STATUSES.map((s) => [s, 0])) as Record<O.LeadStatus, number>;
+  for (const b of byStatus) if (b.status in leads) leads[b.status as O.LeadStatus] = b._count._all;
+  return { leads, drafts, queuedEmails, queuedDms, failed, sentToday, sentThisWeek, repliesThisWeek, dailyCap: Math.min(settings.email.dailyCap, outreachConfig.hardDailyCap()), emailHold };
+}

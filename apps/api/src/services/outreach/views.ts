@@ -1,0 +1,232 @@
+// Outreach — read models: the facts a message may use, the checks a message must pass, and the
+// wire shapes of parties and messages. Everything here is computed on READ from the current rows,
+// so verifying a link or adding an address clears its check at once (nothing is cached).
+import { prisma, Prisma } from "@dashmani/db";
+import { outreach as O } from "@dashmani/shared";
+import { emailSuppressed, handleSuppressed, jobsFor, loadSuppressions, namesOf, type SuppressionIndex } from "./common";
+
+export const partyInclude = { contacts: { orderBy: [{ isDecisionMaker: "desc" as const }, { createdAt: "asc" as const }] } } satisfies Prisma.OutreachPartyInclude;
+export type PartyRow = Prisma.OutreachPartyGetPayload<{ include: typeof partyInclude }>;
+export type MessageRow = Prisma.OutreachMessageGetPayload<Record<string, never>>;
+
+export interface LinkLike {
+  partyId: string;
+  role: string;
+  verified: boolean;
+  party: { id: string; kind: string; displayName: string | null; nameVerified: boolean; igHandle: string | null; doNotContact?: boolean };
+}
+
+/** What a party IS in this campaign: its link's role, or (for an unclassified mention) its own kind. */
+export const kindInCampaign = (l: LinkLike): O.PartyKind => (l.role !== "mentioned" ? l.role : l.party.kind) as O.PartyKind;
+export const recipientTypeFor = (l: LinkLike): O.RecipientType => O.recipientTypeOf(kindInCampaign(l));
+export const partyLabel = (p: { displayName: string | null; igHandle: string | null }): string => p.displayName?.trim() || (p.igHandle ? `@${p.igHandle}` : "Unnamed");
+
+function factsOf(l: LinkLike | undefined): O.PartyFacts | null {
+  if (!l) return null;
+  return { kind: kindInCampaign(l), name: l.party.displayName, nameVerified: l.party.nameVerified, handle: l.party.igHandle, linkVerified: l.verified };
+}
+
+/**
+ * The facts one message may draw on. For each role the recipient itself is preferred (a brand
+ * writes about ITS campaign), then a verified link, then the first one.
+ * ⚠️ An unclassified "mentioned" link never fills a role: a tag in a caption is not a relationship.
+ */
+export function buildFacts(
+  lead: { postedOn: Date | null; campaignName: string | null; url: string | null; productName: string | null },
+  links: LinkLike[],
+  recipientPartyId: string,
+  contactName: string | null,
+  settings: Pick<O.OutreachSettings, "senderName" | "senderPhone" | "networkReach">,
+  today: string,
+): O.OutreachFacts | null {
+  const me = links.find((l) => l.partyId === recipientPartyId);
+  if (!me) return null;
+  const pick = (...roles: string[]): LinkLike | undefined => {
+    const all = links.filter((l) => roles.includes(l.role));
+    return all.find((l) => l.partyId === recipientPartyId) ?? all.find((l) => l.verified) ?? all[0];
+  };
+  return {
+    recipient: { kind: kindInCampaign(me), name: me.party.displayName, nameVerified: me.party.nameVerified, handle: me.party.igHandle, contactName },
+    brand: factsOf(pick("brand")),
+    celebrity: factsOf(pick("creator")),
+    agency: factsOf(pick("agency") ?? pick("pr_agency")),
+    production: factsOf(pick("production_house")),
+    campaign: { date: lead.postedOn ? lead.postedOn.toISOString().slice(0, 10) : null, name: lead.campaignName, url: lead.url, product: lead.productName },
+    sender: { name: settings.senderName, phone: settings.senderPhone },
+    networkReach: settings.networkReach,
+    today,
+  };
+}
+
+export function lintContext(links: LinkLike[], recipientPartyId: string, settings: Pick<O.OutreachSettings, "approvedClaims" | "senderName">): O.LintContext {
+  return {
+    approvedClaims: settings.approvedClaims,
+    senderName: settings.senderName,
+    parties: links.map((l) => ({ name: l.party.displayName, nameVerified: l.party.nameVerified, handle: l.party.igHandle, linkVerified: l.verified, isRecipient: l.partyId === recipientPartyId })),
+  };
+}
+
+export interface SendFacts {
+  suppress: SuppressionIndex;
+  partyDoNotContact: boolean;
+  contact: { status: string; email: string | null } | null;
+  /** When this address last got an email from us (another message), if within the repeat window. */
+  lastSentToAddress: Date | null;
+  repeatDays: number;
+}
+
+const fmtDay = (d: Date) => {
+  const ist = new Date(d.getTime() + 330 * 60_000);
+  return `${ist.getUTCDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][ist.getUTCMonth()]}`;
+};
+
+/**
+ * Everything that decides whether a message may be approved: the text checks (shared with the
+ * portal) plus what only the server knows — the address, the do-not-contact list, a recent email.
+ */
+export function messageChecks(m: { channel: string; subject: string | null; body: string; toAddress: string | null; toHandle: string | null }, ctx: O.LintContext, send: SendFacts): O.LintResult {
+  const r = O.lintMessage({ channel: m.channel as O.Channel, subject: m.subject, body: m.body }, ctx);
+  const errors = [...r.errors];
+  const warnings = [...r.warnings];
+  if (send.partyDoNotContact) errors.push({ code: "DO_NOT_CONTACT", message: "This party is marked do-not-contact." });
+  if (m.channel === "email") {
+    if (!m.toAddress) errors.push({ code: "NO_ADDRESS", message: "Choose a contact with an email address." });
+    else if (emailSuppressed(m.toAddress, send.suppress)) errors.push({ code: "SUPPRESSED", message: `${m.toAddress} is on the do-not-contact list.` });
+    if (send.contact?.status === "invalid") errors.push({ code: "CONTACT_INVALID", message: "This contact's email address is marked invalid." });
+    if (send.contact && send.contact.status === "candidate") warnings.push({ code: "CONTACT_UNVERIFIED", message: "This address was found automatically and nobody has verified it yet." });
+    if (send.lastSentToAddress) warnings.push({ code: "RECENTLY_CONTACTED", message: `This address already got an email from us on ${fmtDay(send.lastSentToAddress)} (within ${send.repeatDays} days).` });
+  } else {
+    if (!m.toHandle) errors.push({ code: "NO_HANDLE", message: "This party has no Instagram handle to message." });
+    else if (handleSuppressed(m.toHandle, send.suppress)) errors.push({ code: "SUPPRESSED", message: `@${m.toHandle} is on the do-not-contact list.` });
+  }
+  return { errors, warnings };
+}
+
+const EMPTY: O.LintResult = { errors: [], warnings: [] };
+/** Statuses whose checks still matter (a sent or cancelled message is history). */
+const LIVE = new Set(["draft", "approved", "failed"]);
+
+/** Wire views of a lead's messages, with their checks. */
+export async function messageViews(
+  messages: MessageRow[],
+  links: LinkLike[],
+  contacts: Map<string, { id: string; name: string | null; status: string; email: string | null }>,
+  settings: O.OutreachSettings,
+  suppress?: SuppressionIndex,
+): Promise<O.OutreachMessageView[]> {
+  if (!messages.length) return [];
+  const idx = suppress ?? (await loadSuppressions());
+  const names = await namesOf(messages.flatMap((m) => [m.approvedById, m.sentById, m.createdById]));
+  const recent = await recentlySent(messages.filter((m) => LIVE.has(m.status) && m.channel === "email").map((m) => m.toAddress), settings.email.repeatDays);
+  const partyOf = new Map(links.map((l) => [l.partyId, l]));
+  return messages.map((m) => {
+    const link = partyOf.get(m.partyId);
+    const contact = m.contactId ? contacts.get(m.contactId) ?? null : null;
+    const last = m.toAddress ? recent.get(m.toAddress)?.find((r) => r.id !== m.id)?.sentAt ?? null : null;
+    const lint = LIVE.has(m.status) && link
+      ? messageChecks(m, lintContext(links, m.partyId, settings), { suppress: idx, partyDoNotContact: Boolean(link.party.doNotContact), contact, lastSentToAddress: last, repeatDays: settings.email.repeatDays })
+      : EMPTY;
+    return {
+      id: m.id,
+      campaignId: m.campaignId,
+      partyId: m.partyId,
+      partyName: link ? partyLabel(link.party) : "Removed party",
+      contactId: m.contactId,
+      contactName: contact?.name ?? null,
+      recipientType: m.recipientType as O.RecipientType,
+      channel: m.channel as O.Channel,
+      toAddress: m.toAddress,
+      toHandle: m.toHandle,
+      subject: m.subject,
+      body: m.body,
+      origin: m.origin as O.MessageOrigin,
+      templateKey: m.templateKey,
+      status: m.status as O.MessageStatus,
+      lint,
+      approvedBy: m.approvedById ? names.get(m.approvedById) ?? null : null,
+      approvedAt: m.approvedAt?.toISOString() ?? null,
+      sentAt: m.sentAt?.toISOString() ?? null,
+      sentBy: m.sentById ? names.get(m.sentById) ?? null : null,
+      sentByHand: Boolean(m.sentById),
+      attempts: m.attempts,
+      lastError: m.lastError,
+      repliedAt: m.repliedAt?.toISOString() ?? null,
+      replyNote: m.replyNote,
+      replyOutcome: (m.replyOutcome as O.ReplyOutcome | null) ?? null,
+      createdBy: m.createdById ? names.get(m.createdById) ?? null : null,
+      createdAt: m.createdAt.toISOString(),
+      updatedAt: m.updatedAt.toISOString(),
+    };
+  });
+}
+
+/** address → emails already sent to it inside the repeat window (newest first). */
+export async function recentlySent(addresses: Array<string | null>, repeatDays: number, now = new Date()): Promise<Map<string, Array<{ id: string; sentAt: Date }>>> {
+  const wanted = [...new Set(addresses.filter((a): a is string => Boolean(a)))];
+  const out = new Map<string, Array<{ id: string; sentAt: Date }>>();
+  if (!wanted.length) return out;
+  const rows = await prisma.outreachMessage.findMany({
+    where: { toAddress: { in: wanted }, channel: "email", status: "sent", sentAt: { gte: new Date(now.getTime() - repeatDays * 86_400_000) } },
+    select: { id: true, toAddress: true, sentAt: true },
+    orderBy: { sentAt: "desc" },
+    take: 2000,
+  });
+  for (const r of rows) {
+    if (!r.toAddress || !r.sentAt) continue;
+    const list = out.get(r.toAddress) ?? [];
+    list.push({ id: r.id, sentAt: r.sentAt });
+    out.set(r.toAddress, list);
+  }
+  return out;
+}
+
+/** Wire views of parties with their contacts, lookup state and do-not-contact flags. */
+export async function partyViews(parties: PartyRow[], suppress?: SuppressionIndex): Promise<Map<string, O.OutreachPartyView>> {
+  const out = new Map<string, O.OutreachPartyView>();
+  if (!parties.length) return out;
+  const idx = suppress ?? (await loadSuppressions());
+  const ids = parties.map((p) => p.id);
+  const [jobs, lastEmailed] = await Promise.all([
+    jobsFor(ids.flatMap((id) => [{ kind: "profile" as const, refId: id }, { kind: "site" as const, refId: id }])),
+    prisma.outreachMessage.groupBy({ by: ["contactId"], where: { partyId: { in: ids }, channel: "email", status: "sent", contactId: { not: null } }, _max: { sentAt: true } }),
+  ]);
+  const lastOf = new Map(lastEmailed.map((r) => [r.contactId as string, r._max.sentAt]));
+  for (const p of parties) {
+    const profile = (p.profile ?? null) as { name?: string | null; bio?: string | null } | null;
+    out.set(p.id, {
+      id: p.id,
+      kind: p.kind as O.PartyKind,
+      displayName: p.displayName,
+      nameVerified: p.nameVerified,
+      igHandle: p.igHandle,
+      website: p.website,
+      category: p.category,
+      followers: p.followers,
+      profileName: profile?.name ?? null,
+      bio: profile?.bio ?? null,
+      profileFetchedAt: p.profileFetchedAt?.toISOString() ?? null,
+      doNotContact: p.doNotContact || handleSuppressed(p.igHandle, idx),
+      doNotContactReason: p.doNotContactReason,
+      notes: p.notes,
+      lookup: jobs.get(`profile:${p.id}`) ?? null,
+      siteScan: jobs.get(`site:${p.id}`) ?? null,
+      contacts: p.contacts.map((c) => ({
+        id: c.id,
+        partyId: c.partyId,
+        name: c.name,
+        role: c.role,
+        email: c.email,
+        phone: c.phone,
+        source: c.source as O.ContactSource,
+        sourceUrl: c.sourceUrl,
+        status: c.status as O.ContactStatus,
+        isDecisionMaker: c.isDecisionMaker,
+        suppressed: emailSuppressed(c.email, idx),
+        lastEmailedAt: lastOf.get(c.id)?.toISOString() ?? null,
+        createdAt: c.createdAt.toISOString(),
+      })),
+      createdAt: p.createdAt.toISOString(),
+    });
+  }
+  return out;
+}

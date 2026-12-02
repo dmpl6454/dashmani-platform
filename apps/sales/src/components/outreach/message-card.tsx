@@ -162,7 +162,17 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
               {caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("delete", "", undefined, "DELETE")}>Delete</button>}
             </>
           )}
-          {m.status === "approved" && caps.canManage && (
+          {/* ⚠️ Approved, but something changed since (the recipient went on the do-not-contact list, a link
+              was un-verified, the contact's address changed). The email sender re-checks before it sends;
+              a DM has no sender, so this card is the only guard: no copy, no chat link, no mail-app link. */}
+          {m.status === "approved" && caps.canManage && m.lint.errors.length > 0 && (
+            <>
+              {/* The reason is already listed in red above. */}
+              <span className="text-sm text-danger basis-full">This can't go out any more. Take the approval back to change it.</span>
+              <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => act("unapprove", "/unapprove", {}, "POST")}>Take back approval</button>
+            </>
+          )}
+          {m.status === "approved" && caps.canManage && m.lint.errors.length === 0 && (
             <>
               {isEmail ? (
                 <>

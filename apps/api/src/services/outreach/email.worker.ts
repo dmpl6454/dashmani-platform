@@ -27,7 +27,15 @@ import { outreachConfig } from "./config";
 import { buildOutreachMail, classifySendFailure, sendOutreachMail } from "./mailer";
 import { markContacted } from "./messages.service";
 import { getOutreachSettings } from "./settings";
-import { LINK_ORDER, lintContext, type LinkLike } from "./views";
+import { LINK_ORDER, fmtDay, lintContext, type LinkLike } from "./views";
+
+const safeJson = (t: string): unknown => {
+  try {
+    return JSON.parse(t);
+  } catch {
+    return null;
+  }
+};
 
 const LOCK_MINUTES = 5;
 const RETRY_MINUTES = [5, 20, 60];
@@ -58,7 +66,7 @@ export function __resetOutreachEmailWorker(): void {
 
 const hhmm = (s: string): number => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
 
-type Claimed = { id: string; campaign_id: string; party_id: string; contact_id: string | null; to_address: string | null; subject: string | null; body: string; attempts: number };
+type Claimed = { id: string; campaign_id: string; party_id: string; contact_id: string | null; to_address: string | null; subject: string | null; body: string; attempts: number; ack_warnings: unknown };
 
 export interface EmailTickResult {
   sent: number;
@@ -114,12 +122,12 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
           ORDER BY approved_at ASC NULLS LAST, id ASC
           LIMIT 1
           FOR UPDATE SKIP LOCKED)
-      RETURNING m.id, m.campaign_id, m.party_id, m.contact_id, m.to_address, m.subject, m.body, m.attempts`;
+      RETURNING m.id, m.campaign_id, m.party_id, m.contact_id, m.to_address, m.subject, m.body, m.attempts, m.ack_warnings`;
     const m = claimed[0];
     if (!m) return done(null);
 
     // (5) Re-check everything approval checked.
-    const stop = await blocker(m, settings);
+    const stop = await blocker(m, settings, now);
     if (stop) {
       await prisma.outreachMessage.updateMany({
         where: { id: m.id, status: "sending" },
@@ -178,7 +186,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
 }
 
 /** Why a claimed email must not go out after all. `toDraft` = a person should look at it again. */
-async function blocker(m: Claimed, settings: O.OutreachSettings): Promise<{ reason: string; toDraft: boolean } | null> {
+async function blocker(m: Claimed, settings: O.OutreachSettings, now: Date): Promise<{ reason: string; toDraft: boolean } | null> {
   if (!m.to_address) return { reason: "It has no address any more.", toDraft: true };
   const [lead, suppress, contact] = await Promise.all([
     prisma.outreachCampaign.findUnique({
@@ -197,6 +205,19 @@ async function blocker(m: Claimed, settings: O.OutreachSettings): Promise<{ reas
   if (emailSuppressed(m.to_address, suppress)) return { reason: `${m.to_address} was put on the do-not-contact list.`, toDraft: false };
   if (contact?.status === "invalid") return { reason: "The contact's address was marked invalid.", toDraft: true };
   if (contact && contact.email && contact.email !== m.to_address) return { reason: "The contact's address changed after approval.", toDraft: true };
+  // ⚠️ Another email reached this address after this one was approved (two drafts approved before
+  // either left). Unless the approver knowingly accepted a second email, a person looks again.
+  const raw = typeof m.ack_warnings === "string" ? safeJson(m.ack_warnings) : m.ack_warnings;
+  const acked = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+  if (!acked.includes("RECENTLY_CONTACTED") && !acked.includes("ALREADY_QUEUED")) {
+    const since = new Date(now.getTime() - settings.email.repeatDays * 86_400_000);
+    const other = await prisma.outreachMessage.findFirst({
+      where: { id: { not: m.id }, toAddress: m.to_address, channel: "email", status: "sent", sentAt: { gte: since } },
+      orderBy: { sentAt: "desc" },
+      select: { sentAt: true },
+    });
+    if (other?.sentAt) return { reason: `This address already got an email from us on ${fmtDay(other.sentAt)}. Read this one again before it goes.`, toDraft: true };
+  }
   // The text against TODAY's facts: a link un-verified after approval must stop the email.
   const lint = O.lintMessage({ channel: "email", subject: m.subject, body: m.body }, lintContext(links, m.party_id, settings));
   if (lint.errors.length) return { reason: `It no longer passes the checks: ${lint.errors[0].message}`, toDraft: true };

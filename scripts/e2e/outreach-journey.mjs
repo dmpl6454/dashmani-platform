@@ -239,6 +239,28 @@ try {
   check("the lead is on the list with its evidence and status", (await page.getByText("Likely paid campaign").count()) >= 1 && (await page.getByText("Replied").count()) >= 1);
   await shot(page, "08-leads");
 
+  // ── The brand goes on the do-not-contact list after its DM was approved ──
+  // A DM has no sender to re-check it: the card itself must stop offering to send it.
+  await page.goto(`${WEB}/outreach/settings`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "Do-not-contact list" }).waitFor({ timeout: 15_000 });
+  // (A label wrapping a <select> is named with the chosen option too — "What Email address" — so look inside the section.)
+  const dnc = page.locator('section[aria-labelledby="set-dnc"]');
+  await dnc.locator("select").first().selectOption("handle");
+  await dnc.getByPlaceholder("@handle").fill(`@${HANDLE}`);
+  await dnc.getByLabel("Why (optional)").fill("E2E: asked by email");
+  await dnc.getByRole("button", { name: "Add", exact: true }).click();
+  await dnc.getByText(`@${HANDLE}`, { exact: true }).first().waitFor({ timeout: 15_000 });
+  await page.goto(leadUrl, { waitUntil: "domcontentloaded" });
+  const stopped = page.getByRole("article", { name: /Instagram DM/ }).first();
+  await stopped.getByText(/This can't go out any more/).waitFor({ timeout: 15_000 }).catch(() => {});
+  check(
+    "an approved DM to someone now on the do-not-contact list can't be copied or opened, only taken back",
+    (await stopped.getByText(/This can't go out any more/).count()) === 1 &&
+      (await stopped.getByRole("button", { name: "Copy message" }).count()) === 0 &&
+      (await stopped.getByRole("link", { name: /Open Instagram chat/ }).count()) === 0 &&
+      (await stopped.getByRole("button", { name: "Take back approval" }).count()) === 1,
+  );
+
   // ── A phone ──
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, storageState: await ctx.storageState() });
   const p = await phone.newPage();

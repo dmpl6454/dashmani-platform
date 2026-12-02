@@ -13,7 +13,7 @@ import { runOutreachEmailTick, __resetOutreachEmailWorker } from "../src/service
 import { runOutreachDiscoveryTick, __resetOutreachDiscovery } from "../src/services/outreach/discovery.worker";
 import { setOutreachMailer, type OutreachMail } from "../src/services/outreach/mailer";
 import { setOutreachAiWriter } from "../src/services/outreach/ai";
-import { __resetOutreachMeta, type GraphFn } from "../src/services/outreach/meta";
+import { __resetOutreachMeta, readMedia, readProfile, type GraphFn } from "../src/services/outreach/meta";
 import { OUTREACH_SETTINGS_KEY } from "../src/services/outreach/settings";
 import type { FetchText } from "../src/services/outreach/site-scan";
 import { createTestRole, createTestUser, generateClientToken, generateToken } from "./helpers";
@@ -409,6 +409,63 @@ describe("outreach", () => {
     expect(capped.sent).toBe(0);
     expect(capped.hold).toMatch(/limit of 2 emails/);
     expect(mails.map((m) => m.to)).toEqual(["a@drools.test", "b@drools.test"]);
+  });
+
+  it("two emails to one address never both go out unseen: flagged at approval, held back at send time", async () => {
+    emailOn();
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    const contactId = await withContact(lead, "rahul@drools.test");
+    const write = async (body: string) => (await post(`/leads/${lead.id}/messages`, { partyId, contactId, channel: "email", subject: "Your Drools placement on 19 Jan", body })).body.data as O.OutreachMessageView;
+    const a = await write("Hi Rahul,\n\nWe saw your Drools placement on 19 Jan.\n\nKapil");
+    const b = await write("Hi Rahul,\n\nWe saw your Drools placement on 19 Jan, and liked it.\n\nKapil");
+    // Bulk approve: the first goes through; the second now carries a warning a person has to read.
+    const bulk = (await post("/messages/approve", { items: [a, b].map((m) => ({ id: m.id, seen: m.updatedAt })) }, adminToken)).body.data;
+    expect(bulk.approved).toEqual([a.id]);
+    expect(bulk.skipped[0].reason).toMatch(/already approved and waiting to go out/);
+    // Two approvers at the same moment could still approve both unseen (simulated straight in the database).
+    await prisma.outreachMessage.update({ where: { id: b.id }, data: { status: "approved", approvedAt: new Date(Date.now() + 1000), ackWarnings: [] } });
+    const noon = nextWeekdayAt(12);
+    expect((await runOutreachEmailTick({ now: () => noon })).sent).toBe(1);
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 5 * 60_000) })).sent).toBe(0);
+    const held = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: b.id } });
+    expect(held).toMatchObject({ status: "draft" });
+    expect(held.lastError).toMatch(/already got an email from us/);
+    expect(mails.map((m) => m.text.slice(0, 60))).toHaveLength(1);
+    // A person reads it, still wants it sent, and ticks the warning: then it goes.
+    const bView = ((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).messages.find((m) => m.id === b.id)!;
+    expect(bView.lint.warnings.map((w) => w.code)).toContain("RECENTLY_CONTACTED");
+    expect((await post(`/messages/${b.id}/approve`, { seen: bView.updatedAt, ack: ["RECENTLY_CONTACTED"] }, adminToken)).status).toBe(200);
+    expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 10 * 60_000) })).sent).toBe(1);
+    expect(mails).toHaveLength(2);
+  });
+
+  it("an approved email whose contact changed can't go out; one whose contact was removed goes back to a draft", async () => {
+    emailOn();
+    const { lead, messageId, contactId } = await approvedEmail("old@drools.test");
+    const mine = async () => ((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).messages.find((m) => m.id === messageId)!;
+    // The address changed: the approved email still holds the old one, so it now fails its checks.
+    expect((await patch(`/contacts/${contactId}`, { email: "new@drools.test" })).status).toBe(200);
+    expect((await mine()).lint.errors.map((e) => e.code)).toContain("CONTACT_CHANGED");
+    // The contact is removed: the approval is taken back and nothing is sent.
+    expect((await del(`/contacts/${contactId}`)).status).toBe(200);
+    const after = await mine();
+    expect(after).toMatchObject({ status: "draft", toAddress: null, contactId: null });
+    expect(after.lastError).toMatch(/contact was removed/);
+    expect((await runOutreachEmailTick({ now: () => nextWeekdayAt(12) })).sent).toBe(0);
+    expect(mails).toHaveLength(0);
+  });
+
+  it("never writes a handle outside Instagram's characters into a Graph request", async () => {
+    const seen: unknown[] = [];
+    const graph = (async (...args: unknown[]) => {
+      seen.push(args);
+      return { ok: true, status: 200, data: {} };
+    }) as unknown as GraphFn;
+    const ctx = { graph, caller: { igId: "IGBIZ", token: "T" }, usage: { calls: 0, max: 10, maxPct: 0, regainMinutes: null, rateLimited: false } };
+    expect(await readProfile("x){id}", ctx)).toMatchObject({ kind: "not_found" });
+    expect(await readMedia("Bad Handle", ctx, { pages: 1, limit: 5 })).toMatchObject({ kind: "not_found" });
+    expect(seen).toHaveLength(0);
   });
 
   it("re-checks at send time: a do-not-contact address or a closed lead is cancelled, never sent", async () => {

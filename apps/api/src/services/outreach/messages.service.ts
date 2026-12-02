@@ -15,7 +15,7 @@ import { dateToDay, istDay, istStart, loadSuppressions, logOutreachEvent, type S
 import { outreachConfig } from "./config";
 import { addSuppression } from "./parties.service";
 import { canApprove, getOutreachSettings } from "./settings";
-import { LINK_ORDER, buildFacts, lintContext, messageChecks, messageViews, partyInclude, recentlySent, recipientTypeFor, type LinkLike, type MessageRow } from "./views";
+import { LINK_ORDER, buildFacts, lintContext, messageChecks, messageViews, partyInclude, queuedTo, recentlySent, recipientTypeFor, type LinkLike, type MessageRow } from "./views";
 
 const MAX_MESSAGES_PER_LEAD = 100;
 
@@ -57,7 +57,7 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
   const vars = O.resolveVariables(facts);
   const type = recipientTypeFor(link);
   const to = { address: input.channel === "email" ? contact?.email ?? null : null, handle: link.party.igHandle };
-  const recent = await recentlySent([to.address], settings.email.repeatDays);
+  const [recent, queued] = await Promise.all([recentlySent([to.address], settings.email.repeatDays), queuedTo([to.address])]);
   const ctx = lintContext(links, input.partyId, settings);
   const check = (subject: string | null, body: string) =>
     messageChecks({ channel: input.channel, subject, body, toAddress: to.address, toHandle: to.handle }, ctx, {
@@ -66,6 +66,7 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
       contact: contact ? { status: contact.status, email: contact.email } : null,
       lastSentToAddress: to.address ? recent.get(to.address)?.[0]?.sentAt ?? null : null,
       repeatDays: settings.email.repeatDays,
+      alsoQueued: Boolean(to.address && queued.get(to.address)?.length),
     });
 
   const chosen = O.chooseTemplates(settings.templates, type, input.channel, vars, settings.tone);
@@ -96,8 +97,9 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
         const subject = input.channel === "email" ? v.subject : null;
         const lint = check(subject, v.body);
         // Machine-written text must be CLEAN: no error, no text warning, nothing that isn't in the facts.
-        const textWarnings = lint.warnings.filter((w) => !["CONTACT_UNVERIFIED", "RECENTLY_CONTACTED"].includes(w.code));
-        const textErrors = lint.errors.filter((e) => !["NO_ADDRESS", "NO_HANDLE", "SUPPRESSED", "DO_NOT_CONTACT", "CONTACT_INVALID", "RECIPIENT_UNVERIFIED"].includes(e.code));
+        // Warnings about the ADDRESS, not the words, say nothing about the text the model wrote.
+        const textWarnings = lint.warnings.filter((w) => !["CONTACT_UNVERIFIED", "RECENTLY_CONTACTED", "ALREADY_QUEUED"].includes(w.code));
+        const textErrors = lint.errors.filter((e) => !["NO_ADDRESS", "NO_HANDLE", "SUPPRESSED", "DO_NOT_CONTACT", "CONTACT_INVALID", "CONTACT_CHANGED", "RECIPIENT_UNVERIFIED"].includes(e.code));
         if (textErrors.length || textWarnings.length) continue;
         if (O.unsupportedFacts(`${subject ?? ""}\n${v.body}`, allowed).length) continue;
         if (seen.has(v.body)) continue;
@@ -215,7 +217,7 @@ async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
   const link = lead.links.find((l) => l.partyId === msg.partyId);
   if (!link) throw new AppError(409, "PARTY_GONE", "This message's party is no longer part of the lead");
   const contact = msg.contactId ? link.party.contacts.find((c) => c.id === msg.contactId) ?? null : null;
-  const recent = await recentlySent([msg.toAddress], settings.email.repeatDays);
+  const [recent, queued] = await Promise.all([recentlySent([msg.toAddress], settings.email.repeatDays), msg.channel === "email" ? queuedTo([msg.toAddress]) : new Map<string, string[]>()]);
   const last = msg.toAddress ? recent.get(msg.toAddress)?.find((r) => r.id !== msg.id)?.sentAt ?? null : null;
   const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings), {
     suppress: idx,
@@ -223,6 +225,7 @@ async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
     contact: contact ? { status: contact.status, email: contact.email } : null,
     lastSentToAddress: last,
     repeatDays: settings.email.repeatDays,
+    alsoQueued: Boolean(msg.toAddress && (queued.get(msg.toAddress) ?? []).some((id) => id !== msg.id)),
   });
   return { msg, lead, settings, checks };
 }

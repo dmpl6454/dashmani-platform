@@ -346,8 +346,14 @@ export async function deleteContact(id: string): Promise<O.OutreachPartyPage> {
   const cur = await prisma.outreachContact.findUnique({ where: { id }, select: { partyId: true } });
   if (!cur) throw new AppError(404, "NOT_FOUND", "That contact doesn't exist");
   // Sent messages keep their own copy of the address (to_address); drafts lose their recipient.
+  // ⚠️ So does an email already APPROVED to this contact: it keeps its own copy of the address and
+  // would otherwise still go out to someone a person just removed. It goes back to a draft.
   await prisma.$transaction([
     prisma.outreachMessage.updateMany({ where: { contactId: id, channel: "email", status: "draft" }, data: { toAddress: null } }),
+    prisma.outreachMessage.updateMany({
+      where: { contactId: id, channel: "email", status: { in: ["approved", "failed"] } },
+      data: { status: "draft", toAddress: null, approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: "Its contact was removed, so it went back to a draft. Choose who it goes to." },
+    }),
     prisma.outreachContact.delete({ where: { id } }),
   ]);
   return getParty(cur.partyId);

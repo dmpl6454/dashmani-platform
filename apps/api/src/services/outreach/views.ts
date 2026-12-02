@@ -80,9 +80,12 @@ export interface SendFacts {
   /** When this address last got an email from us (another message), if within the repeat window. */
   lastSentToAddress: Date | null;
   repeatDays: number;
+  /** Another email to this same address is already approved and waiting to go out. */
+  alsoQueued?: boolean;
 }
 
-const fmtDay = (d: Date) => {
+/** "2 Dec" in India time. */
+export const fmtDay = (d: Date) => {
   const ist = new Date(d.getTime() + 330 * 60_000);
   return `${ist.getUTCDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][ist.getUTCMonth()]}`;
 };
@@ -100,8 +103,11 @@ export function messageChecks(m: { channel: string; subject: string | null; body
     if (!m.toAddress) errors.push({ code: "NO_ADDRESS", message: "Choose a contact with an email address." });
     else if (emailSuppressed(m.toAddress, send.suppress)) errors.push({ code: "SUPPRESSED", message: `${m.toAddress} is on the do-not-contact list.` });
     if (send.contact?.status === "invalid") errors.push({ code: "CONTACT_INVALID", message: "This contact's email address is marked invalid." });
+    // A draft follows its contact's address by itself; an approved message keeps the one it was approved with.
+    if (send.contact?.email && m.toAddress && send.contact.email !== m.toAddress) errors.push({ code: "CONTACT_CHANGED", message: `The contact's address is now ${send.contact.email}. Take this back to a draft to write to the new one.` });
     if (send.contact && send.contact.status === "candidate") warnings.push({ code: "CONTACT_UNVERIFIED", message: "This address was found automatically and nobody has verified it yet." });
     if (send.lastSentToAddress) warnings.push({ code: "RECENTLY_CONTACTED", message: `This address already got an email from us on ${fmtDay(send.lastSentToAddress)} (within ${send.repeatDays} days).` });
+    if (send.alsoQueued) warnings.push({ code: "ALREADY_QUEUED", message: "Another email to this address is already approved and waiting to go out." });
   } else {
     if (!m.toHandle) errors.push({ code: "NO_HANDLE", message: "This party has no Instagram handle to message." });
     else if (handleSuppressed(m.toHandle, send.suppress)) errors.push({ code: "SUPPRESSED", message: `@${m.toHandle} is on the do-not-contact list.` });
@@ -124,14 +130,18 @@ export async function messageViews(
   if (!messages.length) return [];
   const idx = suppress ?? (await loadSuppressions());
   const names = await namesOf(messages.flatMap((m) => [m.approvedById, m.sentById, m.createdById]));
-  const recent = await recentlySent(messages.filter((m) => LIVE.has(m.status) && m.channel === "email").map((m) => m.toAddress), settings.email.repeatDays);
+  const live = messages.filter((m) => LIVE.has(m.status) && m.channel === "email").map((m) => m.toAddress);
+  const [recent, queued] = await Promise.all([recentlySent(live, settings.email.repeatDays), queuedTo(live)]);
   const partyOf = new Map(links.map((l) => [l.partyId, l]));
   return messages.map((m) => {
     const link = partyOf.get(m.partyId);
     const contact = m.contactId ? contacts.get(m.contactId) ?? null : null;
     const last = m.toAddress ? recent.get(m.toAddress)?.find((r) => r.id !== m.id)?.sentAt ?? null : null;
     const lint = LIVE.has(m.status) && link
-      ? messageChecks(m, lintContext(links, m.partyId, settings), { suppress: idx, partyDoNotContact: Boolean(link.party.doNotContact), contact, lastSentToAddress: last, repeatDays: settings.email.repeatDays })
+      ? messageChecks(m, lintContext(links, m.partyId, settings), {
+          suppress: idx, partyDoNotContact: Boolean(link.party.doNotContact), contact, lastSentToAddress: last, repeatDays: settings.email.repeatDays,
+          alsoQueued: Boolean(m.toAddress && (queued.get(m.toAddress) ?? []).some((id) => id !== m.id)),
+        })
       : EMPTY;
     return {
       id: m.id,
@@ -165,6 +175,24 @@ export async function messageViews(
       updatedAt: m.updatedAt.toISOString(),
     };
   });
+}
+
+/**
+ * address → ids of emails to it that are approved or being sent. ⚠️ "Recently contacted" only sees
+ * emails that already LEFT; without this, two drafts to one address approved before either goes
+ * out (bulk approve, two approvers) would both be sent minutes apart.
+ */
+export async function queuedTo(addresses: Array<string | null>): Promise<Map<string, string[]>> {
+  const wanted = [...new Set(addresses.filter((a): a is string => Boolean(a)))];
+  const out = new Map<string, string[]>();
+  if (!wanted.length) return out;
+  const rows = await prisma.outreachMessage.findMany({
+    where: { toAddress: { in: wanted }, channel: "email", status: { in: ["approved", "sending"] } },
+    select: { id: true, toAddress: true },
+    take: 2000,
+  });
+  for (const r of rows) if (r.toAddress) out.set(r.toAddress, [...(out.get(r.toAddress) ?? []), r.id]);
+  return out;
 }
 
 /** address → emails already sent to it inside the repeat window (newest first). */

@@ -121,7 +121,14 @@ const profileOf = (d: BdProfile, handle: string): IgProfile => ({
   website: O.normalizeWebsite(d.website),
 });
 
+/**
+ * ⚠️ A handle is written into Graph's FIELD syntax (`username(h){…}`), so only Instagram's own
+ * characters may reach it. Every writer already normalises handles; this refuses anything else.
+ */
+const safeHandle = (h: string): boolean => /^[a-z0-9._]{1,30}$/.test(h);
+
 export async function readProfile(handle: string, ctx: ReadContext): Promise<{ kind: "ok"; profile: IgProfile } | ReadFailure> {
+  if (!safeHandle(handle)) return { kind: "not_found", message: NOT_PUBLIC };
   for (let attempt = 0; attempt < 2; attempt++) {
     const fields = `business_discovery.username(${handle}){id,username,name,biography,followers_count${websiteField ? ",website" : ""}}`;
     const res = await call<BdResponse>(ctx, ctx.caller.igId, { fields }, "outreach-profile");
@@ -157,6 +164,7 @@ export async function readMedia(
   ctx: ReadContext,
   opts: { pages: number; limit: number; until?: (m: IgMedia) => boolean },
 ): Promise<{ kind: "ok"; profile: IgProfile; media: IgMedia[] } | ReadFailure> {
+  if (!safeHandle(handle)) return { kind: "not_found", message: NOT_PUBLIC };
   const media: IgMedia[] = [];
   let profile: IgProfile | null = null;
   let after: string | undefined;

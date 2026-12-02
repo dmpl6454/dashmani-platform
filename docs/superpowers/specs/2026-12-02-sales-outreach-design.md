@@ -149,7 +149,15 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
 - Every email ends with a line saying how to stop further messages and the company's postal
   address (both set in Settings), and carries a `List-Unsubscribe` header. The templates end
   with the sender's name and phone; a message without the sender's name is flagged.
-- The same address is not written to twice within 30 days without a warning to the approver.
+- The same address is not written to twice within 30 days without a warning to the approver,
+  and two emails to one address never both go out unseen: approving one while another to the
+  same address is already queued is flagged, and the sender returns an email to a draft if
+  another one reached that address after it was approved (unless the approver accepted that).
+- Removing a contact takes back an approved email to it. If a contact's address changes after
+  approval, the approved email fails its checks until it is taken back and re-approved.
+- An approved message that no longer passes its checks (its recipient went on the do-not-contact
+  list, a link was un-verified) stops offering **Copy**, **Open Instagram chat** and the mail-app
+  link. A DM has no sender to re-check it, so the screen does.
 
 ### Do not contact
 
@@ -189,6 +197,8 @@ for three more wordings.
   anything unverified.
 - Each variation it returns must pass every check with no error and no warning, and must add no
   handle, link or number that was not in the facts. Variations that fail are discarded.
+- A made-up **name** cannot be caught mechanically. The instructions forbid it, and the
+  approver reads every message.
 - A variation is a draft like any other. It still needs approval.
 
 ## 8. Background work

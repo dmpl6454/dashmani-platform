@@ -20,7 +20,8 @@
 //        message    → retried after 5, 20, 60 minutes, then 'failed'. Policy refusals (5.7.x / 4.7.x) of
 //                     three different emails in a row are what an account-wide block looks like: while
 //                     it lasts (up to a day) a refused email goes back to waiting and sending pauses
-//                     for an hour, instead of failing the whole queue
+//                     for an hour, instead of failing the whole queue. The block is kept in
+//                     system_settings too, so a restart (every deploy) doesn't forget it
 //        ambiguous  → 'failed' ("may have been sent — check before sending again")
 //
 // The overlap flag is claimed synchronously, before the first await.
@@ -62,18 +63,57 @@ interface State {
    */
   policyIds: string[];
   /**
-   * The email tried before the one being sent, whatever happened to it, and the email refused for
-   * policy last. ⚠️ An email is "another one" when EITHER differs: an outage of another email in
-   * between (the last policy refusal alone said "same email" and failed the emails held back), or
-   * this email's own outage just before its policy refusal (the last email tried alone said "same
-   * email" and failed it) must not end a block (review, 2026-12-02).
+   * The email refused for policy last, and whether any other email has been tried since then
+   * (whatever happened to it). ⚠️ A refusal is "another email's" unless it is that same email again
+   * with nothing else tried in between: neither an outage of another email in between nor this
+   * email's own outage just before its refusal ends a block (review, 2026-12-02).
    */
-  lastClaimedId: string | null;
   lastPolicyId: string | null;
+  otherSincePolicy: boolean;
   /** When the current block first held an email back (null = no block). */
   blockSince: number | null;
+  /** When the block's own pause ends (0 = none). */
+  blockPausedUntil: number;
+  /** The block was read from system_settings since this process started. */
+  loaded: boolean;
 }
-const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [], lastClaimedId: null, lastPolicyId: null, blockSince: null };
+const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [], lastPolicyId: null, otherSincePolicy: false, blockSince: null, blockPausedUntil: 0, loaded: false };
+
+/**
+ * ⚠️ The block lives in system_settings as well as here: every deploy restarts the API, and a block
+ * forgotten mid-way failed the next two approved emails for good before it was noticed again
+ * (review, 2026-12-02). Read once per process; written whenever it changes; never fails a tick.
+ */
+export const OUTREACH_EMAIL_BLOCK_KEY = "outreach.emailBlock";
+async function loadBlock(): Promise<void> {
+  if (state.loaded) return;
+  state.loaded = true;
+  try {
+    const row = await prisma.systemSetting.findUnique({ where: { key: OUTREACH_EMAIL_BLOCK_KEY } });
+    if (!row) return;
+    const v = JSON.parse(row.value) as Record<string, unknown>;
+    state.policyIds = Array.isArray(v.policyIds) ? v.policyIds.filter((x): x is string => typeof x === "string").slice(0, 100) : [];
+    state.lastPolicyId = typeof v.lastPolicyId === "string" ? v.lastPolicyId : null;
+    state.otherSincePolicy = v.otherSincePolicy === true;
+    state.blockSince = typeof v.blockSince === "number" && Number.isFinite(v.blockSince) ? v.blockSince : null;
+    const until = typeof v.pausedUntil === "number" && Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0;
+    state.blockPausedUntil = until;
+    if (until > state.pausedUntil) {
+      state.pausedUntil = until;
+      state.hold = "The mail server was refusing emails for policy or content reasons before a restart, so sending is still paused. Check the outreach mailbox; approved emails wait.";
+    }
+  } catch (err) {
+    console.error(`[outreach] couldn't read the saved email block: ${String(err).slice(0, 200)}`);
+  }
+}
+async function saveBlock(): Promise<void> {
+  const value = JSON.stringify({ policyIds: state.policyIds, lastPolicyId: state.lastPolicyId, otherSincePolicy: state.otherSincePolicy, blockSince: state.blockSince, pausedUntil: state.blockPausedUntil });
+  try {
+    await prisma.systemSetting.upsert({ where: { key: OUTREACH_EMAIL_BLOCK_KEY }, create: { key: OUTREACH_EMAIL_BLOCK_KEY, value }, update: { value } });
+  } catch (err) {
+    console.error(`[outreach] couldn't save the email block: ${String(err).slice(0, 200)}`);
+  }
+}
 
 /** Why emails are not going out right now, for the portal (null = they are, or nothing is waiting). */
 export function emailHold(): string | null {
@@ -87,9 +127,12 @@ export function __resetOutreachEmailWorker(): void {
   state.hold = null;
   state.lastTickAt = null;
   state.policyIds = [];
-  state.lastClaimedId = null;
   state.lastPolicyId = null;
+  state.otherSincePolicy = false;
   state.blockSince = null;
+  state.blockPausedUntil = 0;
+  // A fresh process reads the saved block again.
+  state.loaded = false;
 }
 
 const hhmm = (s: string): number => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
@@ -117,6 +160,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       data: { status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: STALE_NOTE, sentAt: now },
     });
     if (!outreachConfig.emailConfigured()) return { sent: 0, hold: emailHold() };
+    await loadBlock();
 
     const settings = await getOutreachSettings();
     const clock = istClock(now);
@@ -158,12 +202,25 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       RETURNING m.id, m.campaign_id, m.party_id, m.contact_id, m.to_address, m.subject, m.body, m.attempts, m.ack_warnings, m.approved_at`;
     const m = claimed[0];
     if (!m) return done(null);
-    // Read before it is overwritten: the policy block below compares this email with the one before.
-    const prevClaimed = state.lastClaimedId;
-    state.lastClaimedId = m.id;
+    // Another email tried since the last policy refusal: the policy block below reads it.
+    if (state.lastPolicyId !== null && state.lastPolicyId !== m.id && !state.otherSincePolicy) {
+      state.otherSincePolicy = true;
+      await saveBlock();
+    }
 
-    // (5) Re-check everything approval checked.
-    const stop = await blocker(m, settings, now);
+    // (5) Re-check everything approval checked. ⚠️ A database error here must not leave it in
+    // 'sending': five minutes later that reads as "may have gone out", although the mail server was
+    // never asked. It goes back to waiting, without using a try (review, 2026-12-02).
+    let stop: Awaited<ReturnType<typeof blocker>>;
+    try {
+      stop = await blocker(m, settings, now);
+    } catch (err) {
+      console.error(`[outreach] re-check before sending failed; the email waits: ${String(err).slice(0, 200)}`);
+      await prisma.outreachMessage
+        .updateMany({ where: { id: m.id, status: "sending" }, data: { status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(now.getTime() + PAUSE_MS.transport) } })
+        .catch(() => {});
+      return done(null);
+    }
     if (stop) {
       await prisma.outreachMessage.updateMany({
         where: { id: m.id, status: "sending" },
@@ -185,9 +242,14 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
         await logOutreachEvent(tx, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_sent", note: `Email to ${m.to_address}` });
       });
       state.hold = null;
-      state.policyIds = [];
-      state.lastPolicyId = null;
-      state.blockSince = null;
+      if (state.policyIds.length || state.lastPolicyId !== null || state.blockSince !== null || state.blockPausedUntil) {
+        state.policyIds = [];
+        state.lastPolicyId = null;
+        state.otherSincePolicy = false;
+        state.blockSince = null;
+        state.blockPausedUntil = 0;
+        await saveBlock();
+      }
       return { sent: 1, hold: null };
     } catch (err) {
       const f = classifySendFailure(err);
@@ -222,8 +284,9 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       if (f.kind === "message" && f.policy) {
         if (!state.policyIds.includes(m.id) && state.policyIds.length < 100) state.policyIds.push(m.id);
         // "The same email refused for policy again, with nothing else tried in between" is not a block.
-        const another = (state.lastPolicyId !== null && state.lastPolicyId !== m.id) || (prevClaimed !== null && prevClaimed !== m.id);
+        const another = (state.lastPolicyId !== null && state.lastPolicyId !== m.id) || state.otherSincePolicy;
         state.lastPolicyId = m.id;
+        state.otherSincePolicy = false;
         if (state.policyIds.length >= POLICY_STREAK && another) {
           const t = now.getTime();
           state.blockSince ??= t;
@@ -231,12 +294,15 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
             const n = state.policyIds.length;
             const resume = t + PAUSE_MS.limit;
             state.pausedUntil = resume;
+            state.blockPausedUntil = resume;
+            await saveBlock();
             await prisma.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume), lastError: f.message.slice(0, 500) } });
             console.error(`[outreach] email paused (${n} different emails refused for policy): ${f.message.slice(0, 200)}`);
             return done(`The mail server refused ${n} different emails in a row for policy or content reasons, so sending is paused for an hour. Check the outreach mailbox; approved emails wait.`);
           }
           console.error(`[outreach] the mail server has refused emails for policy for over a day; refused emails now fail: ${f.message.slice(0, 200)}`);
         }
+        await saveBlock();
       }
       if (f.kind === "message" && !f.permanent && m.attempts <= RETRY_MINUTES.length) {
         await prisma.outreachMessage.updateMany({

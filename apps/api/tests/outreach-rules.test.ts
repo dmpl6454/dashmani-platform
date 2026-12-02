@@ -441,11 +441,56 @@ describe("outreach: message checks", () => {
     }
   });
 
+  it("a greeting after an emoji, “Oh” or “Thanks” is still read; “Happy” greets only an occasion", () => {
+    const dm = (opening: string, contactNames = ["Rahul Sharma"]) =>
+      O.lintMessage({ channel: "instagram_dm", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    for (const opening of ["👋 Hi Rahul!", "🙏 Namaste Rahul ji", "Oh hi Rahul!", "Congrats Rahul!", "Thanks Rahul!", "Thank you, Rahul!", "Shree Rahul ji,", "Hi, Rahul-ji!", "Hi Drools team & Rahul,"]) {
+      expect(dm(opening), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    for (const opening of ["Happy ji, loved your reel with Drools!", "Happy bhai, kaise ho?", "Happy Singh, loved your reel with Drools!"]) {
+      expect(dm(opening, ["Happy Singh"]), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    for (const opening of ["Happy to work with Rahul's team on this.", "Happy to help Rahul and the team amplify it.", "Thanks to Rahul's team for the collab!", "Happy New Year from Digital Sukoon!"]) {
+      expect(dm(opening), opening).toEqual([]);
+    }
+  });
+
+  it("an email is judged by the names in its greeting, and a namesake's full name is theirs", () => {
+    const email = (opening: string, to: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "email", subject: "Your Drools placement", body: `${opening}\n\nWe saw your Drools placement.\n\nKapil` }, { ...ctx(parties), contactNames, recipientContactName: to }).errors.map((e) => e.code);
+    // A name later in the line is not a greeting to them.
+    expect(email("Hi Rahul, Priya from your team suggested we write to you.", "Priya Shah", ["Rahul Mehta", "Priya Shah"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hi Rahul, hope you're well.", "Hope Davis", ["Rahul Mehta", "Hope Davis"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hi Rahul, Priya,", "Priya Shah", ["Rahul Mehta", "Priya Shah"])).toEqual([]);
+    // The other namesake's whole name.
+    expect(email("Dear Prakash Mehta,", "Om Prakash", ["Om Prakash", "Prakash Mehta"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Dear Ramesh Kumar,", "S. Ramesh", ["S. Ramesh", "Ramesh Kumar"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hi Prakash,", "Om Prakash", ["Om Prakash", "Prakash Mehta"])).toEqual([]);
+    expect(email("Hi Priya Singh,", "Priya Shah", ["Priya Shah", "Rahul Singh"])).toEqual([]);
+  });
+
   it("claims: a preposition or a month before a year makes it a date, even with a rate after it", () => {
     for (const t of ["In March 2025 followers grew 2x.", "Loved your IPL 2026 reel views.", "In 2025 views per day doubled across our pages.", "During FY 2025 users grew.", "Since 2024 followers per post have tripled."]) {
       expect(O.claimsIn(t), t).toEqual([]);
     }
     for (const t of ["Our 2000 views per day.", "Reach Over 2000 Followers With Us"]) expect(O.claimsIn(t), t).toHaveLength(1);
+  });
+
+  it("claims: a year-shaped count stays a claim unless it is clearly a year", () => {
+    for (const t of [
+      "Our network grows by 2000 followers a day.", "We took a pet brand from 2000 views a day to new heights.", "Up By 2000 Views Per Post",
+      "We bring in 2000 users a day.", "In India 2000 followers joined our pages.", "Each of our pages has OVER 2000 active followers.",
+      "GET 2000 REAL FOLLOWERS FOR DROOLS", "Seen By Over 2000 Viewers A Day", "Loved By Over 2000 Fans", "2000 view daily", "Our 2000 active followers",
+      "Your TOP 2000 active fans", "From 2000 views a day to the top",
+    ]) {
+      expect(O.claimsIn(t), t).toHaveLength(1);
+    }
+    for (const t of ["It was slow, but in 2025 views a day doubled.", "- In 2025 views per day doubled", "LOVED YOUR IPL 2026 REEL VIEWS", "March 2025 views a day", "FY 2025 users grew"]) {
+      expect(O.claimsIn(t), t).toEqual([]);
+    }
+    // As the composer, approval and the sender see it: the approver has to tick it.
+    const body = `${good.body}\n\nP.S. Our network grows by 2000 followers a day.`;
+    expect(O.lintMessage({ ...good, body }, ctx(parties)).warnings.map((w) => w.message)).toContain("“2000 followers a day” is not one of the approved claims.");
   });
 
   it("claims: spelled-out, vague and glued time frames are part of the claim too", () => {

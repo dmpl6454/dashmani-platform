@@ -88,7 +88,9 @@ failed for it), and the Outreach page says so until an email goes out again. Loo
 mailbox in Gmail before sending more. If the block lasts a whole day, refused emails stop waiting
 and are marked failed, so they show under **Failed** (use **Send again** once the mailbox works).
 One email refused again and again, with nothing else refused in between, just uses its tries and
-is marked failed.
+is marked failed. A restart (every deploy) remembers the block: it is kept in `system_settings`
+under `outreach.emailBlock`. To end a block by hand once the mailbox is fixed, delete that row
+and restart the API (`pm2 restart api`); an email going out ends it by itself.
 
 Without the mailbox, approved emails are sent by hand: **Copy message** and **Open in my mail
 app** include the line on how to stop and the postal address, exactly as the mailbox would add

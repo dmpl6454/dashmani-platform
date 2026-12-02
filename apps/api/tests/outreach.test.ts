@@ -9,7 +9,7 @@ import { prisma } from "@dashmani/db";
 import { outreach as O } from "@dashmani/shared";
 import app from "../src/app";
 import { encryptToken } from "../src/utils/token-crypto";
-import { runOutreachEmailTick, __resetOutreachEmailWorker } from "../src/services/outreach/email.worker";
+import { runOutreachEmailTick, __resetOutreachEmailWorker, OUTREACH_EMAIL_BLOCK_KEY } from "../src/services/outreach/email.worker";
 import { runOutreachDiscoveryTick, __resetOutreachDiscovery } from "../src/services/outreach/discovery.worker";
 import { setOutreachMailer, type OutreachMail } from "../src/services/outreach/mailer";
 import { setOutreachAiWriter } from "../src/services/outreach/ai";
@@ -122,7 +122,7 @@ describe("outreach", () => {
     calls.length = 0;
     mails.length = 0;
     mailMode = "ok";
-    await prisma.systemSetting.deleteMany({ where: { key: OUTREACH_SETTINGS_KEY } });
+    await prisma.systemSetting.deleteMany({ where: { key: { in: [OUTREACH_SETTINGS_KEY, OUTREACH_EMAIL_BLOCK_KEY] } } });
     await createTestRole("Sales", ["view", "manage"].map((action) => ({ resource: "sales", action, scope: "global" })));
     await createTestRole("Admin", ["view", "manage", "approve"].map((action) => ({ resource: "sales", action, scope: "global" })));
     await createTestRole("Employee", [{ resource: "tasks", action: "view", scope: "own" }]);
@@ -732,6 +732,72 @@ describe("outreach", () => {
     const held = await at(26);
     expect(held.hold).toMatch(/refused 3 different emails in a row/);
     expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: ids[2] } })).status).toBe("approved");
+  });
+
+  it("a restart in the middle of a block doesn't forget it: the pause holds and the next refused email waits", async () => {
+    emailOn();
+    const ids: string[] = [];
+    for (const [i, url] of ["ONE00000001", "TWO00000001", "THR00000001", "FOU00000001", "FIV00000001"].entries()) {
+      ids.push((await approvedEmail(`p${i}@x${i}.test`, { url: `https://www.instagram.com/reel/${url}/` })).messageId);
+    }
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    mailMode = "content";
+    for (const min of [0, 5, 10]) await at(min); // two fail, the third is held for an hour
+    // A deploy restarts the API.
+    __resetOutreachEmailWorker();
+    const paused = await at(30);
+    expect(paused.hold).toMatch(/paused/);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: ids[3] } })).attempts).toBe(0);
+    await at(71);
+    const rows = await prisma.outreachMessage.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } });
+    expect(ids.map((id) => rows.find((r) => r.id === id)!.status)).toEqual(["failed", "failed", "approved", "approved", "approved"]);
+    // An email going out ends the block, and the saved copy with it.
+    mailMode = "ok";
+    expect((await at(140)).sent).toBe(1);
+    expect(JSON.parse((await prisma.systemSetting.findUniqueOrThrow({ where: { key: OUTREACH_EMAIL_BLOCK_KEY } })).value)).toMatchObject({ policyIds: [], blockSince: null });
+  });
+
+  it("another email tried between a held email's refusals keeps the block on, even after the held email's own outage", async () => {
+    emailOn();
+    const ids: string[] = [];
+    for (const [i, url] of ["ONE00000001", "TWO00000001", "THR00000001", "FOU00000001"].entries()) {
+      ids.push((await approvedEmail(`p${i}@x${i}.test`, { url: `https://www.instagram.com/reel/${url}/` })).messageId);
+    }
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    mailMode = "content";
+    for (const min of [0, 5, 10]) await at(min); // two fail, the third is held
+    mailMode = "tooBig";
+    await at(71); // the fourth is tried, and fails for its own reason
+    mailMode = "closing";
+    await at(72); // the held one meets an outage (a 15-minute pause)
+    mailMode = "content";
+    const r = await at(88); // and is refused again: another email was tried in between, so it still waits
+    expect(r.hold).toMatch(/refused 3 different emails in a row/);
+    const rows = await prisma.outreachMessage.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } });
+    expect(ids.map((id) => rows.find((r) => r.id === id)!.status)).toEqual(["failed", "failed", "approved", "failed"]);
+  });
+
+  it("a database error in the check before sending puts the email back, never “may have gone out”", async () => {
+    emailOn();
+    const { messageId } = await approvedEmail();
+    const noon = nextWeekdayAt(12);
+    // ⚠️ Not vi.spyOn: restoring a spy on a Prisma delegate leaves the method undefined for the tests after.
+    const campaigns = prisma.outreachCampaign as unknown as Record<string, unknown>;
+    const original = campaigns.findUnique;
+    campaigns.findUnique = () => Promise.reject(new Error("Timed out fetching a new connection from the connection pool"));
+    try {
+      await runOutreachEmailTick({ now: () => noon });
+    } finally {
+      campaigns.findUnique = original;
+    }
+    const back = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    expect(back).toMatchObject({ status: "approved", attempts: 0, sentAt: null });
+    expect(mails).toHaveLength(0);
+    const r = await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 6 * 60_000) });
+    expect(r.sent).toBe(1);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).status).toBe("sent");
   });
 
   /** Another lead (another brand) with a contact at `email` and a draft email to it. */

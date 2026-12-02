@@ -85,12 +85,16 @@ A message may state only what a person has confirmed.
   two-letter name such as "LG" is checked as written), links to another Instagram or Facebook
   post than this campaign's (with or without https://), or, as a DM, greets one of the party's
   contacts (however the greeting is written: "Dear Mr. Rahul,", "Hiii Rahul!", "Hi R. K. Singh,",
-  "Dear Mr. Sharma,", "Ram Ram Rahul ji", "Hi, Rahul hope you're well"; a self-introduction
-  such as "Hi, this is Kapil" is not a greeting, and neither is the sentence after a greeting,
-  "Hi there! Rahul suggested we write", or a phrase that only mentions a name, "Hi! As Rahul
-  mentioned,"), or, as an email, greets another of the party's contacts than the one it goes to
-  (a word of the recipient's own name never counts as someone else's, and greeting both, "Hi
-  Rahul & Priya,", is fine). Removing
+  "Dear Mr. Sharma,", "Ram Ram Rahul ji", "Hi, Rahul hope you're well", "👋 Hi Rahul!", "Thanks
+  Rahul!", "Hi Drools team & Rahul,"; a self-introduction such as "Hi, this is Kapil" is not a
+  greeting, and neither is the sentence after a greeting, "Hi there! Rahul suggested we write", a
+  phrase that only mentions a name, "Hi! As Rahul mentioned,", "Thanks to Rahul's team", or
+  "Happy to help Rahul's team"), or, as an email, greets another of the party's contacts than the
+  one it goes to. An email is judged by the names in its greeting only ("Hi Rahul, Priya from your
+  team suggested we write" greets Rahul); greeting both, "Hi Rahul & Priya,", is fine; a name the
+  recipient shares with another contact is the recipient's ("Hi Ramesh," to S. Ramesh beside
+  Ramesh Kumar) unless the greeting has a word only the other's name has ("Dear Ramesh Kumar,").
+  Removing
   a party from a lead, or correcting its name or handle, takes back approved messages that name
   it, and notes the drafts that do, so an approval already on its way is refused.
 - Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
@@ -100,9 +104,13 @@ A message may state only what a person has confirmed.
   an hour" is not "300M+ views a day" ("every day" and "daily" read as "a day"). A time frame
   counts in the usual spellings ("every 2 hours", "every two hours", "in a few hours", "in 2hrs",
   "hourly", "/wk", "p.d.", "every Sunday", "this month", "overnight", "per post"); a bare number of
-  days ("365 days a year") is not one. A year is not a count ("your 2026 reel views", "Diwali
-  2026 fan fest", "IPL 2026 reel views", and "in 2025" or "March 2025" even with a rate after
-  it); "2000 active users" and "our 2000 followers" are.
+  days ("365 days a year") is not one. A number from 1900 to 2099 is a year, not a count, only
+  when it clearly is one, because a missed claim is worse than a false warning: after a month or
+  FY ("March 2025 views a day"), after "in", "since" or "during" opening the clause ("In 2025
+  views per day doubled"), before a singular word ("Diwali 2026 fan fest"), or after "your" /
+  "their" (or a name after them) with describing words and no rate ("your 2026 reel views", "your
+  IPL 2026 reel views"). "Grows by 2000 followers a day", "from 2000 views a day to …", "our 2000
+  active followers" and "has OVER 2000 active followers" are claims.
 - A generic opener ("Hope you are doing well") is flagged.
 
 Every check has a code. **Errors** block approval. **Warnings** must each be ticked by the
@@ -175,7 +183,9 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
   mailbox is blocked: sending pauses an hour at a time and approved emails wait until an email goes
   out again, for a day at most (after that they fail and show under Failed). The same email
   refused again with no other email tried or refused in between is that email's problem: it uses
-  its tries and fails.
+  its tries and fails. The block is remembered across a restart (every deploy restarts the API).
+  A database error while an email is re-checked puts it back to waiting; it is never marked "may
+  have gone out" unless the mail server was asked.
 - Every email ends with a line saying how to stop further messages and the company's postal
   address (both set in Settings), and carries a `List-Unsubscribe` header. The templates end
   with the sender's name and phone; a message without the sender's name is flagged.
@@ -239,7 +249,8 @@ for three more wordings.
 - A made-up **name** cannot be caught mechanically. The instructions forbid it, and the
   approver reads every message.
 - A variation is a draft like any other. It still needs approval.
-- Asking again adds to the earlier variations (numbered on from them); a request that fails or
+- Asking again adds to the earlier variations, which keep their names and places (the one picked
+  stays picked); the new ones are numbered on from them. A request that fails or
   returns nothing usable leaves the earlier ones in place and says so.
 
 ## 8. Background work

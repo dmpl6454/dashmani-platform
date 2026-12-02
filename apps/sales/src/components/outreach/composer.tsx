@@ -94,13 +94,14 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
       // Asking the AI again for the same choice adds to its earlier variations; an answer with none
       // (the AI busy, or nothing passed the checks) keeps them.
       if (ai && now.respFor === forSel && now.resp) {
-        const earlier = now.resp.variants.filter((v) => v.origin === "ai" && !data.variants.some((n) => n.body === v.body));
+        const earlier = now.resp.variants.filter((v) => v.origin === "ai");
         if (earlier.length) {
-          const fresh = data.variants.filter((v) => v.origin === "ai").length;
-          // One number per AI variation across the batches, so two never share a name.
-          let n = 0;
-          const variants = [...data.variants, ...earlier].map((v) => (v.origin === "ai" ? { ...v, name: `AI variation ${++n}` } : v));
-          const ai = !fresh && data.ai.status !== "off" ? { ...data.ai, note: data.ai.status === "ok" ? "None of the new AI variations passed the checks; the earlier ones are still listed." : `${data.ai.note ?? "The AI writer didn't answer."} The earlier AI variations are still listed.` } : data.ai;
+          // ⚠️ The earlier ones keep their names and their places, so the one a person picked stays
+          // picked; the new ones are numbered on from them and listed after (review, 2026-12-02).
+          let n = Math.max(0, ...earlier.map((v) => Number(/(\d+)$/.exec(v.name)?.[1] ?? 0)));
+          const fresh = data.variants.filter((v) => v.origin === "ai" && !earlier.some((e) => e.body === v.body)).map((v) => ({ ...v, name: `AI variation ${++n}` }));
+          const variants = [...data.variants.filter((v) => v.origin !== "ai"), ...earlier, ...fresh];
+          const ai = !fresh.length && data.ai.status !== "off" ? { ...data.ai, note: data.ai.status === "ok" ? "None of the new AI variations passed the checks; the earlier ones are still listed." : `${data.ai.note ?? "The AI writer didn't answer."} The earlier AI variations are still listed.` } : data.ai;
           data = { ...data, variants, ai };
         }
       }
@@ -225,7 +226,7 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
           {/* On a phone the list scrolls inside its own box, so the editor below is never a dozen cards away. */}
           <ul className="grid grid-cols-1 gap-2 max-h-[44vh] overflow-y-auto lg:max-h-none lg:overflow-visible">
             {cur?.variants.map((v, i) => {
-              const on = picked?.body === v.body && picked?.name === v.name;
+              const on = picked?.body === v.body && (picked?.subject ?? null) === (v.subject ?? null);
               return (
                 <li key={`${v.name}${i}`}>
                   <button type="button" onClick={() => use(v)} aria-pressed={on}

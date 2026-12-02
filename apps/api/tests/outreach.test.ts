@@ -713,6 +713,27 @@ describe("outreach", () => {
     expect(ids.map((id) => rows.find((r) => r.id === id)!.status)).toEqual(["failed", "failed", "approved", "approved"]);
   });
 
+  it("an email's own outage right before its policy refusal doesn't end a block", async () => {
+    emailOn();
+    const ids: string[] = [];
+    for (const [i, url] of ["ONE00000001", "TWO00000001", "THR00000001"].entries()) {
+      ids.push((await approvedEmail(`p${i}@x${i}.test`, { url: `https://www.instagram.com/reel/${url}/` })).messageId);
+    }
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    mailMode = "content";
+    await at(0);
+    await at(5);
+    // The third meets the server closing the connection, then (after the pause) is refused for policy:
+    // it is the third different email refused, so it waits.
+    mailMode = "closing";
+    await at(10);
+    mailMode = "content";
+    const held = await at(26);
+    expect(held.hold).toMatch(/refused 3 different emails in a row/);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: ids[2] } })).status).toBe("approved");
+  });
+
   /** Another lead (another brand) with a contact at `email` and a draft email to it. */
   async function draftTo(email: string, brand: string, reel: string): Promise<{ lead: O.OutreachLead; messageId: string }> {
     const lead = await newLead({ url: `https://www.instagram.com/someactor/reel/${reel}/`, brandName: brand, brandHandle: `@${brand.toLowerCase()}india` });

@@ -403,6 +403,51 @@ describe("outreach: message checks", () => {
     expect(email("Hi Rahul,", null)).toEqual([]);
   });
 
+  it("a name after “Hi,” is a greeting when the greeting carries on after it; a phrase that only mentions it is not", () => {
+    const dm = (opening: string, contactNames = ["Rahul Sharma"]) =>
+      O.lintMessage({ channel: "instagram_dm", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    for (const opening of [
+      "Hi, Rahul hope you're doing well.", "Hey, Rahul congrats on the launch!", "Hello, Rahul sir how are you?", "Good morning, Rahul ji how are you?", "Hello, Rahul ji kaise hain?",
+      "Rahul ji kaise hain aap?", "Rahul sir good morning", "Ram Ram Rahul ji,", "Radhe Radhe Rahul ji 🙏", "Jai Hind Rahul ji,",
+    ]) {
+      expect(dm(opening), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    for (const opening of [
+      "Hi! Rahul loved your reel with Drools.", "Hi, Rahul mentioned you're the right person.", "Hi, Rahul said we should DM this account.", "Hi, Rahul and Priya from your team asked us to write.",
+      "Rahul ji ne bola tha aapko DM karne ko.", "Hi! As Rahul mentioned, we'd love to amplify it.", "As Rahul mentioned, we'd love to amplify your Drools placement.", "Thanks to Rahul, we got your contact.",
+    ]) {
+      expect(dm(opening), opening).toEqual([]);
+    }
+    expect(dm("Happy Diwali!", ["Happy Singh"])).toEqual([]);
+    expect(dm("Ram Ram!", ["Ram Kumar"])).toEqual([]);
+  });
+
+  it("an email's greeting check knows the recipient's own names, and that greeting both is fine", () => {
+    const email = (opening: string, to: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "email", subject: "Your Drools placement", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(parties), contactNames, recipientContactName: to }).errors.map((e) => e.code);
+    expect(email("Hi, Rahul hope you're doing well.", "Priya Shah", ["Rahul Mehta", "Priya Shah"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hi Rahul Shah,", "Priya Shah", ["Rahul Shah", "Priya Shah"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    for (const [opening, to, others] of [
+      ["Hi Ramesh,", "S. Ramesh", ["Ramesh Kumar"]],
+      ["Dear Srinivasan,", "K. Srinivasan", ["Srinivasan Iyer"]],
+      ["Hi Om Prakash,", "Om Prakash", ["Prakash Mehta"]],
+      ["Hi Rafiq,", "Mohammed Rafiq Khan", ["Rafiq Ahmed"]],
+      ["Hi Rahul & Priya,", "Priya Shah", ["Rahul Mehta"]],
+      ["Hi Rahul, Priya,", "Priya Shah", ["Rahul Mehta"]],
+      ["Dear Mr. Mehta and Ms. Shah,", "Priya Shah", ["Rahul Mehta"]],
+      ["As Rahul mentioned, we'd love to amplify your Drools placement.", "Priya Shah", ["Rahul Mehta"]],
+    ] as Array<[string, string, string[]]>) {
+      expect(email(opening, to, [to, ...others]), opening).toEqual([]);
+    }
+  });
+
+  it("claims: a preposition or a month before a year makes it a date, even with a rate after it", () => {
+    for (const t of ["In March 2025 followers grew 2x.", "Loved your IPL 2026 reel views.", "In 2025 views per day doubled across our pages.", "During FY 2025 users grew.", "Since 2024 followers per post have tripled."]) {
+      expect(O.claimsIn(t), t).toEqual([]);
+    }
+    for (const t of ["Our 2000 views per day.", "Reach Over 2000 Followers With Us"]) expect(O.claimsIn(t), t).toHaveLength(1);
+  });
+
   it("claims: spelled-out, vague and glued time frames are part of the claim too", () => {
     const day = ["300M+ views a day"];
     for (const t of [

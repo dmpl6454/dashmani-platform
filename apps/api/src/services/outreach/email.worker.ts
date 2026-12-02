@@ -62,16 +62,18 @@ interface State {
    */
   policyIds: string[];
   /**
-   * The email tried before the one being sent, whatever happened to it. ⚠️ Not the last one refused
-   * for POLICY: an outage or a retry of another email in between left that pointing at the email
-   * held last, so during a real block it was read as "the same email again" and failed (review,
-   * 2026-12-02).
+   * The email tried before the one being sent, whatever happened to it, and the email refused for
+   * policy last. ⚠️ An email is "another one" when EITHER differs: an outage of another email in
+   * between (the last policy refusal alone said "same email" and failed the emails held back), or
+   * this email's own outage just before its policy refusal (the last email tried alone said "same
+   * email" and failed it) must not end a block (review, 2026-12-02).
    */
   lastClaimedId: string | null;
+  lastPolicyId: string | null;
   /** When the current block first held an email back (null = no block). */
   blockSince: number | null;
 }
-const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [], lastClaimedId: null, blockSince: null };
+const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [], lastClaimedId: null, lastPolicyId: null, blockSince: null };
 
 /** Why emails are not going out right now, for the portal (null = they are, or nothing is waiting). */
 export function emailHold(): string | null {
@@ -86,6 +88,7 @@ export function __resetOutreachEmailWorker(): void {
   state.lastTickAt = null;
   state.policyIds = [];
   state.lastClaimedId = null;
+  state.lastPolicyId = null;
   state.blockSince = null;
 }
 
@@ -183,6 +186,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       });
       state.hold = null;
       state.policyIds = [];
+      state.lastPolicyId = null;
       state.blockSince = null;
       return { sent: 1, hold: null };
     } catch (err) {
@@ -210,14 +214,16 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       // Several different emails in a row refused for policy: the mailbox is being refused, not these
       // emails. From the third one on, a policy refusal puts the email back (without using a try) and
       // pauses sending for an hour, so approved emails wait while the block lasts; an email going out
-      // ends it. ⚠️ Only when the email tried before it was ANOTHER one: the same email tried again
-      // with nothing else tried in between is that email's problem, and it uses its tries and fails
+      // ends it. ⚠️ Only when another email was tried or refused before it (see lastPolicyId): the same
+      // email refused again with nothing else tried in between is that email's problem, and it uses its tries and fails
       // (it used to go back to waiting every hour for ever once two older emails had been refused;
       // review, 2026-12-02). And a block holds emails back for a day at most: after that they fail,
       // so a person sees them under Failed instead of a queue that never moves.
       if (f.kind === "message" && f.policy) {
         if (!state.policyIds.includes(m.id) && state.policyIds.length < 100) state.policyIds.push(m.id);
-        const another = prevClaimed !== null && prevClaimed !== m.id;
+        // "The same email refused for policy again, with nothing else tried in between" is not a block.
+        const another = (state.lastPolicyId !== null && state.lastPolicyId !== m.id) || (prevClaimed !== null && prevClaimed !== m.id);
+        state.lastPolicyId = m.id;
         if (state.policyIds.length >= POLICY_STREAK && another) {
           const t = now.getTime();
           state.blockSince ??= t;

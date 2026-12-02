@@ -95,7 +95,14 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
       // (the AI busy, or nothing passed the checks) keeps them.
       if (ai && now.respFor === forSel && now.resp) {
         const earlier = now.resp.variants.filter((v) => v.origin === "ai" && !data.variants.some((n) => n.body === v.body));
-        if (earlier.length) data = { ...data, variants: [...data.variants, ...earlier] };
+        if (earlier.length) {
+          const fresh = data.variants.filter((v) => v.origin === "ai").length;
+          // One number per AI variation across the batches, so two never share a name.
+          let n = 0;
+          const variants = [...data.variants, ...earlier].map((v) => (v.origin === "ai" ? { ...v, name: `AI variation ${++n}` } : v));
+          const ai = !fresh && data.ai.status !== "off" ? { ...data.ai, note: data.ai.status === "ok" ? "None of the new AI variations passed the checks; the earlier ones are still listed." : `${data.ai.note ?? "The AI writer didn't answer."} The earlier AI variations are still listed.` } : data.ai;
+          data = { ...data, variants, ai };
+        }
       }
       setResp(data);
       setRespFor(forSel);

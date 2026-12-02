@@ -80,7 +80,8 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
     // ⚠️ A recipient changed by someone else while the person rewrites the text: say so, or the
     // saved email would greet one contact and go to another (review, 2026-12-02).
     if (draft.contactId === base.contactId && next.contactId !== base.contactId && (draft.body !== base.body || draft.subject !== base.subject)) {
-      notes.push(`Someone else changed who it goes to: ${m.contactName ?? "nobody yet"}. Check the greeting before saving.`);
+      // A contact found by a website scan has no name: name its address.
+      notes.push(`Someone else changed who it goes to: ${m.contactName ?? m.toAddress ?? "nobody yet"}. Check the greeting before saving.`);
     }
     if (notes.length) setClash(notes.join(" "));
   }, [m.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps

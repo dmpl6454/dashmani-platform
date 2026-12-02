@@ -85,9 +85,12 @@ A message may state only what a person has confirmed.
   two-letter name such as "LG" is checked as written), links to another Instagram or Facebook
   post than this campaign's (with or without https://), or, as a DM, greets one of the party's
   contacts (however the greeting is written: "Dear Mr. Rahul,", "Hiii Rahul!", "Hi R. K. Singh,",
-  "Dear Mr. Sharma,"; a self-introduction such as "Hi, this is Kapil" is not a greeting, and the
-  sentence after a greeting, "Hi there! Rahul suggested we write", is not one either), or, as an
-  email, greets another of the party's contacts than the one it goes to. Removing
+  "Dear Mr. Sharma,", "Ram Ram Rahul ji", "Hi, Rahul hope you're well"; a self-introduction
+  such as "Hi, this is Kapil" is not a greeting, and neither is the sentence after a greeting,
+  "Hi there! Rahul suggested we write", or a phrase that only mentions a name, "Hi! As Rahul
+  mentioned,"), or, as an email, greets another of the party's contacts than the one it goes to
+  (a word of the recipient's own name never counts as someone else's, and greeting both, "Hi
+  Rahul & Priya,", is fine). Removing
   a party from a lead, or correcting its name or handle, takes back approved messages that name
   it, and notes the drafts that do, so an approval already on its way is refused.
 - Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
@@ -98,7 +101,8 @@ A message may state only what a person has confirmed.
   counts in the usual spellings ("every 2 hours", "every two hours", "in a few hours", "in 2hrs",
   "hourly", "/wk", "p.d.", "every Sunday", "this month", "overnight", "per post"); a bare number of
   days ("365 days a year") is not one. A year is not a count ("your 2026 reel views", "Diwali
-  2026 fan fest"); "2000 active users" and "our 2000 followers" are.
+  2026 fan fest", "IPL 2026 reel views", and "in 2025" or "March 2025" even with a rate after
+  it); "2000 active users" and "our 2000 followers" are.
 - A generic opener ("Hope you are doing well") is flagged.
 
 Every check has a code. **Errors** block approval. **Warnings** must each be ticked by the
@@ -170,8 +174,8 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
   that met it waits behind the others. Three different emails refused for policy in a row mean the
   mailbox is blocked: sending pauses an hour at a time and approved emails wait until an email goes
   out again, for a day at most (after that they fail and show under Failed). The same email
-  refused again with nothing else refused in between is that email's problem: it uses its tries
-  and fails.
+  refused again with no other email tried or refused in between is that email's problem: it uses
+  its tries and fails.
 - Every email ends with a line saying how to stop further messages and the company's postal
   address (both set in Settings), and carries a `List-Unsubscribe` header. The templates end
   with the sender's name and phone; a message without the sender's name is flagged.
@@ -235,6 +239,8 @@ for three more wordings.
 - A made-up **name** cannot be caught mechanically. The instructions forbid it, and the
   approver reads every message.
 - A variation is a draft like any other. It still needs approval.
+- Asking again adds to the earlier variations (numbered on from them); a request that fails or
+  returns nothing usable leaves the earlier ones in place and says so.
 
 ## 8. Background work
 

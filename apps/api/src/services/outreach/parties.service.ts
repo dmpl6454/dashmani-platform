@@ -285,16 +285,39 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
         }
         if (renamed || oldHandle) {
           const leadIds = (await tx.outreachCampaignParty.findMany({ where: { partyId: id }, select: { campaignId: true } })).map((l) => l.campaignId);
-          const live = leadIds.length
-            ? await tx.outreachMessage.findMany({ where: { campaignId: { in: leadIds }, OR: [{ status: { in: ["draft", "approved"] } }, { status: "failed", sentAt: null }] }, select: { id: true, subject: true, body: true }, take: 2000 })
-            : [];
-          const naming = live.filter((m) => O.namesParty(`${m.subject ?? ""}\n${m.body}`, { name: renamed ? oldName : null, handle: oldHandle })).map((m) => m.id);
-          if (naming.length) {
-            const what = oldHandle ? `@${oldHandle}, a handle this party no longer has` : `“${oldName}”, a name this party no longer has`;
-            // Drafts first: the note moves their `updatedAt`, so an approval waiting on the row finds it changed.
-            await tx.outreachMessage.updateMany({ where: { id: { in: naming }, status: "draft" }, data: { lastError: `This message names ${what}. Read it again before approving.` } });
+          // Approved (and failed, unsent) messages are read on their own: drafts, which pile up, must
+          // never crowd them out of the cap (review, 2026-12-02). Drafts get their own read.
+          const sel = { id: true, subject: true, body: true } as const;
+          const [live, drafts] = leadIds.length
+            ? await Promise.all([
+                tx.outreachMessage.findMany({ where: { campaignId: { in: leadIds }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] }, select: sel, take: 2000 }),
+                tx.outreachMessage.findMany({ where: { campaignId: { in: leadIds }, status: "draft" }, select: sel, orderBy: { updatedAt: "desc" }, take: 2000 }),
+              ])
+            : [[], []];
+          // What each message names: the old name, the old handle, or both. The note says which, so a
+          // person looking for it finds it.
+          const said = (m: { subject: string | null; body: string }) => {
+            const text = `${m.subject ?? ""}\n${m.body}`;
+            const byName = renamed && O.namesParty(text, { name: oldName });
+            const byHandle = Boolean(oldHandle) && O.namesParty(text, { handle: oldHandle });
+            return byName && byHandle ? `“${oldName}” and @${oldHandle}, a name and a handle this party no longer has` : byName ? `“${oldName}”, a name this party no longer has` : byHandle ? `@${oldHandle}, a handle this party no longer has` : null;
+          };
+          const groups = (rows: Array<{ id: string; subject: string | null; body: string }>) => {
+            const by = new Map<string, string[]>();
+            for (const m of rows) {
+              const what = said(m);
+              if (what) by.set(what, [...(by.get(what) ?? []), m.id]);
+            }
+            return by;
+          };
+          // Drafts first: the note moves their `updatedAt`, so an approval waiting on the row finds it changed.
+          for (const [what, ids] of groups(drafts)) {
+            await tx.outreachMessage.updateMany({ where: { id: { in: ids }, status: "draft" }, data: { lastError: `This message names ${what}. Read it again before approving.` } });
+          }
+          for (const [what, ids] of groups([...live, ...drafts])) {
+            // A draft approved since it was read is taken back too.
             await tx.outreachMessage.updateMany({
-              where: { id: { in: naming }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
+              where: { id: { in: ids }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
               data: { status: "draft", approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: `This message names ${what}, so it went back to a draft. Read it again before approving.` },
             });
           }

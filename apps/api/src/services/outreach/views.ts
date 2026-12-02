@@ -66,10 +66,19 @@ export function buildFacts(
   };
 }
 
-export function lintContext(links: LinkLike[], recipientPartyId: string, settings: Pick<O.OutreachSettings, "approvedClaims" | "senderName">, campaignUrl: string | null, contactNames: Array<string | null> = []): O.LintContext {
+export function lintContext(
+  links: LinkLike[],
+  recipientPartyId: string,
+  settings: Pick<O.OutreachSettings, "approvedClaims" | "senderName">,
+  campaignUrl: string | null,
+  contactNames: Array<string | null> = [],
+  /** An email's contact: it must not greet another of the party's contacts. */
+  recipientContactName: string | null = null,
+): O.LintContext {
   return {
     campaignUrl,
     contactNames: contactNames.filter((n): n is string => Boolean(n?.trim())),
+    recipientContactName: recipientContactName?.trim() || null,
     approvedClaims: settings.approvedClaims,
     senderName: settings.senderName,
     parties: links.map((l) => ({ name: l.party.displayName, nameVerified: l.party.nameVerified, handle: l.party.igHandle, linkVerified: l.verified, isRecipient: l.partyId === recipientPartyId })),
@@ -206,7 +215,7 @@ export async function messageViews(
     const contact = m.contactId ? contacts.get(m.contactId) ?? null : null;
     const last = m.toAddress ? recent.get(m.toAddress)?.find((r) => r.id !== m.id)?.sentAt ?? null : null;
     const lint = LIVE.has(m.status) && link
-      ? messageChecks(m, lintContext(links, m.partyId, settings, lead.url, [...contacts.values()].filter((c) => c.partyId === m.partyId).map((c) => c.name)), {
+      ? messageChecks(m, lintContext(links, m.partyId, settings, lead.url, [...contacts.values()].filter((c) => c.partyId === m.partyId).map((c) => c.name), m.channel === "email" ? contact?.name ?? null : null), {
           suppress: idx, partyDoNotContact: Boolean(link.party.doNotContact), partyHandle: link.party.igHandle, contact, lastSentToAddress: last, repeatDays: settings.email.repeatDays, leadStatus: lead.status,
           alsoQueued: m.toAddress ? (queued.get(m.toAddress) ?? []).filter((q) => q.id !== m.id).map((q) => q.approvedAt) : [],
         })

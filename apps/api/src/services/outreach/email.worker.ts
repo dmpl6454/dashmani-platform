@@ -61,12 +61,17 @@ interface State {
    * let two more approved emails fail for good after every pause (review, 2026-12-02).
    */
   policyIds: string[];
-  /** The email refused for policy most recently. */
-  lastPolicyId: string | null;
+  /**
+   * The email tried before the one being sent, whatever happened to it. ⚠️ Not the last one refused
+   * for POLICY: an outage or a retry of another email in between left that pointing at the email
+   * held last, so during a real block it was read as "the same email again" and failed (review,
+   * 2026-12-02).
+   */
+  lastClaimedId: string | null;
   /** When the current block first held an email back (null = no block). */
   blockSince: number | null;
 }
-const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [], lastPolicyId: null, blockSince: null };
+const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [], lastClaimedId: null, blockSince: null };
 
 /** Why emails are not going out right now, for the portal (null = they are, or nothing is waiting). */
 export function emailHold(): string | null {
@@ -80,7 +85,7 @@ export function __resetOutreachEmailWorker(): void {
   state.hold = null;
   state.lastTickAt = null;
   state.policyIds = [];
-  state.lastPolicyId = null;
+  state.lastClaimedId = null;
   state.blockSince = null;
 }
 
@@ -150,6 +155,9 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       RETURNING m.id, m.campaign_id, m.party_id, m.contact_id, m.to_address, m.subject, m.body, m.attempts, m.ack_warnings, m.approved_at`;
     const m = claimed[0];
     if (!m) return done(null);
+    // Read before it is overwritten: the policy block below compares this email with the one before.
+    const prevClaimed = state.lastClaimedId;
+    state.lastClaimedId = m.id;
 
     // (5) Re-check everything approval checked.
     const stop = await blocker(m, settings, now);
@@ -175,7 +183,6 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       });
       state.hold = null;
       state.policyIds = [];
-      state.lastPolicyId = null;
       state.blockSince = null;
       return { sent: 1, hold: null };
     } catch (err) {
@@ -203,15 +210,14 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       // Several different emails in a row refused for policy: the mailbox is being refused, not these
       // emails. From the third one on, a policy refusal puts the email back (without using a try) and
       // pauses sending for an hour, so approved emails wait while the block lasts; an email going out
-      // ends it. ⚠️ Only when the refusal before it was of ANOTHER email: the same email refused again
-      // with nothing else refused in between is that email's problem, and it uses its tries and fails
+      // ends it. ⚠️ Only when the email tried before it was ANOTHER one: the same email tried again
+      // with nothing else tried in between is that email's problem, and it uses its tries and fails
       // (it used to go back to waiting every hour for ever once two older emails had been refused;
       // review, 2026-12-02). And a block holds emails back for a day at most: after that they fail,
       // so a person sees them under Failed instead of a queue that never moves.
       if (f.kind === "message" && f.policy) {
         if (!state.policyIds.includes(m.id) && state.policyIds.length < 100) state.policyIds.push(m.id);
-        const another = state.lastPolicyId !== null && state.lastPolicyId !== m.id;
-        state.lastPolicyId = m.id;
+        const another = prevClaimed !== null && prevClaimed !== m.id;
         if (state.policyIds.length >= POLICY_STREAK && another) {
           const t = now.getTime();
           state.blockSince ??= t;
@@ -253,10 +259,10 @@ async function blocker(m: Claimed, settings: O.OutreachSettings, now: Date): Pro
   const [lead, suppress, contact] = await Promise.all([
     prisma.outreachCampaign.findUnique({
       where: { id: m.campaign_id },
-      select: { status: true, url: true, links: { orderBy: LINK_ORDER, select: { partyId: true, role: true, verified: true, party: { select: { id: true, kind: true, displayName: true, nameVerified: true, igHandle: true, doNotContact: true } } } } },
+      select: { status: true, url: true, links: { orderBy: LINK_ORDER, select: { partyId: true, role: true, verified: true, party: { select: { id: true, kind: true, displayName: true, nameVerified: true, igHandle: true, doNotContact: true, contacts: { select: { name: true } } } } } } },
     }),
     loadSuppressions(),
-    m.contact_id ? prisma.outreachContact.findUnique({ where: { id: m.contact_id }, select: { status: true, email: true } }) : null,
+    m.contact_id ? prisma.outreachContact.findUnique({ where: { id: m.contact_id }, select: { status: true, email: true, name: true } }) : null,
   ]);
   if (!lead) return { reason: "The lead was deleted.", toDraft: false };
   if (lead.status === "skipped" || lead.status === "lost" || lead.status === "won") return { reason: `The lead was marked ${O.LEAD_STATUS_LABEL[lead.status as O.LeadStatus]} before this went out.`, toDraft: false };
@@ -292,7 +298,8 @@ async function blocker(m: Claimed, settings: O.OutreachSettings, now: Date): Pro
     if (other?.sentAt) return { reason: `This address already got an email from us on ${fmtDay(other.sentAt)}. Read this one again before it goes.`, toDraft: true };
   }
   // The text against TODAY's facts: a link un-verified after approval must stop the email.
-  const lint = O.lintMessage({ channel: "email", subject: m.subject, body: m.body }, lintContext(links, m.party_id, settings, lead.url));
+  // With the party's contacts: an email that greets another contact than the one it goes to is stopped.
+  const lint = O.lintMessage({ channel: "email", subject: m.subject, body: m.body }, lintContext(links, m.party_id, settings, lead.url, lead.links.find((l) => l.partyId === m.party_id)?.party.contacts.map((c) => c.name) ?? [], contact?.name ?? null));
   if (lint.errors.length) return { reason: `It no longer passes the checks: ${lint.errors[0].message}`, toDraft: true };
   // A text warning nobody ticked at approval (an @handle it names was corrected, a claim withdrawn):
   // a person reads it again before it goes.

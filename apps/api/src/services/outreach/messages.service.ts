@@ -63,7 +63,7 @@ export async function getVariants(leadId: string, input: { partyId: string; cont
   const type = recipientTypeFor(link);
   const to = { address: input.channel === "email" ? contact?.email ?? null : null, handle: link.party.igHandle };
   const [recent, queued] = await Promise.all([recentlySent([to.address], settings.email.repeatDays), queuedTo([to.address])]);
-  const ctx = lintContext(links, input.partyId, settings, lead.url, link.party.contacts.map((c) => c.name));
+  const ctx = lintContext(links, input.partyId, settings, lead.url, link.party.contacts.map((c) => c.name), input.channel === "email" ? contact?.name ?? null : null);
   const check = (subject: string | null, body: string) =>
     messageChecks({ channel: input.channel, subject, body, toAddress: to.address, toHandle: to.handle, contactId: contact?.id ?? null }, ctx, {
       suppress,
@@ -243,7 +243,7 @@ async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
   const checkedAt = new Date();
   const [recent, queued] = await Promise.all([recentlySent([msg.toAddress], settings.email.repeatDays), msg.channel === "email" ? queuedTo([msg.toAddress]) : new Map<string, Array<{ id: string; approvedAt: Date }>>()]);
   const last = msg.toAddress ? recent.get(msg.toAddress)?.find((r) => r.id !== msg.id)?.sentAt ?? null : null;
-  const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings, lead.url, link.party.contacts.map((c) => c.name)), {
+  const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings, lead.url, link.party.contacts.map((c) => c.name), msg.channel === "email" ? contact?.name ?? null : null), {
     suppress: idx,
     partyDoNotContact: link.party.doNotContact,
     partyHandle: link.party.igHandle,

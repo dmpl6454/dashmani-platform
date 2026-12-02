@@ -102,7 +102,7 @@ describe("outreach", () => {
   let salesId: string;
   const calls: Call[] = [];
   const mails: OutreachMail[] = [];
-  let mailMode: "ok" | "refused" | "auth" | "ambiguous" | "temporary" | "content" | "rcptPolicy" | "rcptPolicyLater" | "tooBig" = "ok";
+  let mailMode: "ok" | "refused" | "auth" | "ambiguous" | "temporary" | "content" | "rcptPolicy" | "rcptPolicyLater" | "tooBig" | "closing" = "ok";
 
   const get = (path: string, t = salesToken) => request(app).get(`${BASE}${path}`).set(auth(t));
   const post = (path: string, body: unknown = {}, t = salesToken) => request(app).post(`${BASE}${path}`).set(auth(t)).send(body as object);
@@ -146,6 +146,8 @@ describe("outreach", () => {
         if (mailMode === "content") throw Object.assign(new Error("Message failed: 552-5.7.0 This message was blocked because its content presents a potential security issue"), { code: "EMESSAGE", command: "DATA", responseCode: 552, response: "552-5.7.0 This message was blocked because its content presents a potential security issue" });
         if (mailMode === "tooBig") throw Object.assign(new Error("Message failed: 552 5.3.4 Message size exceeds fixed limit"), { code: "EMESSAGE", command: "DATA", responseCode: 552, response: "552 5.3.4 Message size exceeds fixed limit" });
         if (mailMode === "rcptPolicyLater") throw Object.assign(new Error("Recipient command failed: 451 4.7.1 Try again later"), { code: "EENVELOPE", command: "RCPT TO", responseCode: 451, response: "451 4.7.1 Try again later" });
+        // 421: the server is closing the connection — an outage of the mailbox, not of this email.
+        if (mailMode === "closing") throw Object.assign(new Error("Message failed: 421 4.7.0 Try again later, closing connection."), { code: "EMESSAGE", command: "DATA", responseCode: 421, response: "421 4.7.0 Try again later, closing connection." });
         if (mailMode === "rcptPolicy") throw Object.assign(new Error("Recipient command failed: 550 5.7.1 Recipient address rejected: Access denied"), { code: "EENVELOPE", command: "RCPT TO", responseCode: 550, response: "550 5.7.1 Recipient address rejected: Access denied" });
         mails.push(m);
         return { messageId: `<${mails.length}@outreach.test>` };
@@ -690,6 +692,27 @@ describe("outreach", () => {
     expect(await status()).toEqual(["failed", "failed", "failed", "failed"]);
   });
 
+  it("an outage in the middle of a block doesn't end it: the emails held back keep waiting", async () => {
+    emailOn();
+    const settings = (await get("/settings")).body.data.settings as O.OutreachSettings;
+    expect((await put("/settings", { ...settings, email: { ...settings.email, sendDays: [0, 1, 2, 3, 4, 5, 6], windowStart: "00:00", windowEnd: "23:59" } }, adminToken)).status).toBe(200);
+    const ids: string[] = [];
+    for (const [i, url] of ["ONE00000001", "TWO00000001", "THR00000001", "FOU00000001"].entries()) {
+      ids.push((await approvedEmail(`p${i}@x${i}.test`, { url: `https://www.instagram.com/reel/${url}/` })).messageId);
+    }
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    mailMode = "content";
+    for (const min of [0, 5, 10, 71]) await at(min); // two fail, two are held
+    // One of the held emails meets the server closing the connection, then the block goes on.
+    mailMode = "closing";
+    await at(132);
+    mailMode = "content";
+    for (const min of [148, 209, 270, 331]) await at(min);
+    const rows = await prisma.outreachMessage.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } });
+    expect(ids.map((id) => rows.find((r) => r.id === id)!.status)).toEqual(["failed", "failed", "approved", "approved"]);
+  });
+
   /** Another lead (another brand) with a contact at `email` and a draft email to it. */
   async function draftTo(email: string, brand: string, reel: string): Promise<{ lead: O.OutreachLead; messageId: string }> {
     const lead = await newLead({ url: `https://www.instagram.com/someactor/reel/${reel}/`, brandName: brand, brandHandle: `@${brand.toLowerCase()}india` });
@@ -798,6 +821,50 @@ describe("outreach", () => {
     const draft = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: m.body.data.id } });
     expect(draft.status).toBe("draft");
     expect(draft.lastError).toMatch(/Drools/);
+  });
+
+  it("an email that greets another of the party's contacts can't be approved, and is stopped at send time", async () => {
+    emailOn();
+    const lead = await newLead();
+    const partyId = brandOf(lead).party.id;
+    const rahul = await withContact(lead, "rahul@drools.test");
+    const priya = (await post(`/parties/${partyId}/contacts`, { name: "Priya Shah", role: "PR", email: "priya@drools.test" })).body.data.party.contacts.find((c: O.OutreachContactView) => c.email === "priya@drools.test").id as string;
+    const wrong = await post(`/leads/${lead.id}/messages`, { partyId, contactId: priya, channel: "email", subject: "Your Drools placement on 19 Jan", body: "Hi Rahul,\n\nWe saw your Drools placement on 19 Jan.\n\nKapil" });
+    expect(wrong.status).toBe(201);
+    const refused = await approve(wrong.body.data.id, {}, adminToken);
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.message).toMatch(/greets Rahul Sharma, but it goes to Priya Shah/);
+    // Approved to Rahul; then (an edit that kept a teammate's new recipient) it goes to Priya with "Hi Rahul,".
+    const right = await post(`/leads/${lead.id}/messages`, { partyId, contactId: rahul, channel: "email", subject: "Your Drools placement on 19 Jan", body: "Hi Rahul,\n\nWe saw your Drools placement, and liked it.\n\nKapil" });
+    expect((await approve(right.body.data.id, {}, adminToken)).status).toBe(200);
+    await prisma.outreachMessage.update({ where: { id: right.body.data.id }, data: { contactId: priya, toAddress: "priya@drools.test" } });
+    await runOutreachEmailTick({ now: () => nextWeekdayAt(12) });
+    expect(mails).toHaveLength(0);
+    const back = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: right.body.data.id } });
+    expect(back.status).toBe("draft");
+    expect(back.lastError).toMatch(/greets Rahul Sharma/);
+  });
+
+  it("a correction of a name and a handle in one save notes each message with what it names", async () => {
+    const lead = await newLead({ brandName: "Drool", brandNameVerified: true, brandHandle: "@droolofficial" });
+    const creator = lead.links.find((l) => l.role === "creator")!;
+    const byName = await post(`/leads/${lead.id}/messages`, { partyId: creator.party.id, channel: "instagram_dm", body: "Hi @someactor,\n\nLoved your reel with Drool.\n\nKapil" });
+    const byHandle = await post(`/leads/${lead.id}/messages`, { partyId: creator.party.id, channel: "instagram_dm", body: "Hi @someactor,\n\nLoved your reel with @droolofficial.\n\nKapil" });
+    expect((await patch(`/parties/${brandOf(lead).party.id}`, { displayName: "Drools", igHandle: "@droolsindia" })).status).toBe(200);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: byName.body.data.id } })).lastError).toMatch(/names “Drool”, a name this party no longer has/);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: byHandle.body.data.id } })).lastError).toMatch(/names @droolofficial, a handle this party no longer has/);
+  });
+
+  it("a correction reaches approved messages however many drafts the party's leads hold", async () => {
+    await newLead();
+    const busy = await newLead({ url: "https://www.instagram.com/someactor/reel/BUSY0000001/" });
+    const creator = busy.links.find((l) => l.role === "creator")!;
+    const base = { campaignId: busy.id, partyId: creator.party.id, recipientType: "creator", channel: "instagram_dm", origin: "manual", createdById: salesId };
+    await prisma.outreachMessage.createMany({ data: Array.from({ length: 2050 }, (_, i) => ({ ...base, body: `Draft ${i} about Drools.` })) });
+    // Written after the drafts, as the newest row of the lead.
+    const approved = await prisma.outreachMessage.create({ data: { ...base, status: "approved", approvedAt: new Date(), toHandle: "someactor", body: "Hi @someactor,\n\nLoved your reel with Drools.\n\nKapil" } });
+    expect((await patch(`/parties/${brandOf(busy).party.id}`, { displayName: "Pedigree" })).status).toBe(200);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: approved.id } })).status).toBe("draft");
   });
 
   it("removing a party from a lead takes back approved messages that name it", async () => {

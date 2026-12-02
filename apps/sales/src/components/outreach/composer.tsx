@@ -40,6 +40,9 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
   const [saving, setSaving] = useState(false);
   const typed = useRef(false);
   const request = useRef(0);
+  // The latest values, for a request that comes back after the person did something meanwhile
+  // (picked a variation while the AI was writing): read after the await, not from the click's render.
+  const latest = useRef({ picked: null as VariantView | null, writtenFor: "", resp: null as VariantsResponse | null, respFor: null as string | null });
   /** Who the editor's text was written for: a recipient, a channel and (for an email) a contact. */
   const sel = `${partyId}|${channel}|${channel === "email" ? contactId : ""}`;
   const [writtenFor, setWrittenFor] = useState(sel);
@@ -50,6 +53,7 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
   // ⚠️ Only what was loaded for THIS selection: after a failed request the previous recipient's
   // variations stayed on screen, and picking one saved them for the new one (review, 2026-12-02).
   const cur = resp && respFor === sel ? resp : null;
+  latest.current = { picked, writtenFor, resp, respFor };
 
   // A sensible default recipient: a decision-maker with an address, else the first address. Chosen
   // again only when the party or the channel changes, or the chosen contact is gone: the lead page
@@ -85,13 +89,22 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
     try {
       const r = await apiFetch<VariantsResponse>(`${OUTREACH}/leads/${lead.id}/variants`, { method: "POST", body: JSON.stringify({ partyId, contactId: channel === "email" ? contactId || null : null, channel, ai }) });
       if (mine !== request.current) return;
-      setResp(r.data);
+      const now = latest.current;
+      let data = r.data;
+      // Asking the AI again for the same choice adds to its earlier variations; an answer with none
+      // (the AI busy, or nothing passed the checks) keeps them.
+      if (ai && now.respFor === forSel && now.resp) {
+        const earlier = now.resp.variants.filter((v) => v.origin === "ai" && !data.variants.some((n) => n.body === v.body));
+        if (earlier.length) data = { ...data, variants: [...data.variants, ...earlier] };
+      }
+      setResp(data);
       setRespFor(forSel);
       // Never overwrite what a person has typed (if it was written for another choice, Save waits — see
-      // `stale`), nor a variation they picked for this same choice (a Try again reloads the same list).
-      const pickedHere = picked !== null && writtenFor === forSel;
-      if (!typed.current && !pickedHere && r.data.variants[0] && !ai) use(r.data.variants[0], forSel);
-      if (!r.data.variants.length && !typed.current) {
+      // `stale`), nor a variation they picked for this same choice: a Try again, or a second "Add AI
+      // variations", reloads the same list (review, 2026-12-02).
+      const pickedHere = now.picked !== null && now.writtenFor === forSel;
+      if (!typed.current && !pickedHere && data.variants[0] && !ai) use(data.variants[0], forSel);
+      if (!data.variants.length && !typed.current && !pickedHere) {
         setPicked(null);
         setSubject("");
         setBody("");
@@ -119,8 +132,10 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
       senderName: settings.senderName,
       parties: lead.links.map((l) => ({ name: l.party.displayName, nameVerified: l.party.nameVerified, handle: l.party.igHandle, linkVerified: l.verified, isRecipient: l.party.id === partyId })),
       contactNames: (link?.party.contacts ?? []).map((c) => c.name).filter((n): n is string => Boolean(n)),
+      // An email must greet the contact it goes to, not another one.
+      recipientContactName: channel === "email" ? (link?.party.contacts ?? []).find((c) => c.id === contactId)?.name ?? null : null,
     }),
-    [channel, subject, body, settings, lead.links, lead.url, partyId, link],
+    [channel, subject, body, settings, lead.links, lead.url, partyId, link, contactId],
   );
   // The text checks run here on every keystroke; what only the server knows about the recipient (the
   // do-not-contact list, the address, a recent email, a closed lead) comes with the variations.

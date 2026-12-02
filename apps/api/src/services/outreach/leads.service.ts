@@ -541,14 +541,17 @@ export async function removeLink(leadId: string, linkId: string, actorId: string
   const who = party?.displayName?.trim() || (party?.igHandle ? `@${party.igHandle}` : "a party");
   const note = `This message names ${who}, which was removed from this lead. Read it again before approving.`;
   await prisma.$transaction(async (tx) => {
-    const others = party
-      ? await tx.outreachMessage.findMany({
-          where: { campaignId: leadId, partyId: { not: cur.partyId }, OR: [{ status: { in: ["draft", "approved"] } }, { status: "failed", sentAt: null }] },
-          select: { id: true, subject: true, body: true },
-          take: 2000,
-        })
-      : [];
-    const naming = others.filter((m) => O.namesParty(`${m.subject ?? ""}\n${m.body}`, { name: party?.displayName, handle: party?.igHandle })).map((m) => m.id);
+    // Approved (and failed, unsent) messages and drafts are read separately, so drafts never crowd
+    // the others out of the cap.
+    const sel = { id: true, subject: true, body: true } as const;
+    const where = { campaignId: leadId, partyId: { not: cur.partyId } };
+    const [live, drafts] = party
+      ? await Promise.all([
+          tx.outreachMessage.findMany({ where: { ...where, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] }, select: sel, take: 2000 }),
+          tx.outreachMessage.findMany({ where: { ...where, status: "draft" }, select: sel, orderBy: { updatedAt: "desc" }, take: 2000 }),
+        ])
+      : [[], []];
+    const naming = [...live, ...drafts].filter((m) => O.namesParty(`${m.subject ?? ""}\n${m.body}`, { name: party?.displayName, handle: party?.igHandle })).map((m) => m.id);
     if (naming.length) {
       await tx.outreachMessage.updateMany({ where: { id: { in: naming }, status: "draft" }, data: { lastError: note } });
       await tx.outreachMessage.updateMany({

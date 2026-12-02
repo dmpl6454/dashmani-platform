@@ -370,6 +370,57 @@ describe("outreach: message checks", () => {
     }
   });
 
+  it("a DM's first line is a greeting only up to its first mark: the next sentence is never read as one", () => {
+    const sender = SETTINGS.senderName.split(" ")[0];
+    const dm = (opening: string, contactNames = ["Rahul Sharma"]) =>
+      O.lintMessage({ channel: "instagram_dm", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\n${sender}` }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    for (const opening of [
+      "Rahul from your team asked us to write to this account.", "Rahul suggested we DM you here about the Drools placement.", "Rahul ne bola tha aapko DM karne ko.",
+      "Hi there! Rahul suggested we write to you.", "Hi! Rahul from your marketing team asked us to reach out here.", "Hi, Rahul from your marketing team asked us to reach out here.",
+      "Dear Sir, Rahul from your team asked us to write.", "Hey there, Rahul from the Drools team suggested we write.", "Hi — Rahul from your team asked us to write.",
+      "Good morning! Rahul asked us to write.", "Hello! Rahul at Drools suggested we get in touch.",
+    ]) {
+      expect(dm(opening), opening).toEqual([]);
+    }
+    expect(dm("Happy Diwali from all of us at Digital Sukoon!", ["Happy Singh"])).toEqual([]);
+    expect(dm("Will you be running more campaigns like this one?", ["Will Smith"])).toEqual([]);
+    // A self-introduction, however it is typed (a phone's curly apostrophe too).
+    for (const opening of [`Hi! I’m ${sender} from Digital Sukoon.`, `Hi I’m ${sender} from Digital Sukoon.`, `Hi, it’s ${sender} from Digital Sukoon.`, `Hi my name is ${sender}.`, `Hi, ${sender} from Digital Sukoon here.`, `Namaste! ${sender} from Digital Sukoon.`]) {
+      expect(dm(opening, [`${sender} Khanna`]), opening).toEqual([]);
+    }
+    // Still caught: a name set off right after the greeting, or a first line that is only a name.
+    for (const opening of ["Hi, Rahul!", "Hey there, Rahul!", "Hi! Rahul,", "Hi, Rahul from Drools!", "Rahul", "Rahul ji"]) expect(dm(opening), opening).toEqual(["DM_GREETS_CONTACT"]);
+  });
+
+  it("an email greets the contact it goes to, not another of the party's contacts", () => {
+    const email = (body: string, recipientContactName: string | null) =>
+      O.lintMessage({ channel: "email", subject: "Your Drools placement", body: `${body}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(parties), contactNames: ["Rahul Mehta", "Priya Shah"], recipientContactName }).errors.map((e) => e.code);
+    expect(email("Hi Rahul,", "Priya Shah")).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Dear Mr. Mehta,", "Priya Shah")).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hi Priya,", "Priya Shah")).toEqual([]);
+    expect(email("Hi Rahul and Priya,", "Priya Shah")).toEqual([]);
+    expect(email("Hi Drools Team,", "Priya Shah")).toEqual([]);
+    expect(email("Hi Rahul,", null)).toEqual([]);
+  });
+
+  it("claims: spelled-out, vague and glued time frames are part of the claim too", () => {
+    const day = ["300M+ views a day"];
+    for (const t of [
+      "We can get your reel 300M+ views in two hours.", "300M+ views every two hours", "300M+ views in 2hrs", "300M+ views in 24hrs", "300M+ views in 30min",
+      "300M+ views within hours", "300M+ views in minutes", "300M+ views in a few hours", "300M+ views every few hours", "300M+ views in half an hour",
+      "300M+ views in a couple of hours", "300M+ views overnight",
+    ]) {
+      expect(O.unapprovedClaims(t, day), t).toHaveLength(1);
+    }
+    for (const t of ["300M+ views in one day", "300M+ views every single day", "300M+ views a day"]) expect(O.unapprovedClaims(t, day), t).toEqual([]);
+    expect(O.unapprovedClaims("1M views in a few hours", ["1M views in a couple of hours"])).toEqual([]);
+  });
+
+  it("claims: a year-shaped count after “our” or in a title is still a claim", () => {
+    for (const t of ["Our 2000 followers loved your Drools reel.", "Our 2000 views per day.", "Reach Over 2000 Followers With Us", "The 2000 users who joined"]) expect(O.claimsIn(t), t).toHaveLength(1);
+    for (const t of ["Your 2026 reel views were great.", "Your Holi 2026 reel views were great.", "Since 2019 users have loved us."]) expect(O.claimsIn(t), t).toEqual([]);
+  });
+
   it("claims: a time frame written any way is part of the claim; a number of days that isn't a rate is not", () => {
     const day = ["300M+ views a day"];
     for (const t of [

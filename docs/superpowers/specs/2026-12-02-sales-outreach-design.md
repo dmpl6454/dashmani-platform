@@ -85,7 +85,9 @@ A message may state only what a person has confirmed.
   two-letter name such as "LG" is checked as written), links to another Instagram or Facebook
   post than this campaign's (with or without https://), or, as a DM, greets one of the party's
   contacts (however the greeting is written: "Dear Mr. Rahul,", "Hiii Rahul!", "Hi R. K. Singh,",
-  "Dear Mr. Sharma,"; a self-introduction such as "Hi, this is Kapil" is not a greeting). Removing
+  "Dear Mr. Sharma,"; a self-introduction such as "Hi, this is Kapil" is not a greeting, and the
+  sentence after a greeting, "Hi there! Rahul suggested we write", is not one either), or, as an
+  email, greets another of the party's contacts than the one it goes to. Removing
   a party from a lead, or correcting its name or handle, takes back approved messages that name
   it, and notes the drafts that do, so an approval already on its way is refused.
 - Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
@@ -93,9 +95,10 @@ A message may state only what a person has confirmed.
   ("10M monthly views"). A claim must match an approved one as a whole, time frame included:
   "50 million followers" is not covered by an approved "250 million followers", and "300M+ views
   an hour" is not "300M+ views a day" ("every day" and "daily" read as "a day"). A time frame
-  counts however it is written ("every 2 hours", "hourly", "/wk", "p.d.", "every Sunday", "this
-  month", "per post"); a bare number of days ("365 days a year") is not one. A year is not a
-  count ("your 2026 reel views", "Diwali 2026 fan fest"); "2000 active users" is.
+  counts in the usual spellings ("every 2 hours", "every two hours", "in a few hours", "in 2hrs",
+  "hourly", "/wk", "p.d.", "every Sunday", "this month", "overnight", "per post"); a bare number of
+  days ("365 days a year") is not one. A year is not a count ("your 2026 reel views", "Diwali
+  2026 fan fest"); "2000 active users" and "our 2000 followers" are.
 - A generic opener ("Hope you are doing well") is flagged.
 
 Every check has a code. **Errors** block approval. **Warnings** must each be ticked by the

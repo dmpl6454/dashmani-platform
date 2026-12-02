@@ -38,6 +38,10 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
   // was removed meanwhile can't make every Save fail (review, 2026-12-02).
   const [base, setBase] = useState(() => formOf(m));
   const [clash, setClash] = useState<string | null>(null);
+  // What the last Save stored, until the page's refresh brings that version: Edit reopens it, and the
+  // card shows it, instead of the text from before the save (review, 2026-12-02).
+  const [saved, setSaved] = useState<{ form: ReturnType<typeof formOf>; version: string } | null>(null);
+  const pending = saved && Date.parse(saved.version) > Date.parse(m.updatedAt) ? saved : null;
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState<{ note: string; outcome: ReplyOutcome; repliedOn: string; optOut: boolean }>({ note: "", outcome: "interested", repliedOn: todayIST(), optOut: false });
 
@@ -49,6 +53,7 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
     if (version.current === m.updatedAt) return;
     version.current = m.updatedAt;
     setAck(seedAck(m));
+    if (saved && Date.parse(m.updatedAt) >= Date.parse(saved.version)) setSaved(null);
     const next = formOf(m);
     if (!editing) {
       setDraft(next);
@@ -56,7 +61,8 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
       return;
     }
     // Being edited: a field the person left alone follows the new version; one they changed stays
-    // theirs, and they are told when the new version changed it too.
+    // theirs, and they are told when the new version changed it too. A version that holds what they
+    // typed (their own save, whose answer was lost) is no clash.
     const nextDraft = { ...draft };
     const nextBase = { ...base };
     const both: string[] = [];
@@ -64,11 +70,19 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
       if (draft[k] === base[k]) {
         nextDraft[k] = next[k];
         nextBase[k] = next[k];
-      } else if (next[k] !== base[k]) both.push(k === "body" ? "text" : k === "contactId" ? "recipient" : "subject");
+      } else if (next[k] === draft[k]) nextBase[k] = next[k];
+      else if (next[k] !== base[k]) both.push(k === "body" ? "text" : k === "contactId" ? "recipient" : "subject");
     }
     setDraft(nextDraft);
     setBase(nextBase);
-    if (both.length) setClash(`Someone else changed the ${both.join(" and ")} while you were editing. Saving replaces their change with yours.`);
+    const notes: string[] = [];
+    if (both.length) notes.push(`Someone else changed the ${both.join(" and ")} while you were editing. Saving replaces their change with yours.`);
+    // ⚠️ A recipient changed by someone else while the person rewrites the text: say so, or the
+    // saved email would greet one contact and go to another (review, 2026-12-02).
+    if (draft.contactId === base.contactId && next.contactId !== base.contactId && (draft.body !== base.body || draft.subject !== base.subject)) {
+      notes.push(`Someone else changed who it goes to: ${m.contactName ?? "nobody yet"}. Check the greeting before saving.`);
+    }
+    if (notes.length) setClash(notes.join(" "));
   }, [m.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isEmail = m.channel === "email";
@@ -89,7 +103,7 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
     return out;
   };
   const startEdit = () => {
-    const now = formOf(m);
+    const now = pending?.form ?? formOf(m);
     setDraft(now);
     setBase(now);
     setClash(null);
@@ -110,7 +124,8 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
     setErr(null);
     setNote(null);
     try {
-      await apiFetch(`${OUTREACH}/messages/${m.id}${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      const r = await apiFetch<OutreachMessageView>(`${OUTREACH}/messages/${m.id}${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      if (key === "save" && r?.data?.updatedAt) setSaved({ form: formOf(r.data), version: r.data.updatedAt });
       if (after) setNote(after);
       setEditing(false);
       setReplying(false);
@@ -172,8 +187,8 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
         </div>
       ) : (
         <>
-          {isEmail && <p className="text-sm mb-2"><span className="text-ink-3">Subject:</span> <b className="break-words">{m.subject || "—"}</b></p>}
-          <pre className="card-inset p-3 text-[13px] leading-relaxed whitespace-pre-wrap break-words font-sans">{m.body}</pre>
+          {isEmail && <p className="text-sm mb-2"><span className="text-ink-3">Subject:</span> <b className="break-words">{(pending ? pending.form.subject : m.subject) || "—"}</b></p>}
+          <pre className="card-inset p-3 text-[13px] leading-relaxed whitespace-pre-wrap break-words font-sans">{pending ? pending.form.body : m.body}</pre>
         </>
       )}
 

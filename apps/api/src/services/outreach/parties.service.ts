@@ -257,52 +257,49 @@ export async function updateParty(id: string, input: PartyPatch, actorId: string
     notes.push(input.doNotContact ? "marked do-not-contact" : "do-not-contact lifted");
   } else if (input.doNotContactReason !== undefined && cur.doNotContact) data.doNotContactReason = input.doNotContactReason ?? null;
 
-  // ⚠️ Approved messages that NAME the old handle or the old name (to this party or to anyone else in
-  // its campaigns) would go out naming an account or a name a person just corrected. They go back
-  // to be read again (the sender and the card also stop any that a new warning catches later).
+  // ⚠️ Messages that NAME the old handle or the old name (to this party or to anyone else in its
+  // campaigns) would go out naming an account or a name a person just corrected: approved ones go
+  // back to a draft, drafts get a note. ⚠️ They are chosen INSIDE the transaction, after the party is
+  // changed, and drafts are touched too (the note moves `updatedAt`): an approval that was in flight
+  // either committed first (and is taken back here) or finds its draft changed (409 MESSAGE_CHANGED).
+  // Chosen from a read made before the transaction, a draft approved in between went out naming the
+  // old name (review, 2026-12-02).
   const oldName = cur.displayName?.trim() ?? "";
   // Two-letter names count: the checks treat "LG" as a name too.
   const renamed = data.displayName !== undefined && oldName.length >= 2;
   const oldHandle = handleChanged ? cur.igHandle : null;
-  let namingOld: string[] = [];
-  if (renamed || oldHandle) {
-    const leadIds = (await prisma.outreachCampaignParty.findMany({ where: { partyId: id }, select: { campaignId: true } })).map((l) => l.campaignId);
-    const live = leadIds.length
-      ? await prisma.outreachMessage.findMany({ where: { campaignId: { in: leadIds }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] }, select: { id: true, subject: true, body: true }, take: 2000 })
-      : [];
-    namingOld = live
-      .filter((m) => {
-        const text = `${m.subject ?? ""}\n${m.body}`;
-        return O.namesParty(text, { name: renamed ? oldName : null, handle: oldHandle });
-      })
-      .map((m) => m.id);
-  }
 
   if (Object.keys(data).length) {
-    const ops: Prisma.PrismaPromise<unknown>[] = [prisma.outreachParty.update({ where: { id }, data })];
-    if (handleChanged) {
-      // A DM goes to the party's ACCOUNT. Drafts follow the new handle; an approved DM still points
-      // at the old account (and its text may name it), so it goes back to be read again.
-      const toHandle = input.igHandle ?? null;
-      ops.push(
-        prisma.outreachMessage.updateMany({ where: { partyId: id, channel: "instagram_dm", status: "draft" }, data: { toHandle } }),
-        prisma.outreachMessage.updateMany({
-          where: { partyId: id, channel: "instagram_dm", status: { in: ["approved", "failed"] } },
-          data: { status: "draft", toHandle, approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: "The party's Instagram handle changed, so it went back to a draft. Read it again before approving." },
-        }),
-      );
-    }
-    if (namingOld.length) {
-      const what = oldHandle ? `@${oldHandle}, a handle this party no longer has` : `“${oldName}”, a name this party no longer has`;
-      ops.push(
-        prisma.outreachMessage.updateMany({
-          where: { id: { in: namingOld }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
-          data: { status: "draft", approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: `This message names ${what}, so it went back to a draft. Read it again before approving.` },
-        }),
-      );
-    }
     try {
-      await prisma.$transaction(ops);
+      await prisma.$transaction(async (tx) => {
+        await tx.outreachParty.update({ where: { id }, data });
+        if (handleChanged) {
+          // A DM goes to the party's ACCOUNT. Drafts follow the new handle; an approved DM still points
+          // at the old account (and its text may name it), so it goes back to be read again.
+          const toHandle = input.igHandle ?? null;
+          await tx.outreachMessage.updateMany({ where: { partyId: id, channel: "instagram_dm", status: "draft" }, data: { toHandle } });
+          await tx.outreachMessage.updateMany({
+            where: { partyId: id, channel: "instagram_dm", status: { in: ["approved", "failed"] } },
+            data: { status: "draft", toHandle, approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: "The party's Instagram handle changed, so it went back to a draft. Read it again before approving." },
+          });
+        }
+        if (renamed || oldHandle) {
+          const leadIds = (await tx.outreachCampaignParty.findMany({ where: { partyId: id }, select: { campaignId: true } })).map((l) => l.campaignId);
+          const live = leadIds.length
+            ? await tx.outreachMessage.findMany({ where: { campaignId: { in: leadIds }, OR: [{ status: { in: ["draft", "approved"] } }, { status: "failed", sentAt: null }] }, select: { id: true, subject: true, body: true }, take: 2000 })
+            : [];
+          const naming = live.filter((m) => O.namesParty(`${m.subject ?? ""}\n${m.body}`, { name: renamed ? oldName : null, handle: oldHandle })).map((m) => m.id);
+          if (naming.length) {
+            const what = oldHandle ? `@${oldHandle}, a handle this party no longer has` : `“${oldName}”, a name this party no longer has`;
+            // Drafts first: the note moves their `updatedAt`, so an approval waiting on the row finds it changed.
+            await tx.outreachMessage.updateMany({ where: { id: { in: naming }, status: "draft" }, data: { lastError: `This message names ${what}. Read it again before approving.` } });
+            await tx.outreachMessage.updateMany({
+              where: { id: { in: naming }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
+              data: { status: "draft", approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: `This message names ${what}, so it went back to a draft. Read it again before approving.` },
+            });
+          }
+        }
+      });
     } catch (e) {
       if (isUnique(e)) throw new AppError(409, "HANDLE_TAKEN", "That Instagram handle already belongs to another party");
       throw e;

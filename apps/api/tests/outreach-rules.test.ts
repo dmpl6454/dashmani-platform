@@ -118,6 +118,19 @@ describe("outreach: classifier wording", () => {
     expect(O.classifyCampaign({ caption: "A paid partnership with @drools" }).classification).toBe("likely_paid");
   });
 
+  it("“not just” and “not only” confirm the partnership, they don't deny it", () => {
+    for (const caption of [
+      "Not just a collaboration with @droolsindia, it's family 💛",
+      "This is not just a paid partnership with @droolsindia, it's a promise",
+      "Not just sponsored by @droolsindia — we genuinely love them!",
+      "This isn't just a collab with @droolsindia",
+      "Not only a brand ambassador, part of the @droolsindia family now",
+    ]) {
+      expect(O.classifyCampaign({ caption }).classification).toBe("likely_paid");
+    }
+    expect(O.classifyCampaign({ caption: "Not even a paid partnership with @droolsindia, I just love them" }).classification).not.toBe("likely_paid");
+  });
+
   it("a negated or casual phrase is not a paid signal", () => {
     expect(O.classifyCampaign({ caption: "Not sponsored by anyone, I just love this chai" }).classification).not.toBe("likely_paid");
     expect(O.classifyCampaign({ caption: "Non-sponsored by choice. Morning chai." }).classification).not.toBe("likely_paid");
@@ -328,6 +341,63 @@ describe("outreach: message checks", () => {
       expect(O.unapprovedClaims(t, approved)).toEqual([]);
     }
     for (const t of ["Your 2026 Instagram audience loved it.", "Your 2026 reel views were great."]) expect(O.claimsIn(t)).toEqual([]);
+  });
+
+  it("a DM that greets a contact is caught however the greeting is written", () => {
+    const dm = (body: string, contactNames = ["Rahul Sharma"]) => O.lintMessage({ channel: "instagram_dm", body }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    for (const opening of [
+      "Dear Mr. Rahul,", "Hi Dr. Rahul,", "Hello Mr. Rahul Sharma,", "Dear Mr. Sharma,", "Hi, Rahul!", "Hello, Rahul,", "Hey, Rahul!", "Good morning, Rahul!",
+      "Hi! Rahul,", "Hey there, Rahul!", "Hi — Rahul,", "Hi… Rahul,", "Hiii Rahul!", "Helloo Rahul!", "Hlo Rahul ji!", "Hi,Rahul", "Namaste Rahul ji 🙏", "Rahul! Loved the Drools placement.",
+    ]) {
+      expect(dm(`${opening}\n\nWe saw your Drools placement.\n\nKapil`), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    // The product's own greeting, for a contact whose name starts with initials.
+    for (const contact of ["R. K. Singh", "A. Rahman", "J.P. Dutta"]) {
+      const body = O.renderTemplate(tpl("brand-placement"), O.resolveVariables(facts({ recipient: { ...facts().recipient, contactName: contact } }))).body;
+      expect(dm(body, [contact]), contact).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    // A contact who shares the sender's first name is still a contact.
+    const sender = SETTINGS.senderName.split(" ")[0];
+    expect(dm(`Hi ${sender},\n\nWe saw your Drools placement.\n\n${sender}`, [`${sender} Khanna`])).toEqual(["DM_GREETS_CONTACT"]);
+    expect(dm(`Hey ${sender}! Loved the Drools placement. ${sender}`, [`${sender} Khanna`])).toEqual(["DM_GREETS_CONTACT"]);
+    // What is not a greeting to a contact: the team, a name later in the line, the sender introducing themself.
+    for (const opening of [
+      "Hi Drools Team, Rahul from your team asked us to write.", "Hi team! Rahul suggested we write to you.", `Hi, this is ${sender} from Digital Sukoon.`,
+      `Hi! I'm ${sender} from Digital Sukoon.`, `${sender} here from Digital Sukoon.`, `Hi, ${sender} here — loved the Drools placement.`, `${sender} this side, from Digital Sukoon.`,
+      "Hello from Digital Sukoon! Rahul's reel was great.", "Hi Drools Team 👋",
+    ]) {
+      expect(dm(`${opening}\n\nWe saw your Drools placement.\n\n${sender}`, ["Rahul Sharma", `${sender} Khanna`]), opening).toEqual([]);
+    }
+  });
+
+  it("claims: a time frame written any way is part of the claim; a number of days that isn't a rate is not", () => {
+    const day = ["300M+ views a day"];
+    for (const t of [
+      "We get 300M+ views every 2 hours.", "300M+ views every 6 hrs", "300M+ views per 60 minutes", "We get 300M+ hourly views.", "300M+ views per post", "300M+ views/campaign",
+      "300M+ views every Sunday", "300M+ views in just 2 hours", "300M+ views in the last 30 days", "300M+ views this month", "300M+ views in the past week",
+    ]) {
+      expect(O.unapprovedClaims(t, day), t).toHaveLength(1);
+    }
+    const month = ["210 million views a month"];
+    for (const t of ["210 million views/wk", "210 million views a wk", "210 million views per wk", "210 million views/d", "210 million views p.d.", "210 million views/h"]) {
+      expect(O.unapprovedClaims(t, month), t).toHaveLength(1);
+    }
+    for (const t of ["210 million views/mo", "210 million views per mth", "210 million views monthly", "210 million views p.m.", "210 million views every month"]) {
+      expect(O.unapprovedClaims(t, month), t).toEqual([]);
+    }
+    // "365 days a year", "24 hours a day", "3 years running" say how steady it is, not a different rate.
+    expect(O.unapprovedClaims("We serve 300M+ views 365 days a year.", day)).toEqual([]);
+    expect(O.unapprovedClaims("Our pages deliver 300M+ views 24 hours a day.", day)).toEqual([]);
+    expect(O.unapprovedClaims("Our pages have had 2 crore+ followers 3 years running.", ["2 crore+ followers"])).toEqual([]);
+  });
+
+  it("claims: a year is not a count, a count that looks like a year still is", () => {
+    for (const t of ["Loved your Diwali 2026 fan fest with @droolsindia.", "Congrats on the 2026 user meet!", "Your 2025 play-offs campaign was great.", "Saw your 2026 reader survey.", "In 2025 users grew 3x.", "Your Holi 2026 reel views were great."]) {
+      expect(O.claimsIn(t), t).toEqual([]);
+    }
+    expect(O.claimsIn("We reached 2000 active users in a week.")).toEqual(["2000 active users in a week"]);
+    expect(O.claimsIn("Our app crossed 1999 daily users.")).toEqual(["1999 daily users"]);
+    expect(O.claimsIn("Reached 2025 unique visitors last month.")).toEqual(["2025 unique visitors last month"]);
   });
 
   it("a stray brace is caught in a template and in a message", () => {

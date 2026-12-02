@@ -454,8 +454,10 @@ describe("outreach", () => {
     const bView = ((await get(`/leads/${lead.id}`)).body.data as O.OutreachLead).messages.find((m) => m.id === b.id)!;
     expect(bView.lint.warnings.map((w) => w.code)).toContain("RECENTLY_CONTACTED");
     expect((await post(`/messages/${b.id}/approve`, { seen: bView.updatedAt, ack: bView.lint.warnings.map(O.warningKey) }, adminToken)).status).toBe(200);
-    // The sender's clock here is a test noon: the re-approval happened after that email went out.
-    await prisma.outreachMessage.update({ where: { id: b.id }, data: { approvedAt: new Date(noon.getTime() + 6 * 60_000) } });
+    // The sender's clock here is a test noon: the re-approval (and its check) happened after that email went out.
+    const reApproved = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: b.id }, select: { ackWarnings: true } });
+    const later = new Date(noon.getTime() + 6 * 60_000);
+    await prisma.outreachMessage.update({ where: { id: b.id }, data: { approvedAt: later, ackWarnings: { ...(reApproved.ackWarnings as object), checkedAt: later.toISOString() } } });
     expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 10 * 60_000) })).sent).toBe(1);
     expect(mails).toHaveLength(2);
   });
@@ -651,6 +653,43 @@ describe("outreach", () => {
     expect((await runOutreachEmailTick({ now: () => new Date(noon.getTime() + (10 + 4 * 61) * 60_000) })).sent).toBe(1);
   });
 
+  it("during a block, the same email refused again is that email's problem: it fails instead of waiting for ever", async () => {
+    emailOn();
+    const ids: string[] = [];
+    for (const [i, url] of ["ONE00000001", "TWO00000001", "THR00000001"].entries()) {
+      ids.push((await approvedEmail(`p${i}@x${i}.test`, { url: `https://www.instagram.com/reel/${url}/` })).messageId);
+    }
+    const noon = nextWeekdayAt(12);
+    mailMode = "content";
+    for (let i = 0; i < 3; i++) await runOutreachEmailTick({ now: () => new Date(noon.getTime() + i * 5 * 60_000) });
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: ids[2] } })).status).toBe("approved");
+    // An hour later it is the only email left and it is refused again: nothing else was refused in
+    // between, so it is not the mailbox. It fails, and sending is not paused again.
+    const r = await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 71 * 60_000) });
+    expect(r.hold).toBeNull();
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: ids[2] } })).status).toBe("failed");
+  });
+
+  it("a block that lasts a day stops holding emails back: refused emails fail, so they show under Failed", async () => {
+    emailOn();
+    const settings = (await get("/settings")).body.data.settings as O.OutreachSettings;
+    expect((await put("/settings", { ...settings, email: { ...settings.email, sendDays: [0, 1, 2, 3, 4, 5, 6], windowStart: "00:00", windowEnd: "23:59" } }, adminToken)).status).toBe(200);
+    const ids: string[] = [];
+    for (const [i, url] of ["ONE00000001", "TWO00000001", "THR00000001", "FOU00000001"].entries()) {
+      ids.push((await approvedEmail(`p${i}@x${i}.test`, { url: `https://www.instagram.com/reel/${url}/` })).messageId);
+    }
+    const noon = nextWeekdayAt(12);
+    mailMode = "content";
+    for (let i = 0; i < 3; i++) await runOutreachEmailTick({ now: () => new Date(noon.getTime() + i * 5 * 60_000) });
+    // The two left take turns: refused, back to waiting, an hour's pause.
+    for (let h = 1; h <= 12; h++) await runOutreachEmailTick({ now: () => new Date(noon.getTime() + (10 + h * 61) * 60_000) });
+    const status = async () => (await prisma.outreachMessage.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } })).sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)).map((m) => m.status);
+    expect(await status()).toEqual(["failed", "failed", "approved", "approved"]);
+    // A day after the block began, they stop waiting.
+    for (let h = 13; h <= 26; h++) await runOutreachEmailTick({ now: () => new Date(noon.getTime() + (10 + h * 61) * 60_000) });
+    expect(await status()).toEqual(["failed", "failed", "failed", "failed"]);
+  });
+
   /** Another lead (another brand) with a contact at `email` and a draft email to it. */
   async function draftTo(email: string, brand: string, reel: string): Promise<{ lead: O.OutreachLead; messageId: string }> {
     const lead = await newLead({ url: `https://www.instagram.com/someactor/reel/${reel}/`, brandName: brand, brandHandle: `@${brand.toLowerCase()}india` });
@@ -706,6 +745,59 @@ describe("outreach", () => {
     expect(back.lastError).toMatch(/already got an email/);
     // A draft holds no ticks: the next approver ticks the warnings again.
     expect(back.ackWarnings).toBeNull();
+  });
+
+  it("an approval covers only what its check saw: an email approved while it was being checked still stops it", async () => {
+    emailOn();
+    const z = await approvedEmail("info@agency.test");
+    const yesterday = new Date(Date.now() - 86_400_000);
+    await prisma.outreachMessage.update({ where: { id: z.messageId }, data: { approvedAt: yesterday, nextAttemptAt: yesterday } });
+    const p = await draftTo("info@agency.test", "Pedigree", "PPP00000001");
+    const ack = await warningsOf(p.lead.id, p.messageId);
+    expect(ack.some((k) => k.startsWith("ALREADY_QUEUED:"))).toBe(true);
+    expect((await approve(p.messageId, { ack }, adminToken)).status).toBe(200);
+    await prisma.outreachMessage.update({ where: { id: z.messageId }, data: { status: "cancelled" } });
+    // W was approved by someone else after P's check read the queue but a moment before P's approval
+    // was written, so its approval time is earlier than P's, and it went out first.
+    const w = await draftTo("info@agency.test", "Whiskas", "WWW00000001");
+    const pRow = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: p.messageId } });
+    await prisma.outreachMessage.update({ where: { id: w.messageId }, data: { status: "sent", sentAt: new Date(), approvedAt: new Date(pRow.approvedAt!.getTime() - 1) } });
+    await runOutreachEmailTick({ now: () => nextWeekdayAt(12) });
+    expect(mails).toHaveLength(0);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: p.messageId } })).status).toBe("draft");
+  });
+
+  it("an approval that ticked an earlier email still stops for one sent while it was being checked", async () => {
+    emailOn();
+    const y = await approvedEmail("info@agency.test");
+    await prisma.outreachMessage.update({ where: { id: y.messageId }, data: { status: "sent", sentAt: new Date(Date.now() - 86_400_000) } });
+    const p = await draftTo("info@agency.test", "Pedigree", "PPP00000001");
+    const ack = await warningsOf(p.lead.id, p.messageId);
+    expect(ack.some((k) => k.startsWith("RECENTLY_CONTACTED:"))).toBe(true);
+    expect((await approve(p.messageId, { ack }, adminToken)).status).toBe(200);
+    // W went out after P's check read the sent emails, a moment before P's approval was written.
+    const w = await draftTo("info@agency.test", "Whiskas", "WWW00000001");
+    const pRow = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: p.messageId } });
+    await prisma.outreachMessage.update({ where: { id: w.messageId }, data: { status: "sent", sentAt: new Date(pRow.approvedAt!.getTime() - 1) } });
+    await runOutreachEmailTick({ now: () => nextWeekdayAt(12) });
+    expect(mails).toHaveLength(0);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: p.messageId } })).status).toBe("draft");
+  });
+
+  it("renaming a party stops an approval of a draft that still uses the old name", async () => {
+    const lead = await newLead();
+    const creator = lead.links.find((l) => l.role === "creator")!;
+    const m = await post(`/leads/${lead.id}/messages`, { partyId: creator.party.id, channel: "instagram_dm", body: "Hi @someactor,\n\nLoved your reel with Drools.\n\nKapil" });
+    expect(m.status).toBe(201);
+    // The approver has the draft open; meanwhile a teammate corrects the brand's name.
+    const seen = await seenOf(m.body.data.id);
+    expect((await patch(`/parties/${brandOf(lead).party.id}`, { displayName: "Pedigree" })).status).toBe(200);
+    const ack = await warningsOf(lead.id, m.body.data.id);
+    const r = await post(`/messages/${m.body.data.id}/approve`, { seen, ack }, adminToken);
+    expect(r.status).toBe(409);
+    const draft = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: m.body.data.id } });
+    expect(draft.status).toBe("draft");
+    expect(draft.lastError).toMatch(/Drools/);
   });
 
   it("removing a party from a lead takes back approved messages that name it", async () => {

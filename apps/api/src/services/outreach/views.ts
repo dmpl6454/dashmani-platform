@@ -170,10 +170,19 @@ export function messageChecks(m: { channel: string; subject: string | null; body
 const EMPTY: O.LintResult = { errors: [], warnings: [] };
 
 /** The warning keys ticked at approval (stored as JSON). */
-export function ackedOf(raw: unknown): string[] {
+/**
+ * What an approval recorded: the warnings ticked, and when its checks READ the queue and the sent
+ * emails (`checkedAt`). Stored as `{ keys, checkedAt }`; an older plain list of keys still reads.
+ */
+function ackRecord(raw: unknown): { keys: string[]; checkedAt: Date | null } {
   const v = typeof raw === "string" ? (() => { try { return JSON.parse(raw) as unknown; } catch { return null; } })() : raw;
-  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  const list = Array.isArray(v) ? v : v && typeof v === "object" && Array.isArray((v as { keys?: unknown }).keys) ? (v as { keys: unknown[] }).keys : [];
+  const at = v && typeof v === "object" && !Array.isArray(v) ? (v as { checkedAt?: unknown }).checkedAt : null;
+  const checkedAt = typeof at === "string" && !Number.isNaN(Date.parse(at)) ? new Date(at) : null;
+  return { keys: list.filter((x): x is string => typeof x === "string"), checkedAt };
 }
+export const ackedOf = (raw: unknown): string[] => ackRecord(raw).keys;
+export const ackCheckedAt = (raw: unknown): Date | null => ackRecord(raw).checkedAt;
 /** Statuses whose checks still matter (a sent or cancelled message is history). */
 const LIVE = new Set(["draft", "approved", "failed"]);
 

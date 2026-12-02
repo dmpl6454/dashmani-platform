@@ -225,6 +225,8 @@ interface Loaded {
   lead: LeadRow;
   settings: O.OutreachSettings;
   checks: O.LintResult;
+  /** When the checks read the queue and the sent emails to this address. */
+  checkedAt: Date;
 }
 
 async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
@@ -236,6 +238,9 @@ async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
   const link = lead.links.find((l) => l.partyId === msg.partyId);
   if (!link) throw new AppError(409, "PARTY_GONE", "This message's party is no longer part of the lead");
   const contact = msg.contactId ? link.party.contacts.find((c) => c.id === msg.contactId) ?? null : null;
+  // Taken BEFORE the queue and the sent emails are read: an approval covers exactly what was there
+  // then (the sender compares every other email to this instant, not to when the approval was written).
+  const checkedAt = new Date();
   const [recent, queued] = await Promise.all([recentlySent([msg.toAddress], settings.email.repeatDays), msg.channel === "email" ? queuedTo([msg.toAddress]) : new Map<string, Array<{ id: string; approvedAt: Date }>>()]);
   const last = msg.toAddress ? recent.get(msg.toAddress)?.find((r) => r.id !== msg.id)?.sentAt ?? null : null;
   const checks = messageChecks(msg, lintContext(linkLikes(lead), msg.partyId, settings, lead.url, link.party.contacts.map((c) => c.name)), {
@@ -248,7 +253,7 @@ async function load(id: string, suppress?: SuppressionIndex): Promise<Loaded> {
     repeatDays: settings.email.repeatDays,
     alsoQueued: msg.toAddress ? (queued.get(msg.toAddress) ?? []).filter((q) => q.id !== msg.id).map((q) => q.approvedAt) : [],
   });
-  return { msg, lead, settings, checks };
+  return { msg, lead, settings, checks, checkedAt };
 }
 
 /** The reason a message can't be approved right now, or null. `ack` = warning codes the approver has read. */
@@ -281,8 +286,10 @@ async function approveLoaded(l: Loaded, ack: readonly string[], seen: string, ac
       // sentAt is cleared: a failed email sent again by an approver (after checking the Sent folder) starts over.
       status: "approved", approvedById: actorId, approvedAt: now, attempts: 0, nextAttemptAt: now, lockedUntil: null, lastError: null, sentAt: null,
       // Each warning ticked, by its code AND its words: a text warning that isn't in this list at send
-      // time appeared after approval, and stops the message (the sender, the approved card).
-      ackWarnings: [...new Set(l.checks.warnings.map(O.warningKey))] as unknown as Prisma.InputJsonValue,
+      // time appeared after approval, and stops the message (the sender, the approved card). And when
+      // the checks read the queue: an email approved or sent after that was not shown to the approver
+      // (review, 2026-12-02: `approvedAt` is written after the read, so it covered emails approved in between).
+      ackWarnings: { keys: [...new Set(l.checks.warnings.map(O.warningKey))], checkedAt: l.checkedAt.toISOString() } as unknown as Prisma.InputJsonValue,
     },
   });
   if (!done.count) throw new AppError(409, "MESSAGE_CHANGED", CHANGED);

@@ -380,48 +380,105 @@ export function genericOpener(body: string): string | null {
 }
 
 // A size ("300M+", "1 million", "25,000"), up to two words that describe the audience ("monthly",
-// "organic"), what it counts, and the time frame when one is given ("a day", "in an hour",
-// "per hr", "/hour", "daily"): the time frame is part of the claim, so "300M+ views an hour" is not
-// the approved "300M+ views a day" (review, 2026-12-02). Every part is a bounded alternation.
+// "organic"), what it counts, and the time frame when one is given: the time frame is part of the
+// claim, so "300M+ views an hour" is not the approved "300M+ views a day" (review, 2026-12-02).
+// Every part is a bounded alternation.
 const CLAIM_SIZE = "\\d[\\d,.]{0,12}\\s?(?:\\+|k|m|b|mn|bn|cr|million|billion|lakhs?|crores?)?\\+?";
-const CLAIM_QUALIFIER = "monthly|daily|weekly|yearly|annual|organic|unique|total|active|engaged|combined|average|avg|loyal|real|genuine|verified|potential|estimated|video|reel|reels|story|page|network|social|instagram|youtube|facebook|plus";
+const CLAIM_QUALIFIER = "monthly|daily|weekly|yearly|hourly|annual|organic|unique|total|active|engaged|combined|average|avg|loyal|real|genuine|verified|potential|estimated|video|reel|reels|story|page|network|social|instagram|youtube|facebook|plus";
 // Plurals and "-ship" forms are listed: the word must end where the list ends ("audiences" once matched nothing).
 const CLAIM_AUDIENCE = "views?|viewers?|viewership|followers?|reach|impressions?|audiences?|subscribers?|people|users?|fans?|readers?|readership|listeners?|visitors?|downloads?|streams?|plays?";
-const CLAIM_UNIT = "seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|fortnights?|quarters?";
+const CLAIM_UNIT = "seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|mths?|years?|yrs?|fortnights?|quarters?|annum|decades?";
+const CLAIM_WEEKDAY = "(?:mon|tues|wednes|thurs|fri|satur|sun)days?|weekends?|weekdays?";
+/** What a rate can be "per" besides time: "300M+ views per post" is a claim of its own. */
+const CLAIM_RATE_NOUN = "posts?|reels?|videos?|stor(?:y|ies)|campaigns?|pages?|creators?|influencers?|brands?|accounts?|uploads?|collabs?|collaborations?|briefs?|launch(?:es)?|events?|shoots?|clients?|placements?|episodes?|shows?|songs?|trailers?|releases?|platforms?|channels?|drops?";
+const CLAIM_N = "\\d{1,4}";
+const CLAIM_HEDGE = "just|only|under|about|around|nearly|almost|roughly|less\\s{1,2}than|more\\s{1,2}than|over";
+// ⚠️ A bare number of days is NOT a time frame: "300M+ views 365 days a year" and "24 hours a day"
+// say how steady it is. A number counts only after in / within / per / every / this / last …
+// (review, 2026-12-02: "365 days" turned the approved claim into an unapproved one).
 const CLAIM_FRAME =
-  `\\s{0,2}/\\s{0,2}(?:${CLAIM_UNIT})\\b` +
-  `|\\s{1,2}(?:(?:in|within|over)\\s{1,2})?(?:a|an|one|per|every|each|\\d{1,4})\\s{1,2}(?:${CLAIM_UNIT})\\b` +
-  `|\\s{1,2}(?:daily|weekly|monthly|yearly|hourly|annually)\\b`;
+  `\\s{0,2}/\\s{0,2}(?:${CLAIM_UNIT}|d|h|w|y|${CLAIM_RATE_NOUN})\\b` + //                                  /day, /wk, /d, /post
+  `|\\s{1,2}(?:per|every|each)\\s{1,2}(?:${CLAIM_N}\\s{1,2})?(?:${CLAIM_UNIT}|${CLAIM_WEEKDAY}|${CLAIM_RATE_NOUN})\\b` + // per day, every 2 hours, each Sunday, per post
+  `|\\s{1,2}(?:in|within|over|under)\\s{1,2}(?:(?:${CLAIM_HEDGE})\\s{1,2})?(?:a|an|one|${CLAIM_N})\\s{1,2}(?:${CLAIM_UNIT})\\b` + // in 2 hours, in just 24 hours
+  `|\\s{1,2}(?:in|over|during)\\s{1,2}the\\s{1,2}(?:last|past|first|next)\\s{1,2}(?:${CLAIM_N}\\s{1,2})?(?:${CLAIM_UNIT})\\b` + // in the last 30 days
+  `|\\s{1,2}(?:a|an|one)\\s{1,2}(?:${CLAIM_UNIT})\\b` + //                                                    a day, an hour
+  `|\\s{1,2}(?:this|last|past|next)\\s{1,2}(?:${CLAIM_N}\\s{1,2})?(?:${CLAIM_UNIT})\\b` + //                     this month, last 30 days
+  `|\\s{1,2}(?:daily|weekly|monthly|yearly|hourly|annually|nightly|everyday)\\b` + //                             daily
+  `|\\s{1,2}p\\.\\s?[dwma]\\.`; //                                                                                    p.d., p.m.
 const CLAIM = new RegExp(`(${CLAIM_SIZE})\\s{0,2}((?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,2})(${CLAIM_AUDIENCE})\\b(${CLAIM_FRAME})?`, "gi");
+
+/** A size that is a year ("2026"), not a count. */
+const YEAR_SIZE = /^(?:19|20)\d\d$/;
+/** The audience word in the singular is a describing word after a year: "2026 fan fest", "2025 user meet". */
+const SINGULAR_AUDIENCE = new Set(["view", "viewer", "follower", "impression", "audience", "subscriber", "user", "fan", "reader", "listener", "visitor", "download", "stream", "play"]);
+/** Words before a year that make it a date: "your 2026 reel views", "in 2025 users grew". */
+const YEAR_LEAD = new Set(["your", "our", "their", "his", "her", "its", "my", "the", "this", "that", "in", "since", "during", "until", "till", "by", "before", "after", "through", "from", "last", "next"]);
+
+/** The word right before `at` ("Diwali" in "Loved your Diwali 2026 fan fest"), and whether it starts a sentence. */
+function wordBefore(text: string, at: number): { word: string; sentenceStart: boolean } {
+  let end = at;
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+  let start = end;
+  while (start > 0 && end - start < 24 && /[A-Za-z']/.test(text[start - 1])) start--;
+  let gap = start;
+  while (gap > 0 && /\s/.test(text[gap - 1])) gap--;
+  const sentenceStart = gap === 0 || /[.!?:]/.test(text[gap - 1]) || text.slice(gap, start).includes("\n");
+  return { word: text.slice(start, end), sentenceStart };
+}
 
 /** Audience / performance claims in a text: a size and what it counts (with its time frame). */
 export function claimsIn(textIn: string): string[] {
+  const text = textIn.slice(0, 8000);
   const out: string[] = [];
-  for (const m of textIn.slice(0, 8000).matchAll(CLAIM)) {
-    const size = m[1];
+  for (const m of text.matchAll(CLAIM)) {
+    const size = m[1].trim();
     const digits = size.replace(/\D/g, "").length;
     // "+", "k", "M", "million", "crore": a size word makes it a claim; a bare number needs 4 digits.
     const sized = /[^\d,.\s]/.test(size);
-    // A year followed by describing words ("your 2026 Instagram audience") is not a claim.
-    if (!sized && m[2].trim() && /^(?:19|20)\d\d\s?$/.test(size)) continue;
+    // ⚠️ A year is not a count, a count that looks like one still is (review, 2026-12-02). It is a year
+    // when the word after it is singular ("2026 fan fest"), or the word before it makes it a date
+    // ("your 2026 reel views", "in 2025 users grew") or is a name ("Diwali 2026"). "We reached 2000
+    // active users" stays a claim.
+    if (!sized && YEAR_SIZE.test(size)) {
+      const { word, sentenceStart } = wordBefore(text, m.index ?? 0);
+      if (SINGULAR_AUDIENCE.has(m[3].toLowerCase()) || YEAR_LEAD.has(word.toLowerCase()) || (/^[A-Z]/.test(word) && !sentenceStart)) continue;
+    }
     if (digits >= 4 || sized) out.push(m[0].trim());
   }
   return out;
 }
 
-const FRAME_ADJ: Record<string, string> = { daily: "day", weekly: "week", monthly: "month", yearly: "year", hourly: "hour", annually: "year", annual: "year" };
+const FRAME_ADJ: Record<string, string> = { daily: "day", everyday: "day", nightly: "day", weekly: "week", monthly: "month", yearly: "year", hourly: "hour", annually: "year", annual: "year" };
 const UNIT_OF: Record<string, string> = {
   sec: "second", secs: "second", second: "second", seconds: "second", min: "minute", mins: "minute", minute: "minute", minutes: "minute",
-  hr: "hour", hrs: "hour", hour: "hour", hours: "hour", day: "day", days: "day", week: "week", weeks: "week", month: "month", months: "month",
-  year: "year", years: "year", fortnight: "fortnight", fortnights: "fortnight", quarter: "quarter", quarters: "quarter",
+  hr: "hour", hrs: "hour", hour: "hour", hours: "hour", h: "hour", day: "day", days: "day", d: "day", week: "week", weeks: "week", wk: "week", wks: "week", w: "week",
+  month: "month", months: "month", mo: "month", mos: "month", mth: "month", mths: "month", year: "year", years: "year", yr: "year", yrs: "year", y: "year", annum: "year",
+  fortnight: "fortnight", fortnights: "fortnight", quarter: "quarter", quarters: "quarter", decade: "decade", decades: "decade",
+  weekday: "day", weekdays: "day", weekend: "week", weekends: "week",
 };
-/** "in an hour", "per hr", "/hour", "hourly" → "a hour"; "in 24 hours" → "24 hour". */
+const PER_ABBR: Record<string, string> = { d: "day", w: "week", m: "month", a: "year" };
+/** Words a time frame starts with, before its number or unit ("in just the last 30 days"). */
+const FRAME_LEAD = new Set(["per", "every", "each", "a", "an", "one", "in", "within", "over", "under", "during", "just", "only", "about", "around", "nearly", "almost", "roughly", "less", "more", "than", "the", "last", "past", "first", "next", "this"]);
+const singularOf = (w: string): string => (w.endsWith("ies") ? `${w.slice(0, -3)}y` : /(?:ch|sh|x)es$/.test(w) ? w.slice(0, -2) : w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
+/**
+ * One spelling per time frame: "in an hour", "per hr", "/hour", "hourly" → "a hour"; "every 2
+ * hours", "in 2 hours" → "2 hour"; "every Sunday" → "a week"; "per post", "/post" → "per post".
+ */
 function frameKey(raw: string): string {
-  const t = raw.trim().replace(/^\/\s*/, "a ").replace(/^(?:in|within|over)\s+/, "");
+  const t = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  const abbr = /^p\. ?([dwma])\.$/.exec(t);
+  if (abbr) return `a ${PER_ABBR[abbr[1]]}`;
   if (FRAME_ADJ[t]) return `a ${FRAME_ADJ[t]}`;
-  const [q, u] = t.split(/\s+/);
-  const unit = UNIT_OF[u ?? ""] ?? u ?? "";
-  return /^\d+$/.test(q) && q !== "1" ? `${q} ${unit}` : `a ${unit}`;
+  const words = t.replace(/^\/ ?/, "per ").split(" ").filter(Boolean);
+  let i = 0;
+  while (i < words.length - 1 && FRAME_LEAD.has(words[i])) i++;
+  let qty = "";
+  if (/^\d+$/.test(words[i]) && i < words.length - 1) qty = words[i++];
+  const word = words[i] ?? "";
+  const day = /^(?:mon|tues|wednes|thurs|fri|satur|sun)days?$/.test(word);
+  const unit = day ? "week" : UNIT_OF[word];
+  if (unit) return qty && qty !== "1" ? `${qty} ${unit}` : `a ${unit}`;
+  return `per ${qty ? `${qty} ` : ""}${singularOf(word)}`;
 }
 /**
  * One spelling per claim, on both sides of a comparison: the size, the describing words, what it
@@ -516,24 +573,109 @@ function nameIn(text: string, lower: string, name: string): boolean {
   }
 }
 
-const GREETING_WORDS = new Set(["hi", "hii", "hello", "hey", "heyy", "dear", "namaste", "greetings", "hola", "yo"]);
-/**
- * Who a message greets, lowercase: the words after "Hi" / "Hello" / "Dear" / "Good morning" up to
- * the first punctuation (at most four), or a name written first and set off by a comma ("Rahul,
- * loved your reel"). "" when it greets nobody by name. ⚠️ Only the greeting: a one-line DM names
- * people later in the same line ("Hi Drools Team, Rahul from your team asked us to write").
- */
-function salutationOf(body: string): string {
-  const line = body.trim().split("\n")[0] ?? "";
-  const cut = line.search(/[,!.:;?—–]/);
-  const words = (cut >= 0 ? line.slice(0, cut) : line).trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return "";
-  const good = words[0] === "good" && /^(?:morning|afternoon|evening)$/.test(words[1] ?? "");
-  if (GREETING_WORDS.has(words[0]) || good) {
-    const from = good ? 2 : 1;
-    return words.slice(from, from + 4).join(" ");
+/** Greeting words. Drawn-out and short spellings ("Hiii", "Heyy", "Helloo", "Hlo") are matched by shape in isGreeting. */
+const GREETING_WORDS = new Set(["dear", "dearest", "namaste", "namaskar", "namaskaram", "vanakkam", "greetings", "hola", "howdy", "hiya", "salaam", "salam", "respected"]);
+const isGreeting = (w: string): boolean =>
+  GREETING_WORDS.has(w) || /^h+i+$/.test(w) || /^h+e+y+a?$/.test(w) || /^h+e+l+o+w?$/.test(w) || /^h+a+l+o+$/.test(w) || /^hl+[ow]+$/.test(w) || /^y+o+$/.test(w);
+/** Words that open a self-introduction, not a greeting: "Hi, this is Kapil", "Hi! I'm Kapil". */
+const SELF_INTRO = new Set(["this", "i", "i'm", "im", "it's", "its", "myself", "me", "we", "we're", "our"]);
+
+interface WordTok {
+  /** The word, lowercase, without the marks around it ("singh" for "Singh,"). "" for a dash or an emoji. */
+  core: string;
+  /** The marks right after it ("," for "Singh,"). */
+  tail: string;
+}
+/** The words of a line, each without the marks around it. Dashes and ellipses are words of their own. */
+function wordToks(line: string): WordTok[] {
+  return line
+    .slice(0, 300)
+    .replace(/[—–…]/g, " $& ")
+    .replace(/([,!;:?])(?=[^\s\d])/g, "$1 ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 16)
+    .map((w) => {
+      const lw = w.toLowerCase();
+      const tail = /[^\p{L}\p{N}]*$/u.exec(lw)?.[0] ?? "";
+      return { core: lw.slice(0, lw.length - tail.length).replace(/^[^\p{L}\p{N}]+/u, ""), tail };
+    });
+}
+/** "r", "r.k", "j.p": initials, which a period does not end. */
+const isInitials = (core: string): boolean => /^[a-z](?:\.[a-z]){0,3}$/.test(core);
+/** A name's words as compared: initials joined ("R. K. Singh" and "R.K. Singh" are both "rk singh"). */
+function nameKey(words: string[]): string {
+  const out: string[] = [];
+  let initials = "";
+  for (const w of words) {
+    if (isInitials(w)) {
+      initials += w.replace(/\./g, "");
+      continue;
+    }
+    if (initials) out.push(initials);
+    initials = "";
+    out.push(w);
   }
-  return cut >= 0 && line[cut] === "," && words.length <= 3 ? words.join(" ") : "";
+  if (initials) out.push(initials);
+  return out.join(" ");
+}
+
+/**
+ * Who the opening line greets, as compared with a contact's name: the name after the greeting
+ * ("Hi", "Hiii", "Hello,", "Dear Mr.", "Good morning", "Hey there,", "Hi —") up to the mark that
+ * ends it, or a name written first and set off by a mark ("Rahul, loved…", "Rahul! Loved…").
+ * Titles are skipped (`titled` says one was there: "Dear Mr. Sharma" greets a surname) and initials
+ * stay part of the name ("Hi R. K. Singh,"). "" when it greets nobody by name, or it is the
+ * sender introducing themself ("Hi, this is Kapil", "Kapil here from Digital Sukoon").
+ * ⚠️ Only the greeting: a one-line DM names people later in the same line ("Hi Drools Team, Rahul
+ * from your team asked us to write"). And never "" for a greeting it can't read: that skipped the
+ * check (review, 2026-12-02: "Dear Mr. Rahul," and the product's own "Hi R. K. Singh," passed).
+ */
+function salutationOf(body: string): { text: string; titled: boolean } {
+  const toks = wordToks(body.trim().split("\n")[0] ?? "");
+  let i = 0;
+  let greeted = false;
+  if (toks[0] && isGreeting(toks[0].core)) {
+    i = 1;
+    greeted = true;
+  } else if (toks[0]?.core === "good" && /^(?:morning|afternoon|evening|day|night)$/.test(toks[1]?.core ?? "")) {
+    i = 2;
+    greeted = true;
+  }
+  // "Hi —", "Hey there,", "Hi dear Rahul".
+  while (greeted && i < toks.length && (!toks[i].core || (i <= 2 && (toks[i].core === "there" || isGreeting(toks[i].core))))) i++;
+  const words: string[] = [];
+  let titled = false;
+  let cut = false;
+  for (; i < toks.length && words.length < 4; i++) {
+    const t = toks[i];
+    if (!t.core) {
+      if (words.length) {
+        cut = true;
+        break;
+      }
+      continue;
+    }
+    if (!words.length && HONORIFICS.has(t.core)) {
+      titled = true;
+      continue;
+    }
+    words.push(t.core);
+    // A period after an initial ("R.") is not the end of the name; any other mark is.
+    if (/[,!.:;?]/.test(t.tail) && !(isInitials(t.core) && /^\.+$/.test(t.tail))) {
+      cut = true;
+      break;
+    }
+  }
+  // Without a greeting word, only a name set off at the very start counts as one ("Rahul, …").
+  // Otherwise the first words are compared, as before (review, 2026-12-02).
+  const named = greeted || (cut && words.length <= 3) ? words : toks.slice(0, 3).map((t) => t.core).filter(Boolean);
+  if (!named.length || SELF_INTRO.has(named[0])) return { text: "", titled: false };
+  // "Kapil here", "Kapil Sharma here from …", "Kapil this side": the sender, not the reader.
+  const here = named.indexOf("here");
+  if (here >= 1 && here <= 2 && (here === named.length - 1 || named[here + 1] === "from")) return { text: "", titled: false };
+  if (named[1] === "this" && named[2] === "side") return { text: "", titled: false };
+  return { text: nameKey(named), titled };
 }
 
 /** Does a text name this party: its name (by the same rule the checks use) or its @handle? */
@@ -623,11 +765,16 @@ export function lintMessage(m: { channel: Channel; subject?: string | null; body
   if (m.channel === "instagram_dm" && ctx.contactNames?.length) {
     const greeting = salutationOf(body);
     const recipientName = (recipient?.name ?? "").toLowerCase();
-    const sender = firstName(ctx.senderName).toLowerCase();
-    for (const full of greeting ? ctx.contactNames : []) {
-      const first = firstName(full).toLowerCase();
-      if (first.length < 3 || first === sender || (recipientName && containsWord(recipientName, first))) continue;
-      if (containsWord(greeting, first)) {
+    // ⚠️ The sender's own first name is no exemption: a contact can share it ("Hi Kapil," to the
+    // brand's Kapil Khanna). Only a self-introduction is, and salutationOf already reads that as no
+    // greeting (review, 2026-12-02).
+    for (const full of greeting.text ? ctx.contactNames : []) {
+      const toks = wordToks(full).map((t) => t.core).filter((w) => w && !HONORIFICS.has(w));
+      const first = nameKey(wordToks(firstName(full)).map((t) => t.core).filter(Boolean));
+      const last = toks.length > 1 && !isInitials(toks[toks.length - 1]) ? toks[toks.length - 1] : "";
+      // A first name, or a surname after a title ("Dear Mr. Sharma,").
+      const names = [first, greeting.titled ? last : ""].filter((n) => n.length >= 3 && !(recipientName && containsWord(recipientName, n)));
+      if (names.some((n) => containsWord(greeting.text, n))) {
         errors.push({ code: "DM_GREETS_CONTACT", message: `A DM goes to the account, not to ${full.trim()}: greet the account instead.` });
         break;
       }

@@ -85,8 +85,10 @@ potential security issue"), that email is marked failed with the server's reason
 carry on. If it refuses three different emails in a row for policy reasons, the mailbox itself is
 probably being blocked: sending pauses for an hour at a time, approved emails wait (none is marked
 failed for it), and the Outreach page says so until an email goes out again. Look at the outreach
-mailbox in Gmail before sending more. One email refused on every try just uses its tries and is
-marked failed.
+mailbox in Gmail before sending more. If the block lasts a whole day, refused emails stop waiting
+and are marked failed, so they show under **Failed** (use **Send again** once the mailbox works).
+One email refused again and again, with nothing else refused in between, just uses its tries and
+is marked failed.
 
 Without the mailbox, approved emails are sent by hand: **Copy message** and **Open in my mail
 app** include the line on how to stop and the postal address, exactly as the mailbox would add

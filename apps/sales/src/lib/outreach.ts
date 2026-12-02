@@ -58,7 +58,12 @@ const one = { revalidateOnFocus: true, dedupingInterval: 2_000 };
 export const useLead = (id: string | null, busy: boolean) => useSWR<OutreachLead>(id ? `${OUTREACH}/leads/${id}` : null, fetcher, { ...one, refreshInterval: busy ? 5_000 : 0 });
 export const useParties = (f: { kind?: string; q?: string; page?: number }) => useSWR<Paged<OutreachPartyRow>>(`${OUTREACH}/parties${qs(f)}`, fetcher, opts);
 export const useParty = (id: string | null, busy: boolean) => useSWR<OutreachPartyPage>(id ? `${OUTREACH}/parties/${id}` : null, fetcher, { ...one, refreshInterval: busy ? 5_000 : 0 });
-export const useQueue = (status: string) => useSWR<OutreachQueueRow[]>(`${OUTREACH}/messages${qs({ status })}`, fetcher, { ...opts, refreshInterval: 30_000 });
+/**
+ * ⚠️ No keepPreviousData: each tab is its own list. With it, a tab whose first load failed showed the
+ * PREVIOUS tab's messages (drafts with Approve buttons under "Failed") behind a "couldn't refresh"
+ * banner (review, 2026-12-02). A tab that never loaded now shows Loading, then the error.
+ */
+export const useQueue = (status: string) => useSWR<OutreachQueueRow[]>(`${OUTREACH}/messages${qs({ status })}`, fetcher, { ...one, refreshInterval: 30_000 });
 export const useWatch = () => useSWR<{ rows: OutreachWatchRow[]; reader: ReaderStatus }>(`${OUTREACH}/watch`, fetcher, { ...opts, refreshInterval: 30_000 });
 export const useSuppressions = () => useSWR<OutreachSuppressionRow[]>(`${OUTREACH}/suppressions`, fetcher, opts);
 

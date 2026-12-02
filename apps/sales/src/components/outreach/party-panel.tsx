@@ -62,8 +62,9 @@ function ContactRow({ c, caps, onChanged }: { c: OutreachContactView; caps: Outr
         <input className="input" placeholder="Email" aria-label="Email" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
         <input className="input" placeholder="Phone" aria-label="Phone" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
         <div className="flex flex-wrap gap-2 sm:col-span-2">
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => (Object.keys(changes()).length ? call("PATCH", changes()) : setEditing(false))}>{busy ? "Saving…" : "Save"}</button>
-          <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+          {/* Nothing changed, or Cancel: the form closes with no error left behind under the contact. */}
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => (Object.keys(changes()).length ? call("PATCH", changes()) : (setErr(null), setEditing(false)))}>{busy ? "Saving…" : "Save"}</button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => { setErr(null); setEditing(false); }}>Cancel</button>
           {err && <span className="text-sm text-danger" role="alert">{err}</span>}
         </div>
       </li>

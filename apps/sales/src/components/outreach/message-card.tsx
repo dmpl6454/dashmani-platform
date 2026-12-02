@@ -31,7 +31,13 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
   const seedAck = (x: OutreachMessageView) => (x.status === "failed" ? x.ackedWarnings ?? [] : []);
   const [ack, setAck] = useState<string[]>(seedAck(m));
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState({ subject: m.subject ?? "", body: m.body, contactId: m.contactId ?? "" });
+  const formOf = (x: OutreachMessageView) => ({ subject: x.subject ?? "", body: x.body, contactId: x.contactId ?? "" });
+  const [draft, setDraft] = useState(() => formOf(m));
+  // ⚠️ The message as it was when Edit was pressed: Save sends only what the person changed, so a
+  // subject or a recipient a teammate changed meanwhile is never written back, and a contact that
+  // was removed meanwhile can't make every Save fail (review, 2026-12-02).
+  const [base, setBase] = useState(() => formOf(m));
+  const [clash, setClash] = useState<string | null>(null);
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState<{ note: string; outcome: ReplyOutcome; repliedOn: string; optOut: boolean }>({ note: "", outcome: "interested", repliedOn: todayIST(), optOut: false });
 
@@ -43,7 +49,26 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
     if (version.current === m.updatedAt) return;
     version.current = m.updatedAt;
     setAck(seedAck(m));
-    if (!editing) setDraft({ subject: m.subject ?? "", body: m.body, contactId: m.contactId ?? "" });
+    const next = formOf(m);
+    if (!editing) {
+      setDraft(next);
+      setBase(next);
+      return;
+    }
+    // Being edited: a field the person left alone follows the new version; one they changed stays
+    // theirs, and they are told when the new version changed it too.
+    const nextDraft = { ...draft };
+    const nextBase = { ...base };
+    const both: string[] = [];
+    for (const k of ["subject", "body", "contactId"] as const) {
+      if (draft[k] === base[k]) {
+        nextDraft[k] = next[k];
+        nextBase[k] = next[k];
+      } else if (next[k] !== base[k]) both.push(k === "body" ? "text" : k === "contactId" ? "recipient" : "subject");
+    }
+    setDraft(nextDraft);
+    setBase(nextBase);
+    if (both.length) setClash(`Someone else changed the ${both.join(" and ")} while you were editing. Saving replaces their change with yours.`);
   }, [m.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isEmail = m.channel === "email";
@@ -51,6 +76,34 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
   const mayHaveGone = isEmail && m.status !== "sent" && Boolean(m.sentAt);
   const allRead = m.lint.warnings.every((w) => ack.includes(warningKey(w)));
   const to = isEmail ? m.toAddress ?? "no address yet" : m.toHandle ? `@${m.toHandle}` : "no handle";
+  /** Only addresses that can be approved: not marked wrong, not on the do-not-contact list. */
+  const options = contacts?.filter((c) => c.email && ((c.status !== "invalid" && !c.suppressed) || c.id === m.contactId)) ?? [];
+  // A contact chosen earlier that is no longer an option reads as none chosen (and is saved as none).
+  const chosen = options.some((c) => c.id === draft.contactId) ? draft.contactId : "";
+  const changes = (): Record<string, string | null> => {
+    const out: Record<string, string | null> = {};
+    if (draft.body !== base.body) out.body = draft.body;
+    if (isEmail && draft.subject !== base.subject) out.subject = draft.subject;
+    // Only when the person picked another one; a pick that is no longer an option is saved as none.
+    if (isEmail && contacts && draft.contactId !== base.contactId) out.contactId = chosen || null;
+    return out;
+  };
+  const startEdit = () => {
+    const now = formOf(m);
+    setDraft(now);
+    setBase(now);
+    setClash(null);
+    setErr(null);
+    setNote(null);
+    setEditing(true);
+  };
+  const stopEdit = () => {
+    setEditing(false);
+    setDraft(formOf(m));
+    setBase(formOf(m));
+    setClash(null);
+    setErr(null);
+  };
 
   async function act(key: string, path: string, body?: unknown, method = "POST", after?: string) {
     setBusy(key);
@@ -93,10 +146,9 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
               {contacts ? (
                 <label className="block">
                   <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Goes to</span>
-                  <select className="input w-full" value={draft.contactId} onChange={(e) => setDraft((d) => ({ ...d, contactId: e.target.value }))}>
+                  <select className="input w-full" value={chosen} onChange={(e) => setDraft((d) => ({ ...d, contactId: e.target.value }))}>
                     <option value="">Choose a contact…</option>
-                    {/* Only addresses that can be approved: not marked wrong, not on the do-not-contact list. */}
-                    {contacts.filter((c) => c.email && (c.status !== "invalid" && !c.suppressed || c.id === m.contactId)).map((c) => <option key={c.id} value={c.id}>{c.name ? `${c.name} · ` : ""}{c.email}{c.status !== "verified" ? ` (${c.status})` : ""}</option>)}
+                    {options.map((c) => <option key={c.id} value={c.id}>{c.name ? `${c.name} · ` : ""}{c.email}{c.status !== "verified" ? ` (${c.status})` : ""}</option>)}
                   </select>
                 </label>
               ) : (
@@ -112,9 +164,10 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
             <span className="block text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-1">Message</span>
             <textarea className="input w-full font-mono text-[13px] leading-relaxed" rows={10} value={draft.body} onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))} />
           </label>
+          {clash && <p className="text-sm text-attention" role="status">{clash}</p>}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn btn-sm" disabled={busy !== null || !draft.body.trim()} onClick={() => act("save", "", { body: draft.body, ...(isEmail ? { subject: draft.subject, ...(contacts ? { contactId: draft.contactId || null } : {}) } : {}) }, "PATCH", "Saved.")}>{busy === "save" ? "Saving…" : "Save"}</button>
-            <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => { setEditing(false); setDraft({ subject: m.subject ?? "", body: m.body, contactId: m.contactId ?? "" }); }}>Cancel</button>
+            <button type="button" className="btn btn-sm" disabled={busy !== null || !draft.body.trim()} onClick={() => (Object.keys(changes()).length ? act("save", "", changes(), "PATCH", "Saved.") : stopEdit())}>{busy === "save" ? "Saving…" : "Save"}</button>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={stopEdit}>Cancel</button>
           </div>
         </div>
       ) : (
@@ -183,7 +236,7 @@ export function MessageCard({ m, caps, contacts, onChanged, context, select }: {
               {caps.canApprove
                 ? <button type="button" className="btn btn-sm" disabled={busy !== null || m.lint.errors.length > 0 || !allRead} onClick={() => act("approve", "/approve", { ack, seen: m.updatedAt }, "POST", isEmail && caps.emailConfigured ? "Approved. It goes out in the sending hours." : "Approved.")} aria-live="polite">{busy === "approve" ? "Approving…" : "Approve"}</button>
                 : <span className="text-xs text-ink-3">Waiting for an approver.</span>}
-              {caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => setEditing(true)}>Edit</button>}
+              {caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={startEdit}>Edit</button>}
               {caps.canManage && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => act("delete", "", undefined, "DELETE")}>Delete</button>}
             </>
           )}

@@ -86,8 +86,13 @@ const NEGATIONS = new Set([
   "not", "no", "non", "never", "without", "nobody", "zero", "nor", "neither",
   "isn't", "isnt", "wasn't", "wasnt", "aren't", "arent", "weren't", "werent", "doesn't", "doesnt", "didn't", "didnt", "don't", "dont", "ain't", "aint", "won't", "wont",
 ]);
-/** Small words a negation reaches over: "not a paid partnership", "not at all sponsored by", "not in any way". */
-const FILLERS = new Set(["a", "an", "the", "at", "all", "even", "really", "actually", "just", "is", "was", "be", "been", "in", "any", "way", "officially"]);
+/**
+ * Small words a negation reaches over: "not a paid partnership", "not at all sponsored by", "not in any way".
+ * ⚠️ Never "just", "only", "merely" or "simply": "not just a collaboration with @x" CONFIRMS it ("not
+ * only … but also"), and reading it as a denial dropped real paid posts from the watchlist (review,
+ * 2026-12-02). A word not listed here ends the look-back, so those read as not negated.
+ */
+const FILLERS = new Set(["a", "an", "the", "at", "all", "even", "really", "actually", "is", "was", "be", "been", "in", "any", "way", "officially"]);
 
 /** Is the phrase at `i` negated? Looks back over at most four words, past small filler words. */
 function negatedAt(hay: string, i: number): boolean {

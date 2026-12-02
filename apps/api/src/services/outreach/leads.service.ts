@@ -535,26 +535,27 @@ export async function removeLink(leadId: string, linkId: string, actorId: string
   if (kept) throw new AppError(409, "PARTY_HAS_MESSAGES", "Messages to this party were approved or sent, so it stays on the lead");
   // ⚠️ Messages to the lead's OTHER parties that name the removed one would go out naming a party
   // that is no longer part of this campaign (verified facts only): approved ones go back to a draft,
-  // drafts get a note (review, 2026-12-02).
+  // drafts get a note (review, 2026-12-02). Chosen inside the transaction, drafts first, for the same
+  // reason as a rename (parties.service updateParty): an approval in flight is taken back or refused.
   const party = await prisma.outreachParty.findUnique({ where: { id: cur.partyId }, select: { displayName: true, igHandle: true } });
-  const others = await prisma.outreachMessage.findMany({
-    where: { campaignId: leadId, partyId: { not: cur.partyId }, OR: [{ status: { in: ["draft", "approved"] } }, { status: "failed", sentAt: null }] },
-    select: { id: true, status: true, subject: true, body: true },
-    take: 2000,
-  });
-  const naming = party ? others.filter((m) => O.namesParty(`${m.subject ?? ""}\n${m.body}`, { name: party.displayName, handle: party.igHandle })) : [];
   const who = party?.displayName?.trim() || (party?.igHandle ? `@${party.igHandle}` : "a party");
   const note = `This message names ${who}, which was removed from this lead. Read it again before approving.`;
   await prisma.$transaction(async (tx) => {
-    const back = naming.filter((m) => m.status !== "draft").map((m) => m.id);
-    if (back.length) {
+    const others = party
+      ? await tx.outreachMessage.findMany({
+          where: { campaignId: leadId, partyId: { not: cur.partyId }, OR: [{ status: { in: ["draft", "approved"] } }, { status: "failed", sentAt: null }] },
+          select: { id: true, subject: true, body: true },
+          take: 2000,
+        })
+      : [];
+    const naming = others.filter((m) => O.namesParty(`${m.subject ?? ""}\n${m.body}`, { name: party?.displayName, handle: party?.igHandle })).map((m) => m.id);
+    if (naming.length) {
+      await tx.outreachMessage.updateMany({ where: { id: { in: naming }, status: "draft" }, data: { lastError: note } });
       await tx.outreachMessage.updateMany({
-        where: { id: { in: back }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
+        where: { id: { in: naming }, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
         data: { status: "draft", approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, lastError: note },
       });
     }
-    const drafts = naming.filter((m) => m.status === "draft").map((m) => m.id);
-    if (drafts.length) await tx.outreachMessage.updateMany({ where: { id: { in: drafts }, status: "draft" }, data: { lastError: note } });
     await tx.outreachMessage.deleteMany({ where: { campaignId: leadId, partyId: cur.partyId, status: { in: ["draft", "cancelled"] }, sentAt: null } });
     await tx.outreachCampaignParty.delete({ where: { id: linkId } });
     await logOutreachEvent(tx, { campaignId: leadId, partyId: cur.partyId, actorId, action: "party_unlinked" });

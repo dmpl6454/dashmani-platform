@@ -29,7 +29,8 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
   const [resp, setResp] = useState<VariantsResponse | null>(null);
   /** The selection `resp` was loaded for: variations, facts and recipient checks are shown only for it. */
   const [respFor, setRespFor] = useState<string | null>(null);
-  const [loadErr, setLoadErr] = useState<string | null>(null);
+  /** Why the last request for variations failed, and whether it was the AI one (Try again repeats the same request). */
+  const [loadErr, setLoadErr] = useState<{ text: string; ai: boolean } | null>(null);
   const [loading, setLoading] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -86,15 +87,17 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
       if (mine !== request.current) return;
       setResp(r.data);
       setRespFor(forSel);
-      // Never overwrite what a person has typed (if it was written for another choice, Save waits — see `stale`).
-      if (!typed.current && r.data.variants[0] && !ai) use(r.data.variants[0], forSel);
+      // Never overwrite what a person has typed (if it was written for another choice, Save waits — see
+      // `stale`), nor a variation they picked for this same choice (a Try again reloads the same list).
+      const pickedHere = picked !== null && writtenFor === forSel;
+      if (!typed.current && !pickedHere && r.data.variants[0] && !ai) use(r.data.variants[0], forSel);
       if (!r.data.variants.length && !typed.current) {
         setPicked(null);
         setSubject("");
         setBody("");
       }
     } catch (e) {
-      if (mine === request.current) setLoadErr(errorSentence(e));
+      if (mine === request.current) setLoadErr({ text: errorSentence(e), ai });
     } finally {
       if (mine === request.current) {
         setLoading(false);
@@ -103,6 +106,8 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
     }
   }
   useEffect(() => {
+    // A Save error was about the previous recipient or channel.
+    setErr(null);
     load(false);
     // `load` reads the latest state itself; only a change of recipient or channel asks again.
   }, [partyId, channel, contactId]); // eslint-disable-line
@@ -191,8 +196,8 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
           {loading && !cur ? <p className="text-sm text-ink-3 flex items-center gap-2"><span className="spinner" aria-hidden /> Looking at what is verified…</p> : null}
           {loadErr && !loading && (
             <p className="text-sm text-danger" role="alert">
-              {loadErr}
-              <button type="button" className="btn btn-ghost btn-sm ml-2" onClick={() => load(false)}>Try again</button>
+              {loadErr.text}
+              <button type="button" className="btn btn-ghost btn-sm ml-2" onClick={() => load(loadErr.ai)}>Try again</button>
             </p>
           )}
           {/* On a phone the list scrolls inside its own box, so the editor below is never a dozen cards away. */}

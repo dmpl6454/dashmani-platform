@@ -84,13 +84,18 @@ A message may state only what a person has confirmed.
   Nor can a message that names an unverified party, uses a name nobody has verified (a
   two-letter name such as "LG" is checked as written), links to another Instagram or Facebook
   post than this campaign's (with or without https://), or, as a DM, greets one of the party's
-  contacts. Removing a party from a lead, or correcting its name or handle, takes back approved
-  messages that name it.
+  contacts (however the greeting is written: "Dear Mr. Rahul,", "Hiii Rahul!", "Hi R. K. Singh,",
+  "Dear Mr. Sharma,"; a self-introduction such as "Hi, this is Kapil" is not a greeting). Removing
+  a party from a lead, or correcting its name or handle, takes back approved messages that name
+  it, and notes the drafts that do, so an approval already on its way is refused.
 - Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
   number-with-a-claim is flagged for the approver, with up to two describing words in between
   ("10M monthly views"). A claim must match an approved one as a whole, time frame included:
   "50 million followers" is not covered by an approved "250 million followers", and "300M+ views
-  an hour" is not "300M+ views a day" ("every day" and "daily" read as "a day").
+  an hour" is not "300M+ views a day" ("every day" and "daily" read as "a day"). A time frame
+  counts however it is written ("every 2 hours", "hourly", "/wk", "p.d.", "every Sunday", "this
+  month", "per post"); a bare number of days ("365 days a year") is not one. A year is not a
+  count ("your 2026 reel views", "Diwali 2026 fan fest"); "2000 active users" is.
 - A generic opener ("Hope you are doing well") is flagged.
 
 Every check has a code. **Errors** block approval. **Warnings** must each be ticked by the
@@ -161,14 +166,17 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
   itself (the login, the sender, "try again later", the daily limit) pauses sending, and the email
   that met it waits behind the others. Three different emails refused for policy in a row mean the
   mailbox is blocked: sending pauses an hour at a time and approved emails wait until an email goes
-  out again; one email refused on every try uses its tries and fails.
+  out again, for a day at most (after that they fail and show under Failed). The same email
+  refused again with nothing else refused in between is that email's problem: it uses its tries
+  and fails.
 - Every email ends with a line saying how to stop further messages and the company's postal
   address (both set in Settings), and carries a `List-Unsubscribe` header. The templates end
   with the sender's name and phone; a message without the sender's name is flagged.
 - The same address is not written to twice within 30 days without a warning to the approver,
   and two emails to one address never both go out unseen: approving one while another to the
   same address is already queued is flagged, and the sender returns an email to a draft if
-  another one reached that address after it was approved (unless the approver accepted that).
+  another one reached that address that the approver was not shown. What was shown is judged by
+  when the approval's checks read the queue, not by when the approval was saved.
 - Removing a contact, or changing or clearing its email, takes back an approved email to it: it
   goes back to a draft to be read again. A party marked do-not-contact, or whose handle is on the
   do-not-contact list, can't be written to by email or DM; only an approver can lift it. If a

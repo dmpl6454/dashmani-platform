@@ -17,9 +17,10 @@
 //        transport  → back to 'approved' without using a try, BEHIND the other approved emails (so
 //                     one email can never hold the head of the queue); the worker pauses 5–60 minutes
 //        recipient  → 'failed', and the contact's address is marked invalid
-//        message    → retried after 5, 20, 60 minutes, then 'failed'. Three policy refusals in a row
-//                     (5.7.x / 4.7.x) are what an account-wide block looks like: the third goes back to
-//                     waiting and sending pauses for an hour, instead of failing the whole queue
+//        message    → retried after 5, 20, 60 minutes, then 'failed'. Policy refusals (5.7.x / 4.7.x) of
+//                     three different emails in a row are what an account-wide block looks like: while
+//                     it lasts (up to a day) a refused email goes back to waiting and sending pauses
+//                     for an hour, instead of failing the whole queue
 //        ambiguous  → 'failed' ("may have been sent — check before sending again")
 //
 // The overlap flag is claimed synchronously, before the first await.
@@ -30,13 +31,21 @@ import { outreachConfig } from "./config";
 import { buildOutreachMail, classifySendFailure, sendOutreachMail } from "./mailer";
 import { markContacted } from "./messages.service";
 import { getOutreachSettings } from "./settings";
-import { LINK_ORDER, ackedOf, fmtDay, lintContext, type LinkLike } from "./views";
+import { LINK_ORDER, ackCheckedAt, ackedOf, fmtDay, lintContext, type LinkLike } from "./views";
 
 const LOCK_MINUTES = 5;
 const RETRY_MINUTES = [5, 20, 60];
 const PAUSE_MS = { transport: 5 * 60_000, auth: 15 * 60_000, account: 15 * 60_000, limit: 60 * 60_000 } as const;
 /** Different emails refused for policy in a row that mean the mailbox itself is being refused. */
 const POLICY_STREAK = 3;
+/** How long a block holds refused emails back. After that they use their tries and fail, so a person sees them under Failed. */
+const POLICY_BLOCK_MAX_MS = 24 * 60 * 60_000;
+/**
+ * An approval's check counts as having seen an email approved or sent at least this long before it
+ * read the queue. An approval's time is taken just before it is written, so one written while the
+ * check was reading could carry an earlier time; the margin keeps that one counted as not seen.
+ */
+const SEEN_MARGIN_MS = 10_000;
 const STALE_NOTE = "The server restarted while this was being sent. It may have gone out — check the mailbox's Sent folder before sending it again.";
 const AMBIGUOUS_NOTE = "The connection dropped while this was being sent. It may have gone out — check the mailbox's Sent folder before sending it again.";
 
@@ -52,8 +61,12 @@ interface State {
    * let two more approved emails fail for good after every pause (review, 2026-12-02).
    */
   policyIds: string[];
+  /** The email refused for policy most recently. */
+  lastPolicyId: string | null;
+  /** When the current block first held an email back (null = no block). */
+  blockSince: number | null;
 }
-const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [] };
+const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [], lastPolicyId: null, blockSince: null };
 
 /** Why emails are not going out right now, for the portal (null = they are, or nothing is waiting). */
 export function emailHold(): string | null {
@@ -67,6 +80,8 @@ export function __resetOutreachEmailWorker(): void {
   state.hold = null;
   state.lastTickAt = null;
   state.policyIds = [];
+  state.lastPolicyId = null;
+  state.blockSince = null;
 }
 
 const hhmm = (s: string): number => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
@@ -160,6 +175,8 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       });
       state.hold = null;
       state.policyIds = [];
+      state.lastPolicyId = null;
+      state.blockSince = null;
       return { sent: 1, hold: null };
     } catch (err) {
       const f = classifySendFailure(err);
@@ -184,18 +201,29 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
         return done(null);
       }
       // Several different emails in a row refused for policy: the mailbox is being refused, not these
-      // emails. From the third one on, every policy refusal puts the email back (without using a
-      // try) and pauses sending for an hour, so approved emails wait while the block lasts; an email
-      // going out ends it. One email refused on every try never gets here: it counts once.
+      // emails. From the third one on, a policy refusal puts the email back (without using a try) and
+      // pauses sending for an hour, so approved emails wait while the block lasts; an email going out
+      // ends it. ⚠️ Only when the refusal before it was of ANOTHER email: the same email refused again
+      // with nothing else refused in between is that email's problem, and it uses its tries and fails
+      // (it used to go back to waiting every hour for ever once two older emails had been refused;
+      // review, 2026-12-02). And a block holds emails back for a day at most: after that they fail,
+      // so a person sees them under Failed instead of a queue that never moves.
       if (f.kind === "message" && f.policy) {
         if (!state.policyIds.includes(m.id) && state.policyIds.length < 100) state.policyIds.push(m.id);
-        if (state.policyIds.length >= POLICY_STREAK) {
-          const n = state.policyIds.length;
-          const resume = now.getTime() + PAUSE_MS.limit;
-          state.pausedUntil = resume;
-          await prisma.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume), lastError: f.message.slice(0, 500) } });
-          console.error(`[outreach] email paused (${n} different emails refused for policy): ${f.message.slice(0, 200)}`);
-          return done(`The mail server refused ${n} different emails in a row for policy or content reasons, so sending is paused for an hour. Check the outreach mailbox; approved emails wait.`);
+        const another = state.lastPolicyId !== null && state.lastPolicyId !== m.id;
+        state.lastPolicyId = m.id;
+        if (state.policyIds.length >= POLICY_STREAK && another) {
+          const t = now.getTime();
+          state.blockSince ??= t;
+          if (t - state.blockSince < POLICY_BLOCK_MAX_MS) {
+            const n = state.policyIds.length;
+            const resume = t + PAUSE_MS.limit;
+            state.pausedUntil = resume;
+            await prisma.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume), lastError: f.message.slice(0, 500) } });
+            console.error(`[outreach] email paused (${n} different emails refused for policy): ${f.message.slice(0, 200)}`);
+            return done(`The mail server refused ${n} different emails in a row for policy or content reasons, so sending is paused for an hour. Check the outreach mailbox; approved emails wait.`);
+          }
+          console.error(`[outreach] the mail server has refused emails for policy for over a day; refused emails now fail: ${f.message.slice(0, 200)}`);
         }
       }
       if (f.kind === "message" && !f.permanent && m.attempts <= RETRY_MINUTES.length) {
@@ -250,11 +278,16 @@ async function blocker(m: Claimed, settings: O.OutreachSettings, now: Date): Pro
     // that), or one sent before it that they didn't tick. ⚠️ A tick covers what it was about, never
     // a later email (a tick for "another email is queued" used to switch this check off; review,
     // 2026-12-02). Any email with a sentAt counts, including one that may have gone out.
+    // ⚠️ "Shown" is judged against when the approval's checks READ the queue (`checkedAt`), less a
+    // margin, never against when the approval was written: an email approved or sent in between was
+    // not on the approver's screen (review, 2026-12-02). An approval stored before `checkedAt` existed
+    // falls back to its approval time.
     const since = new Date(now.getTime() - settings.email.repeatDays * 86_400_000);
-    const approvedAt = m.approved_at ? new Date(m.approved_at) : null;
+    const checked = ackCheckedAt(m.ack_warnings) ?? (m.approved_at ? new Date(m.approved_at) : null);
+    const seenBefore = checked ? new Date(checked.getTime() - SEEN_MARGIN_MS) : null;
     const where: Prisma.OutreachMessageWhereInput = { id: { not: m.id }, toAddress: m.to_address, channel: "email", sentAt: { gte: since } };
-    if (approvedAt && ackedCode("RECENTLY_CONTACTED")) where.sentAt = { gte: approvedAt > since ? approvedAt : since };
-    if (approvedAt && ackedCode("ALREADY_QUEUED")) where.OR = [{ approvedAt: null }, { approvedAt: { gt: approvedAt } }];
+    if (seenBefore && ackedCode("RECENTLY_CONTACTED")) where.sentAt = { gte: seenBefore > since ? seenBefore : since };
+    if (seenBefore && ackedCode("ALREADY_QUEUED")) where.OR = [{ approvedAt: null }, { approvedAt: { gte: seenBefore } }];
     const other = await prisma.outreachMessage.findFirst({ where, orderBy: { sentAt: "desc" }, select: { sentAt: true } });
     if (other?.sentAt) return { reason: `This address already got an email from us on ${fmtDay(other.sentAt)}. Read this one again before it goes.`, toDraft: true };
   }

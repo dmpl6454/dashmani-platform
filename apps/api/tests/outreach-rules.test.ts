@@ -541,15 +541,17 @@ describe("outreach: message checks", () => {
     for (const t of ["In March 2025 followers grew 2x.", "Loved your IPL 2026 reel views.", "In 2025 views per day doubled across our pages.", "During FY 2025 users grew.", "Since 2024 followers per post have tripled."]) {
       expect(O.claimsIn(t), t).toEqual([]);
     }
-    for (const t of ["Our 2000 views per day.", "Reach Over 2000 Followers With Us"]) expect(O.claimsIn(t), t).toHaveLength(1);
+    for (const t of ["Our 2025 views per day.", "Reach Over 2025 Followers With Us"]) expect(O.claimsIn(t), t).toHaveLength(1);
   });
 
+  // ⚠️ These use a number INSIDE the year window (2001 to 2039). With 2000 the year rules are never
+  // asked, so the sentences were claims whatever the rules said (review, 2026-12-03).
   it("claims: a year-shaped count stays a claim unless it is clearly a year", () => {
     for (const t of [
-      "Our network grows by 2000 followers a day.", "We took a pet brand from 2000 views a day to new heights.", "Up By 2000 Views Per Post",
-      "We bring in 2000 users a day.", "In India 2000 followers joined our pages.", "Each of our pages has OVER 2000 active followers.",
-      "GET 2000 REAL FOLLOWERS FOR DROOLS", "Seen By Over 2000 Viewers A Day", "Loved By Over 2000 Fans", "2000 view daily", "Our 2000 active followers",
-      "Your TOP 2000 active fans", "From 2000 views a day to the top",
+      "Our network grows by 2025 followers a day.", "We took a pet brand from 2025 views a day to new heights.", "Up By 2025 Views Per Post",
+      "We bring in 2025 users a day.", "In India 2025 followers joined our pages.", "Each of our pages has OVER 2025 active followers.",
+      "GET 2025 REAL FOLLOWERS FOR DROOLS", "Seen By Over 2025 Viewers A Day", "Loved By Over 2025 Fans", "2025 view daily", "Our 2025 active followers",
+      "Your TOP 2025 active fans", "From 2025 views a day to the top",
     ]) {
       expect(O.claimsIn(t), t).toHaveLength(1);
     }
@@ -557,8 +559,8 @@ describe("outreach: message checks", () => {
       expect(O.claimsIn(t), t).toEqual([]);
     }
     // As the composer, approval and the sender see it: the approver has to tick it.
-    const body = `${good.body}\n\nP.S. Our network grows by 2000 followers a day.`;
-    expect(O.lintMessage({ ...good, body }, ctx(parties)).warnings.map((w) => w.message)).toContain("“2000 followers a day” is not one of the approved claims.");
+    const body = `${good.body}\n\nP.S. Our network grows by 2025 followers a day.`;
+    expect(O.lintMessage({ ...good, body }, ctx(parties)).warnings.map((w) => w.message)).toContain("“2025 followers a day” is not one of the approved claims.");
   });
 
   it("claims: spelled-out, vague and glued time frames are part of the claim too", () => {
@@ -575,7 +577,7 @@ describe("outreach: message checks", () => {
   });
 
   it("claims: a year-shaped count after “our” or in a title is still a claim", () => {
-    for (const t of ["Our 2000 followers loved your Drools reel.", "Our 2000 views per day.", "Reach Over 2000 Followers With Us", "The 2000 users who joined"]) expect(O.claimsIn(t), t).toHaveLength(1);
+    for (const t of ["Our 2025 followers loved your Drools reel.", "Our 2025 views per day.", "Reach Over 2025 Followers With Us", "The 2025 users who joined"]) expect(O.claimsIn(t), t).toHaveLength(1);
     for (const t of ["Your 2026 reel views were great.", "Your Holi 2026 reel views were great.", "Since 2019 users have loved us."]) expect(O.claimsIn(t), t).toEqual([]);
   });
 
@@ -604,7 +606,7 @@ describe("outreach: message checks", () => {
     for (const t of ["Loved your Diwali 2026 fan fest with @droolsindia.", "Congrats on the 2026 user meet!", "Your 2025 play-offs campaign was great.", "Saw your 2026 reader survey.", "In 2025 users grew 3x.", "Your Holi 2026 reel views were great."]) {
       expect(O.claimsIn(t), t).toEqual([]);
     }
-    expect(O.claimsIn("We reached 2000 active users in a week.")).toEqual(["2000 active users in a week"]);
+    expect(O.claimsIn("We reached 2025 active users in a week.")).toEqual(["2025 active users in a week"]);
     expect(O.claimsIn("Our app crossed 1999 daily users.")).toEqual(["1999 daily users"]);
     expect(O.claimsIn("Reached 2025 unique visitors last month.")).toEqual(["2025 unique visitors last month"]);
   });
@@ -642,12 +644,113 @@ describe("outreach: message checks", () => {
     ]) {
       expect(O.claimsIn(t), t).toEqual([]);
     }
-    // A hyphen inside a word is part of it, and figures written label first are still caught.
-    for (const t of [
-      "Check-in 2025 users a day", "Our opt-in 2025 users a day keep growing.", "Our network grew by 2025. Followers love us.", "Followers: 2025. View count: 5000.",
-      "Followers 2000, views 5000 a day", "Reach: 5,000,000. Views: 2,000,000.",
-    ]) {
+    // A hyphen inside a word is part of it, and a count after "by" stays one across the full stop.
+    for (const t of ["Check-in 2025 users a day", "Our opt-in 2025 users a day keep growing.", "Our network grew by 2025. Followers love us."]) {
       expect(O.claimsIn(t), t).toHaveLength(1);
+    }
+  });
+
+  it("claims: any describing word is read after a number that cannot be a year, unless the number counts something else", () => {
+    const found: Array<[string, string]> = [
+      ["We got another pet brand 50,000 new followers in a week.", "50,000 new followers in a week"],
+      ["Our pages have 5M+ happy users.", "5M+ happy users"],
+      ["We reach 3 crore Indian viewers every month.", "3 crore Indian viewers every month"],
+      ["Our pages have 10 lakh+ Gen Z viewers.", "10 lakh+ Gen Z viewers"],
+      ["We have 2M+ IG followers.", "2M+ IG followers"],
+      ["That is 500M+ short video views a day.", "500M+ short video views a day"],
+      ["Our pages have 100M+ monthly organic video views.", "100M+ monthly organic video views"],
+      ["With 3M+ Instagram and Facebook followers, we can help.", "3M+ Instagram and Facebook followers"],
+      ["We have 2M+ women's fashion followers and 8M+ sports fans.", "2M+ women's fashion followers"],
+      ["We got them 5000 big fans.", "5000 big fans"],
+      // A growth word is read after any number, also one that could be a year.
+      ["We got them 2000 new followers in a week.", "2000 new followers in a week"],
+      ["That reel brought 2025 more followers.", "2025 more followers"],
+    ];
+    for (const [t, claim] of found) expect(O.claimsIn(t), t).toContain(claim);
+    // The nearest audience word ends the claim.
+    expect(O.claimsIn("Our 5M+ followers love our reach.")).toEqual(["5M+ followers"]);
+    for (const t of [
+      // A plural in between is what the number counts; "for", "who", "that" … start another phrase.
+      "We have worked with 200+ brands and reach people across India.", "We work with 50+ creators who reach every corner of India.",
+      "With your 1,200 stores and people who love pets, this fits.", "Our 15,000 employees and people who follow us.", "We charge 50,000 for story views on this page.",
+      // A number that can be a year reads only the listed words, and a full stop ends the number's phrase.
+      "In 1999 our viewers were on TV.", "Diwali 2025 was huge and viewers loved it.", "Loved the Holi 2025 campaign views.", "We paid 50,000. Happy users love it.",
+      // A growth word after a year and a comma starts the next clause; "18+" is an age.
+      "By 2026, more people will watch reels than TV.", "After Diwali 2025, new followers poured in.", "Our 18+ male audience loves pets.",
+    ]) {
+      expect(O.claimsIn(t), t).toEqual([]);
+    }
+    // As the approver sees it, and an approved claim is still only the one that was approved.
+    const body = `${good.body}\n\nP.S. Our pages have 5M+ happy users.`;
+    expect(O.lintMessage({ ...good, body }, ctx(parties)).warnings.map((w) => w.message)).toEqual(["“5M+ happy users” is not one of the approved claims."]);
+    expect(O.unapprovedClaims("We get 300M+ happy views a day.", ["300M+ views a day"])).toEqual(["300M+ happy views a day"]);
+    expect(O.unapprovedClaims("We have 5M+ happy users.", ["5M+ happy users"])).toEqual([]);
+  });
+
+  it("claims: a figure written after what it counts is a claim too, and an approved claim counts either way round", () => {
+    const found: Array<[string, string[]]> = [
+      ["Our reach is 500M+ a day.", ["reach is 500M+ a day"]],
+      ["We have a reach of 500M+ every day and an audience of 2 crore.", ["reach of 500M+ every day", "audience of 2 crore"]],
+      ["Quick numbers:\n• Followers: 25M+\n• Monthly views: 1.2B\n• Reach: 500M+ a day", ["Followers: 25M+", "Monthly views: 1.2B", "Reach: 500M+ a day"]],
+      ["Views 1.2B | Followers 25M+ | Reach 500M+ a day", ["Views 1.2B", "Followers 25M+", "Reach 500M+ a day"]],
+      ["Our followers (25M+) and views (1.2B) speak for themselves.", ["followers (25M+)", "views (1.2B)"]],
+      ["Our pages reach 500M+ a day.", ["reach 500M+ a day"]],
+      ["Our pages reach 2 crore Indians every month.", ["reach 2 crore"]],
+      ["We speak to an audience of 2 crore Indians.", ["audience of 2 crore"]],
+      ["We have a follower base of 25M+.", ["follower base of 25M+"]],
+      ["Our views crossed 1B last month.", ["views crossed 1B last month"]],
+      // A single figure, and a next label that is not an audience word.
+      ["Followers: 2025.", ["Followers: 2025"]],
+      ["Followers: 2025. Likes: 5000.", ["Followers: 2025"]],
+      ["Followers: 2025. View count: 5000.", ["Followers: 2025", "View count: 5000"]],
+      ["Reach: 5,000,000. Views: 2,000,000.", ["Reach: 5,000,000", "Views: 2,000,000"]],
+      ["Followers 2000, views 5000 a day", ["2000, views", "views 5000 a day"]],
+    ];
+    for (const [t, claims] of found) expect(O.claimsIn(t), t).toEqual(claims);
+    // The number's own words win: this is the claim "5M+ followers", once.
+    expect(O.claimsIn("We reach over 5M+ followers.")).toEqual(["5M+ followers"]);
+    for (const t of [
+      "Reach us at 98200 12345.", "You can reach me on 98200 12345.", "We reach 100+ brands every month.", "We have a reach of 500+ cities.", "Our viewers are 18+.",
+      "Compare the views of 2025 with last year.", "Our reach in 2025 doubled.", "Watch our plays at 1080p.", "Our reach is 5 minutes away.", "Our reach is 10,000% up on last year.",
+    ]) {
+      expect(O.claimsIn(t), t).toEqual([]);
+    }
+    // The next number has its own word: this is one claim, not "views 1.2M".
+    expect(O.claimsIn("That reel got 5M views 1.2M likes and 30k comments.")).toEqual(["5M views"]);
+    const day = ["300M+ views a day"];
+    for (const t of ["Daily views: 300M+", "Our pages get views of 300M+ a day.", "We reach over 300M+ views a day.", "Views: 300M+"]) expect(O.unapprovedClaims(t, day), t).toEqual([]);
+    expect(O.unapprovedClaims("Hourly views: 300M+", day)).toEqual(["Hourly views: 300M+"]);
+    expect(O.unapprovedClaims("Our daily reach is 300M+.", day)).toEqual(["daily reach is 300M+"]);
+    expect(O.unapprovedClaims("Views: 500M+ a day", day)).toEqual(["Views: 500M+ a day"]);
+    // An admin may write the approved claim label first.
+    expect(O.unapprovedClaims("We have 25M+ followers. Followers: 25M+", ["Followers: 25M+"])).toEqual([]);
+    // Before a verb the listed word is the subject.
+    expect(O.unapprovedClaims("Our network reaches 5M+ a month and our reels reach 5M+ a month.", ["5M+ reach a month"])).toEqual([]);
+    const body = `${good.body}\n\nQuick numbers:\n• Followers: 25M+`;
+    expect(O.lintMessage({ ...good, body }, ctx(parties)).warnings.map((w) => w.message)).toEqual(["“Followers: 25M+” is not one of the approved claims."]);
+  });
+
+  it("claims: a handle, an aside in brackets or a typed dash before “in” / “since”; a platform is not an event", () => {
+    for (const [t, claim] of [
+      // "_in" and ".in" end a handle or a site: no clause starts there.
+      ["Our last reel got @netflix_in 2025 followers in a day.", "2025 followers in a day"],
+      ["Our last reel got @mamaearth.in 2025 followers in a day.", "2025 followers in a day"],
+      ["We sent amazon.in 2030 visitors last month.", "2030 visitors last month"],
+      // An aside closed inside a sentence opens nothing.
+      ["Our last reel resulted (so far!) in 2025 followers.", "2025 followers"],
+      ["Your launch brought (we counted.) in 2025 users.", "2025 users"],
+      // A platform or a page between her / its / their / his and the number is not an event's name.
+      ["Last month our pages got her Instagram 2025 real followers.", "2025 real followers"],
+      ["We got his YouTube 2030 organic subscribers.", "2030 organic subscribers"],
+      ["Our Bollywood page and its Instagram 2025 loyal fans will see your reel.", "2025 loyal fans"],
+    ] as Array<[string, string]>) {
+      expect(O.claimsIn(t), t).toEqual([claim]);
+    }
+    for (const t of [
+      "Our network grew fast--in 2025 views doubled.", "We have come a long way--since 2019 followers have trusted our pages.", "Our network grew fast -- in 2025 views doubled.",
+      "“Great reel!” In 2025 views per day doubled.", "“It was slow,” in 2025 views a day doubled.", "_In 2025 views per day doubled_", "Loved her Holi 2026 reel views.",
+    ]) {
+      expect(O.claimsIn(t), t).toEqual([]);
     }
   });
 

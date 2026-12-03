@@ -105,8 +105,16 @@ A message may state only what a person has confirmed.
   a party from a lead, or correcting its name or handle, takes back approved messages that name
   it, and notes the drafts that do, so an approval already on its way is refused.
 - Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
-  number-with-a-claim is flagged for the approver, with up to two describing words in between
-  ("10M monthly views"). A claim must match an approved one as a whole, time frame included:
+  number-with-a-claim is flagged for the approver, with up to three describing words of any kind
+  in between ("10M monthly views", "5M+ happy users", "50,000 new followers in a week", "10 lakh+
+  Gen Z viewers"). A plural or a word such as for / who / that in between means the number counts
+  something else, so it is not a claim ("200+ brands and reach", "50,000 for story views"); after
+  a number that can be a year (1900 to 2099 written bare) only a fixed list of describing words
+  is read, plus new / more / extra / additional ("2000 new followers"). A figure written after
+  what it counts is flagged too: "Followers: 25M+", "Reach - 500M+ a day", "a reach of 500M+",
+  "our reach is 500M+ a day", "our pages reach 500M+ a day" (not an age or a small count: "viewers
+  are 18+", "reach 100+ brands"). A claim must match an approved one as a whole, whichever way
+  round either is written, time frame included:
   "50 million followers" is not covered by an approved "250 million followers", and "300M+ views
   an hour" is not "300M+ views a day" ("every day" and "daily" read as "a day"). A time frame
   counts in the usual spellings ("every 2 hours", "every two hours", "in a few hours", "in 2hrs",
@@ -116,10 +124,12 @@ A message may state only what a person has confirmed.
   from 2001 to 2039 (a fixed range, so a message's checks never change with the calendar; it
   needs widening before 2040), and stand after a month or FY ("March 2025 views a day",
   "mid-2025"), after "in", "since" or "during" opening the clause ("In 2025 views per day
-  doubled") or ending its phrase ("We worked with Drools in 2025. People loved it"), before a
+  doubled"; not inside a handle or a site: "@netflix_in 2025 followers" is a count, and not after
+  an aside closed inside a sentence: "resulted (so far!) in 2025 followers") or ending its phrase ("We worked with Drools in 2025. People loved it"), before a
   singular word ("Diwali 2026 fan fest"), or after "your" with describing words and no rate
   ("your 2026 reel views"; also after a name that follows your / their / his / her / its: "your
-  IPL 2026 reel views"). "In March 2000 followers joined our pages", "grows by 2025 followers a
+  IPL 2026 reel views"; a platform or page word is not such a name: "got her Instagram 2025 real
+  followers" is a count). "In March 2000 followers joined our pages", "grows by 2025 followers a
   day", "got her 2025 organic followers", "our 2025 active followers" and "has OVER 2025 active
   followers" are claims.
 - A generic opener ("Hope you are doing well") is flagged.

@@ -390,12 +390,45 @@ export function genericOpener(body: string): string | null {
   return null;
 }
 
-// A size ("300M+", "1 million", "25,000"), up to two words that describe the audience ("monthly",
-// "organic"), what it counts, and the time frame when one is given: the time frame is part of the
-// claim, so "300M+ views an hour" is not the approved "300M+ views a day" (review, 2026-12-02).
-// Every part is a bounded alternation.
+// A size ("300M+", "1 million", "25,000"), the words that describe the audience ("monthly",
+// "organic", "new", "Gen Z"), what it counts, and the time frame when one is given: the time frame
+// is part of the claim, so "300M+ views an hour" is not the approved "300M+ views a day" (review,
+// 2026-12-02). Every part is a bounded alternation.
 const CLAIM_SIZE = "\\d[\\d,.]{0,12}\\s?(?:\\+|k|m|b|mn|bn|cr|million|billion|lakhs?|crores?)?\\+?";
+// The describing words read after ANY number, also one that can be a year ("2025 active followers").
 const CLAIM_QUALIFIER = "monthly|daily|weekly|yearly|hourly|annual|organic|unique|total|active|engaged|combined|average|avg|loyal|real|genuine|verified|potential|estimated|video|reel|reels|story|page|network|social|instagram|youtube|facebook|plus";
+const LISTED_QUALIFIER = new Set(CLAIM_QUALIFIER.split("|"));
+/**
+ * Growth words are read after a number that can be a year too, when nothing stands between them:
+ * "2000 new followers", "2025 more followers" — not "By 2026, more people will watch reels".
+ */
+const GROWTH_WORD = new Set(["new", "more", "extra", "additional"]);
+/**
+ * Any word, for the describing words after a number that cannot be a year: "5M+ happy users",
+ * "50,000 new followers", "10 lakh+ Gen Z viewers", "3M+ Instagram and Facebook followers". With
+ * only the listed words, any other word hid the claim (review, 2026-12-03).
+ */
+const CLAIM_WORD = "[A-Za-z][A-Za-z'’-]{0,23}";
+/**
+ * Words that are never part of what describes an audience. They start another phrase, so the
+ * number before them counts something else: "we charge 50,000 for story views".
+ */
+const CLAIM_BREAK = new Set([
+  "for", "to", "per", "with", "from", "by", "at", "on", "as", "than", "that", "who", "which", "where", "when", "while", "because", "if", "but", "so",
+  "is", "are", "was", "were", "be", "has", "have", "had", "will", "would", "can", "could", "we", "you", "they", "it", "i",
+]);
+/** Plurals that do describe an audience ("sports fans", "news readers"). */
+const PLURAL_DESCRIBER = new Set(["sports", "news", "kids", "shorts", "series", "stories", "movies", "games", "its", "always", "yes"]);
+/**
+ * A plural between a number and the audience word is what the number counts, so the audience word
+ * belongs to what follows: "200+ brands and reach", "1,200 stores and people", "50+ creators who
+ * reach". Not "business", "bonus", "this" (no plural), nor a possessive ("women's", "creators'").
+ */
+function countedNoun(wordIn: string): boolean {
+  const w = wordIn.toLowerCase();
+  if (w.length < 3 || !w.endsWith("s") || /(?:ss|us|is|['’]s)$/.test(w)) return false;
+  return !PLURAL_DESCRIBER.has(w);
+}
 // Plurals and "-ship" forms are listed: the word must end where the list ends ("audiences" once matched nothing).
 const CLAIM_AUDIENCE = "views?|viewers?|viewership|followers?|reach|impressions?|audiences?|subscribers?|people|users?|fans?|readers?|readership|listeners?|visitors?|downloads?|streams?|plays?";
 const CLAIM_UNIT = "seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|mths?|years?|yrs?|fortnights?|quarters?|annum|decades?";
@@ -424,7 +457,31 @@ const CLAIM_FRAME =
   `|\\s{1,2}(?:this|last|past|next)\\s{1,2}(?:(?:${CLAIM_N})\\s{1,2})?(?:${CLAIM_UNIT})\\b` + //                     this month, last 30 days
   `|\\s{1,2}(?:daily|weekly|monthly|yearly|hourly|annually|nightly|everyday|overnight)\\b` + //                     daily, overnight
   `|\\s{1,2}p\\.\\s?[dwma]\\.`; //                                                                                     p.d., p.m.
-const CLAIM = new RegExp(`(${CLAIM_SIZE})\\s{0,2}((?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,2})(${CLAIM_AUDIENCE})\\b(${CLAIM_FRAME})?`, "gi");
+// The describing words are up to two listed ones (the pattern before 2026-12-03, tried first, so
+// every claim it found is found the same way), or one to three words of any kind after a space, as
+// few as reach the audience word: "5M+ followers love our reach" is the claim "5M+ followers".
+const CLAIM = new RegExp(
+  `(${CLAIM_SIZE})(\\s{0,2}(?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,2}|\\s{1,2}(?:${CLAIM_WORD}\\s{1,2}){1,3}?)(${CLAIM_AUDIENCE})\\b(${CLAIM_FRAME})?`,
+  "gi",
+);
+/**
+ * A figure written AFTER what it counts: "Followers: 25M+", "Reach - 500M+ a day", "a reach of
+ * 500M+", "our reach is 500M+ a day", "we reach 500M+ every month", "follower base of 2 crore".
+ * The pattern above reads a number and then its words, so none of these was a claim (review,
+ * 2026-12-03). Groups: describing words, the audience word, "count" / "base", the link, a hedge
+ * ("over", "nearly"), the size, the time frame. ⚠️ The size must end there (no letter, digit or
+ * "%" after it, and no "+" left over): "views at 1080p", "reach of 5 minutes", "plays at 60fps"
+ * and "reach is 10,000% up" are not sizes.
+ */
+const CLAIM_LINK =
+  "\\s{0,2}[:=(]\\s{0,2}" + //                Followers: 25M+, Views = 1.2B, followers (25M+)
+  "|\\s{1,2}[-\u2013\u2014]\\s{1,2}" + // Reach - 500M+ a day
+  "|\\s{1,2}(?:(?:of|is|are|was|were|at|over|above|crossed|hit|reached|passed|exceeded|touched|topped|surpassed|stands\\s{1,2}at|now\\s{1,2}at)\\s{1,2})?"; // a reach of 500M+, reach is 500M+, reach 500M+
+const LABEL = new RegExp(
+  `\\b((?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,3})(${CLAIM_AUDIENCE}|reach(?:es|ed|ing))\\b((?:\\s{1,2}(?:counts?|base|size|total|numbers?|figures?|strength))?)(${CLAIM_LINK})((?:(?:${CLAIM_HEDGE}|now|already|at\\s{1,2}least|up\\s{1,2}to)\\s{1,2}){0,2})(${CLAIM_SIZE})(?![A-Za-z\\d%+])(${CLAIM_FRAME})?`,
+  "gi",
+);
+const AUDIENCE_WORD = new RegExp(`^(?:${CLAIM_AUDIENCE})$`, "i");
 
 /**
  * A size that can be a year ("2026"), not a count: 2001 to 2039. ⚠️ A FIXED window, never one that
@@ -461,6 +518,14 @@ const CLAUSE_JOIN = new Set(["and", "but", "so", "then", "while", "yet", "or", "
 const YEAR_DETERMINER = new Set(["your", "their", "his", "her", "its"]);
 /** Capitalised for emphasis, never an event's name: "your TOP 2000 active fans". */
 const COUNT_MODIFIER = new Set(["top", "over", "under", "about", "around", "nearly", "almost", "only", "just", "first", "last", "next", "best", "latest", "total", "all", "more", "least", "full"]);
+/**
+ * A platform or a page is not an event either: "got her Instagram 2025 real followers" and "our page
+ * and its Instagram 2025 loyal fans" are counts (review, 2026-12-03).
+ */
+const PLATFORM_WORD = new Set([
+  "instagram", "insta", "ig", "youtube", "yt", "facebook", "fb", "meta", "twitter", "snapchat", "linkedin", "tiktok", "threads", "whatsapp", "telegram",
+  "reel", "reels", "shorts", "story", "stories", "page", "pages", "channel", "account", "profile", "handle", "post", "video",
+]);
 
 const CLOSING_MARK = /["'\u201D\u2019\u00BB)\]]/;
 /**
@@ -468,22 +533,25 @@ const CLOSING_MARK = /["'\u201D\u2019\u00BB)\]]/;
  * between the mark and the word.
  * - , ; ( [ a dash or a hyphen standing alone, a bullet, an ellipsis or "|";
  * - an emoji, an arrow or a symbol used as a bullet: "👋 Since 2019 users…", "✅ In 2025 views…";
- * - an opening quote or emphasis mark: “In 2025 …”, "In 2025 …", _In 2025 …_;
- * - a closing quote or bracket after the end of a sentence (“Great reel!” In 2025 …), and a list
- *   number ("1) In 2025 …").
+ * - an opening quote or emphasis mark: “In 2025 …”, "In 2025 …", _In 2025 …_ — when it starts a
+ *   word of its own, never inside a handle ("@netflix_in 2025 followers" is a count);
+ * - a closing quote or bracket after the end of a sentence, when the word has a capital (“Great
+ *   reel!” In 2025 …): an aside closed inside a sentence opens nothing ("resulted (so far!) in 2025
+ *   followers" is a count); after , ; : it does (“…,” in 2025 …); and a list number ("1) In 2025 …").
  * A hyphen inside a word never gets here: wordBefore reads "check-in" as one word, so "check-in 2025
  * users a day" has no "in" before the number (review, 2026-12-03).
  */
-function opensClauseAfter(text: string, gap: number, glued: boolean): boolean {
+function opensClauseAfter(text: string, gap: number, glued: boolean, capital: boolean): boolean {
   const low = text.charCodeAt(gap - 1);
   // An emoji outside the basic plane is two UTF-16 units.
   const c = gap >= 2 && low >= 0xdc00 && low <= 0xdfff ? text.slice(gap - 2, gap) : text[gap - 1];
   if (/[-;,(\[\u2013\u2014\u2022\u2026*|\u201C\u2018\u00AB\u201E]/.test(c)) return true;
-  if (glued && (c === '"' || c === "'" || c === "_")) return true;
+  if (glued && (c === '"' || c === "'" || c === "_")) return gap < 2 || !/[A-Za-z0-9]/.test(text[gap - 2]);
   if (CLOSING_MARK.test(c)) {
     let q = gap - 1;
     while (q > 0 && CLOSING_MARK.test(text[q - 1])) q--;
-    if (q > 0 && /[.!?;,:]/.test(text[q - 1])) return true;
+    if (q > 0 && /[;,:]/.test(text[q - 1])) return true;
+    if (q > 0 && /[.!?]/.test(text[q - 1])) return capital;
     return c === ")" && /(?:^|[\s(])(?:\d{1,2}|[A-Za-z])\)$/.test(text.slice(Math.max(0, gap - 5), gap));
   }
   return /[\p{So}\u2190-\u21FF\uFE0F\u200D\u20E3\u{1F3FB}-\u{1F3FF}]/u.test(c);
@@ -499,14 +567,18 @@ function wordBefore(text: string, at: number): { word: string; sentenceStart: bo
     let end = from;
     while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
     let start = end;
-    // A hyphen inside a word is part of it ("check-in" is not the word "in").
-    while (start > 0 && end - start < 24 && /[A-Za-z'-]/.test(text[start - 1])) start--;
+    // A hyphen inside a word is part of it ("check-in" is not the word "in"); two hyphens are a dash
+    // typed on a keyboard, never part of a word ("grew fast--in 2025 views doubled").
+    while (start > 0 && end - start < 24 && /[A-Za-z'-]/.test(text[start - 1]) && !(text[start - 1] === "-" && text[start - 2] === "-")) start--;
     // A quote or a dash in front is not ('In 2025 …', "-In 2025 …").
     while (start < end && (text[start] === "'" || text[start] === "-")) start++;
     let gap = start;
     while (gap > 0 && /\s/.test(text[gap - 1])) gap--;
-    const sentenceStart = gap === 0 || /[.!?:]/.test(text[gap - 1]) || text.slice(gap, start).includes("\n");
-    const clauseStart = sentenceStart || opensClauseAfter(text, gap, gap === start);
+    // A "." glued between letters is inside a handle or a site ("@mamaearth.in 2025 followers",
+    // "amazon.in 2030 visitors"), not the end of a sentence.
+    const inside = gap === start && gap >= 2 && text[gap - 1] === "." && /[A-Za-z0-9]/.test(text[gap - 2]);
+    const sentenceStart = gap === 0 || (/[.!?:]/.test(text[gap - 1]) && !inside) || text.slice(gap, start).includes("\n");
+    const clauseStart = sentenceStart || opensClauseAfter(text, gap, gap === start, /[A-Z]/.test(text[start] ?? ""));
     return { word: text.slice(start, end), start, sentenceStart, clauseStart };
   };
   const one = back(at);
@@ -515,15 +587,38 @@ function wordBefore(text: string, at: number): { word: string; sentenceStart: bo
   return { word: one.word, sentenceStart: one.sentenceStart, opensClause, before: two.word };
 }
 
-/** Audience / performance claims in a text: a size and what it counts (with its time frame). */
-export function claimsIn(textIn: string): string[] {
+/**
+ * A claim as found: where it starts, as it is written (what the approver is shown), and written
+ * number first (what is compared with the approved claims: "reach is 500M+ a day" → "500M+ reach a day").
+ */
+type FoundClaim = { at: number; text: string; canon: string };
+
+function findClaims(textIn: string): FoundClaim[] {
   const text = textIn.slice(0, 8000);
-  const out: string[] = [];
+  const out: FoundClaim[] = [];
+  /** The number-first claims, by where their number starts. */
+  const numbered = new Map<number, { claim: FoundClaim; crossed: boolean }>();
   for (const m of text.matchAll(CLAIM)) {
     const size = m[1].trim();
     const digits = size.replace(/\D/g, "").length;
     // "+", "k", "M", "million", "crore": a size word makes it a claim; a bare number needs 4 digits.
     const sized = /[^\d,.\s]/.test(size);
+    const bare = size.replace(/[.,]+$/, "");
+    // Describing words beyond the listed ones ("5M+ happy users", "100M+ monthly organic video
+    // views") are read only when the number cannot be a year (1900 to 2099 written bare: "In 1999
+    // our viewers…", "Diwali 2025 was huge and viewers…" are not claims; a growth word is read
+    // after those too), nothing stands between the number and its words ("We paid 50,000. Happy
+    // users…"), and no word in between shows that the number counts something else ("200+ brands
+    // and reach", "50,000 for story views").
+    const words = m[2].trim() ? m[2].trim().split(/\s+/) : [];
+    const free = words.filter((w) => !LISTED_QUALIFIER.has(w.toLowerCase()));
+    if (free.length > 0 || words.length > 2) {
+      const yearLike = !sized && /^(?:19|20)\d\d$/.test(bare);
+      const growthOnly = words.length <= 2 && free.every((w) => GROWTH_WORD.has(w.toLowerCase()));
+      if ((yearLike && !growthOnly) || bare !== size || free.some((w) => CLAIM_BREAK.has(w.toLowerCase()) || countedNoun(w))) continue;
+      // "18+" is an age, not the size of an audience: "our 18+ male audience".
+      if (digits < 3 && !/[a-z]/i.test(size)) continue;
+    }
     // ⚠️ A year is not a count, and a count that looks like one still is (reviews, 2026-12-02 and
     // -03). When in doubt it stays a claim: a false warning costs the approver a tick, a missed one
     // lets an unapproved claim go out. It is a year only when it is 2001 to 2039 (YEAR_SIZE; the
@@ -536,14 +631,13 @@ export function claimsIn(textIn: string): string[] {
     // - no rate follows, describing words do, and right before it is "your" ("your 2026 reel
     //   views"), or a name after your / their / his / her / its ("your Holi 2026 reel views", "their
     //   IPL 2026 reel views") — not "our 2025 active followers", "got her 2025 organic followers".
-    const bare = size.replace(/[.,]+$/, "");
     if (!sized && YEAR_SIZE.test(bare)) {
       const { word, sentenceStart, opensClause, before } = wordBefore(text, m.index ?? 0);
       // "mid-2025", "FY-2025": the hyphen that joins the word to the year is not part of the word.
       const lead = word.replace(/-+$/, "").toLowerCase();
       const rate = Boolean(m[4]);
       const describing = m[2].trim() !== "";
-      const aName = ((/^[A-Z][a-z]/.test(word) && !sentenceStart) || /^[A-Z]{2,5}$/.test(word)) && !COUNT_MODIFIER.has(lead);
+      const aName = ((/^[A-Z][a-z]/.test(word) && !sentenceStart) || /^[A-Z]{2,5}$/.test(word)) && !COUNT_MODIFIER.has(lead) && !PLATFORM_WORD.has(lead);
       // A mark right after it ends the phrase, so "in 2025." is a date wherever it stands: "We worked with Drools in 2025. People loved it."
       const date = DATE_WORDS.has(lead.split("-").pop() ?? "") || (YEAR_PREP.has(lead) && (opensClause || bare !== size));
       // The next two read the year as describing the words after it, so nothing stands between them.
@@ -551,9 +645,60 @@ export function claimsIn(textIn: string): string[] {
       const event = !rate && bare === size && describing && (lead === "your" || (aName && YEAR_DETERMINER.has(before.toLowerCase())));
       if (date || singular || event) continue;
     }
-    if (digits >= 4 || sized) out.push(m[0].trim());
+    if (digits >= 4 || sized) {
+      const claim = { at: m.index ?? 0, text: m[0].trim(), canon: m[0].trim() };
+      numbered.set(claim.at, { claim, crossed: bare !== size });
+      out.push(claim);
+    }
   }
-  return out;
+  // A figure written after what it counts (see LABEL).
+  const replaced = new Set<FoundClaim>();
+  for (const m of text.matchAll(LABEL)) {
+    const quals = m[1];
+    const count = m[3];
+    const link = m[4];
+    const frame = m[7] ?? "";
+    const bare = m[6].trim().replace(/[.,]+$/, "");
+    const digits = bare.replace(/\D/g, "").length;
+    const unit = /[a-z]/i.test(bare);
+    const plus = bare.includes("+");
+    // An age or a small count is not the size of an audience: "our viewers are 18+", "reach 25 cities".
+    if (!unit && digits < 4 && !(plus && digits >= 3)) continue;
+    // A bare number that can be a year is one after a word ("the views of 2025", "our reach 2025
+    // onwards"), unless a colon gives it as the value: "Followers: 2025".
+    if (!unit && !plus && /^(?:19|20)\d\d$/.test(bare) && !/[:=]/.test(link)) continue;
+    const at = (m.index ?? 0) + quals.length + m[2].length + count.length + link.length + m[5].length;
+    const first = numbered.get(at);
+    // The number has its own words after it: "reach over 5M+ followers" is the claim "5M+ followers".
+    if (first && !first.crossed) continue;
+    // …or it counts something else: "we reach 100+ brands", "a reach of 500+ cities", "5M views
+    // 1.2M likes". After "reach", or a link word, a number with a unit is an audience whatever it is
+    // called: "we reach 2 crore Indians", "reach 5M+ pet lovers", "an audience of 2 crore Indians".
+    if (!frame && !/[:=]/.test(link) && !(unit && (/^reach/i.test(m[2]) || /[a-z]/i.test(link)))) {
+      const after = at + m[6].trimEnd().length;
+      const next = /^\s{1,2}([A-Za-z][A-Za-z'’-]{0,23})/.exec(text.slice(after, after + 28))?.[1];
+      if (next && countedNoun(next) && !AUDIENCE_WORD.test(next)) continue;
+    }
+    // “2025. View” read across the full stop gives way to “Followers: 2025”.
+    if (first) replaced.add(first.claim);
+    let shown = (frame ? m[0] : m[0].replace(/[\s.,]+$/, "")).trim();
+    if (link.includes("(") && !frame && text[at + m[6].trimEnd().length] === ")") shown += ")";
+    let audience = m[2].toLowerCase().replace(/^reach(?:es|ed|ing)$/, "reach");
+    // "Follower base: 25M+", "view count: 5000" are the claims "25M+ followers", "5000 views".
+    if (SINGULAR_AUDIENCE.has(audience) && audience !== "audience") audience += "s";
+    // Before a verb the listed word is the subject, not a describing word: "our network reaches
+    // 500M+ a month", "our reels reach 5M+ a month" ("our network reach is 500M+" keeps it).
+    const verb = /^reach(?:es|ed|ing)$/i.test(m[2]) || (/^reach$/i.test(m[2]) && link.trim() === "");
+    const describing = verb ? "" : quals.trim();
+    const canon = `${bare} ${describing} ${audience}${frame}`.replace(/\s+/g, " ").trim();
+    out.push({ at: m.index ?? 0, text: shown, canon });
+  }
+  return out.filter((c) => !replaced.has(c)).sort((a, b) => a.at - b.at);
+}
+
+/** Audience / performance claims in a text: a size and what it counts (with its time frame). */
+export function claimsIn(textIn: string): string[] {
+  return findClaims(textIn).map((c) => c.text);
 }
 
 const FRAME_ADJ: Record<string, string> = { daily: "day", everyday: "day", nightly: "day", overnight: "night", weekly: "week", monthly: "month", yearly: "year", hourly: "hour", annually: "year", annual: "year" };
@@ -645,8 +790,11 @@ function claimIn(approved: string, claim: string): boolean {
  * because "250 million followers" was approved (review, 2026-12-02).
  */
 export function unapprovedClaims(textIn: string, approved: readonly string[]): string[] {
-  const ok = approved.map(claimKey).filter(Boolean);
-  return claimsIn(textIn).filter((c) => !ok.some((a) => claimIn(a, claimKey(c))));
+  // An approved claim may be written either way round ("Followers: 25M+" as well as "25M+ followers").
+  const ok = approved.flatMap((a) => [a, ...findClaims(a).map((c) => c.canon)]).map(claimKey).filter(Boolean);
+  return findClaims(textIn)
+    .filter((c) => !ok.some((a) => claimIn(a, claimKey(c.canon))))
+    .map((c) => c.text);
 }
 
 const PLACEHOLDERS = [

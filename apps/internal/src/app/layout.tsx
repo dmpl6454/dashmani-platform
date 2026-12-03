@@ -13,6 +13,7 @@ import { canAccessPath, homePathFor } from "@/lib/roles";
 import { BoxesLoader } from "@/components/boxes-loader";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
+import { WhatsAppSupport } from "@dashmani/shared/src/support/WhatsAppSupport";
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<any>(null);
@@ -198,6 +199,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </div>
           )}
         </AuthContext.Provider>
+        {/* WhatsApp support + Report a problem on every domain and subdomain (2026-12-03). */}
+        <WhatsAppSupport site="the staff portal" />
       </body>
     </html>
   );

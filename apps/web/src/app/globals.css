@@ -571,3 +571,38 @@ input[type="date"].input { color-scheme: dark; }
   .static { display: none; }
   .ticker { overflow-x: auto; }
 }
+
+/* Report a problem (/report-bug, 2026-12-03). body is overflow:hidden for the channel surf,
+   so this page scrolls inside its own box. */
+.rb-page { height: 100dvh; overflow-y: auto; background: var(--bg); padding: 48px 16px 120px; }
+.rb-wrap { max-width: 640px; margin: 0 auto; }
+.rb-back { color: var(--text-2); font-size: 14px; }
+.rb-h1 { font-size: clamp(36px, 7vw, 56px); font-weight: 800; letter-spacing: -0.03em; line-height: 1; margin: 20px 0 14px; }
+.rb-lede { color: var(--text-2); font-size: 16px; line-height: 1.55; margin-bottom: 32px; }
+.rb-lede a { color: var(--light); text-decoration: underline; }
+.rb-form { display: grid; gap: 20px; }
+.rb-row { display: grid; gap: 20px; grid-template-columns: 1fr; }
+@media (min-width: 700px) { .rb-row { grid-template-columns: 1fr 1fr; } }
+.rb-field { display: grid; gap: 8px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.rb-field > span, .rb-field > legend { font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-2); padding: 0; }
+.rb-field em { font-style: normal; text-transform: none; letter-spacing: 0; color: var(--muted); }
+.rb-field input, .rb-field select, .rb-field textarea {
+  width: 100%; background: var(--surface); color: var(--text); border: 2px solid var(--input-border);
+  padding: 13px 14px; font: inherit; font-size: 16px; border-radius: 0; resize: vertical;
+}
+.rb-field input:focus, .rb-field select:focus, .rb-field textarea:focus { border-color: var(--accent); outline: none; }
+.rb-field [aria-invalid="true"] { border-color: #f87171; }
+.rb-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.rb-chip { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; padding: 10px 14px; border: 2px solid var(--input-border); cursor: pointer; font-size: 14px; }
+.rb-chip input { accent-color: var(--accent); }
+.rb-chip.on { border-color: var(--accent); background: var(--lit); }
+.rb-err { color: #fca5a5; font-size: 13px; }
+.rb-btn { height: 56px; background: var(--accent); color: #fff; border: 0; font: inherit; font-size: 17px; font-weight: 700; cursor: pointer; }
+.rb-btn:hover { background: var(--accent-600); }
+.rb-btn:disabled { opacity: 0.6; cursor: progress; }
+.rb-btn-ghost { background: transparent; border: 2px solid var(--input-border); padding: 0 20px; margin-top: 16px; }
+.rb-fine { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.rb-hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+.rb-done { border: 2px solid var(--accent); padding: 24px; }
+.rb-done h2 { font-size: 24px; margin-bottom: 8px; }
+.rb-done p { color: var(--text-2); line-height: 1.5; }

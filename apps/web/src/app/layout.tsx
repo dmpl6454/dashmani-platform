@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
+import { WhatsAppSupport } from "@dashmani/shared/src/support/WhatsAppSupport";
 
 // Self-hosted from ./fonts (next/font/local), not next/font/google, so the build never
 // fetches from fonts.googleapis.com (a flaky fetch failed the 2026-11-02 deploy). Latin +
@@ -62,6 +63,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body>
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(orgJsonLd).replace(/</g, "\\u003c") }} />
         {children}
+        {/* WhatsApp support + Report a problem on every domain and subdomain (2026-12-03). */}
+        <WhatsAppSupport site="digitalsukoon.com" reportHref="/report-bug" offsetBottom={72} />
       </body>
     </html>
   );

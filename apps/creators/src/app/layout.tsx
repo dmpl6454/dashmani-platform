@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { Providers } from "@/components/providers";
+import { WhatsAppSupport } from "@dashmani/shared/src/support/WhatsAppSupport";
 
 export const metadata: Metadata = {
   title: { default: "Digital Sukoon Creators", template: "%s · Digital Sukoon Creators" },
@@ -24,6 +25,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body>
         <Providers>{children}</Providers>
+        {/* WhatsApp support + Report a problem on every domain and subdomain (2026-12-03). */}
+        <WhatsAppSupport site="the creator portal" />
       </body>
     </html>
   );

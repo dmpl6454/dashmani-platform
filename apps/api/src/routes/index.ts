@@ -21,6 +21,7 @@ import hrFeaturesRoutes from "./hr-features.routes";
 import publicJobsRoutes from "./public-jobs.routes";
 import publicStatsRoutes from "./public-stats.routes";
 import publicEnquiryRoutes from "./public-enquiry.routes";
+import publicBugReportRoutes from "./public-bug-report.routes";
 import metaOauthRoutes from "./meta-oauth.routes";
 import metaRoutes from "./meta.routes";
 import youtubeOauthRoutes from "./youtube-oauth.routes";
@@ -109,5 +110,6 @@ router.use(hrFeaturesRoutes);
 router.use(publicJobsRoutes);
 router.use(publicStatsRoutes);
 router.use(publicEnquiryRoutes);
+router.use(publicBugReportRoutes);
 
 export default router;

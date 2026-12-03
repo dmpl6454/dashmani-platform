@@ -107,6 +107,15 @@ describe("GST arithmetic and numbering (pure)", () => {
 });
 
 describe("sales API", () => {
+  it("lists every client for the pickers, not just the first 500 by name", async () => {
+    await prisma.client.createMany({ data: Array.from({ length: 520 }, (_, i) => ({ companyName: `Bulk ${String(i).padStart(3, "0")}`, contactName: "B", email: `bulk${i}@bulk.test`, passwordHash: "x" })) });
+    await prisma.client.create({ data: { companyName: "Zz Last Co", contactName: "Z", email: "z@last.test", passwordHash: "x" } });
+    const res = await request(app).get("/v1/sales/clients").set(auth(salesToken));
+    expect(res.status).toBe(200);
+    expect(res.body.data.length).toBeGreaterThan(520);
+    expect(res.body.data.at(-1).companyName).toBe("Zz Last Co");
+  });
+
   beforeEach(seedWorld);
 
   it("gates every route on the sales permission", async () => {

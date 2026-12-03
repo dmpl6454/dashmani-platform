@@ -53,6 +53,11 @@ async function outstandingByClient(clientIds?: string[]): Promise<Map<string, nu
   return m;
 }
 
+/** The whole client list feeds the pickers on the invoice, quote, order, recurring and payment
+ *  screens. It was capped at 500 and, sorted by name, every client after ~"Su" (607 on prod,
+ *  2026-12-03) could not be picked. Keep the cap well above the real count. */
+export const SALES_CLIENT_LIST_MAX = 5000;
+
 export async function listSalesClients(q?: string) {
   const term = q?.trim();
   const clients = await prisma.client.findMany({
@@ -67,7 +72,7 @@ export async function listSalesClients(q?: string) {
         }
       : {},
     orderBy: { companyName: "asc" },
-    take: 500,
+    take: SALES_CLIENT_LIST_MAX,
     select: clientSelect,
   });
   const outstanding = await outstandingByClient(clients.map((c) => c.id));

@@ -3,7 +3,7 @@ import { prisma } from "@dashmani/db";
 import type { CreatorLinkPlatform } from "@dashmani/shared/src/validators/creator";
 import { AppError } from "../../middleware/error-handler";
 import { invalidateCatalogueCache } from "../campaign/rate-card.service";
-import { lookupPublicInstagramProfile } from "../social-insights/meta-followers";
+import { lookupInstagramProfile } from "./instagram-lookup";
 import { resolveYouTubeChannel } from "../social-insights/youtube-followers";
 import { adminAlert } from "./creator-email";
 import { LIVE_CONNECTION_STATUSES, toAssetView } from "./creator-view";
@@ -127,7 +127,7 @@ async function resolveLink(platform: CreatorLinkPlatform, link: string): Promise
   if (platform === "instagram") {
     const username = parseInstagram(link);
     if (!username) throw new AppError(400, "BAD_LINK", "That isn't an Instagram profile link. Paste the link to your profile (instagram.com/yourname) or your @username.");
-    const p = await lookupPublicInstagramProfile(username);
+    const p = await lookupInstagramProfile(username);
     if (p.status === "unavailable") throw new AppError(503, "LOOKUP_BUSY", "We couldn't reach Instagram just now. Please try again in a few minutes.");
     if (p.status === "not_found") {
       throw new AppError(
@@ -273,7 +273,7 @@ export async function checkLinkPage(creatorId: string, assetId: string) {
   let error: string;
 
   if (a.kind === "instagram_account") {
-    const p = await lookupPublicInstagramProfile(a.username ?? "");
+    const p = await lookupInstagramProfile(a.username ?? "");
     if (p.status === "unavailable") throw new AppError(503, "LOOKUP_BUSY", "We couldn't reach Instagram just now. Please try again in a few minutes.");
     if (p.status === "ok" && p.id !== a.metaId) {
       error = "This username now belongs to a different Instagram account. Remove this page and add it again.";

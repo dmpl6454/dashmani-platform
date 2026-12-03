@@ -92,6 +92,11 @@ is marked failed. A restart (every deploy) remembers the block: it is kept in `s
 under `outreach.emailBlock`. To end a block by hand once the mailbox is fixed, delete that row
 and restart the API (`pm2 restart api`); an email going out ends it by itself.
 
+If an approved email shows "The checks before sending keep failing with a server error", the
+server could not re-check it three times in a row (a database problem, not the email's text). It
+stays approved and is tried again every hour. Look at the API log for lines starting
+`[outreach] re-check before sending failed`; once the cause is fixed it goes out by itself.
+
 Without the mailbox, approved emails are sent by hand: **Copy message** and **Open in my mail
 app** include the line on how to stop and the postal address, exactly as the mailbox would add
 them.

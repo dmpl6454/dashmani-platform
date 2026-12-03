@@ -101,7 +101,16 @@ export function Composer({ lead, settings, aiConfigured, initialPartyId, onClose
           let n = Math.max(0, ...earlier.map((v) => Number(/(\d+)$/.exec(v.name)?.[1] ?? 0)));
           const fresh = data.variants.filter((v) => v.origin === "ai" && !earlier.some((e) => e.body === v.body)).map((v) => ({ ...v, name: `AI variation ${++n}` }));
           const variants = [...data.variants.filter((v) => v.origin !== "ai"), ...earlier, ...fresh];
-          const ai = !fresh.length && data.ai.status !== "off" ? { ...data.ai, note: data.ai.status === "ok" ? "None of the new AI variations passed the checks; the earlier ones are still listed." : `${data.ai.note ?? "The AI writer didn't answer."} The earlier AI variations are still listed.` } : data.ai;
+          // ⚠️ The server only returns variations that passed every check. So when it returned some
+          // and none is new, they are repeats, not failures: saying "none passed the checks" sent
+          // people looking for a problem in their facts (review, 2026-12-03).
+          const returned = data.variants.some((v) => v.origin === "ai");
+          const note = returned
+            ? "The new AI variations repeat ones already listed. Ask again for different ones."
+            : data.ai.status === "ok"
+              ? "None of the new AI variations passed the checks; the earlier ones are still listed."
+              : `${data.ai.note ?? "The AI writer didn't answer."} The earlier AI variations are still listed.`;
+          const ai = !fresh.length && data.ai.status !== "off" ? { ...data.ai, note } : data.ai;
           data = { ...data, variants, ai };
         }
       }

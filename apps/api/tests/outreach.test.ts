@@ -800,6 +800,132 @@ describe("outreach", () => {
     expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).status).toBe("sent");
   });
 
+  /**
+   * Replace one method of a Prisma delegate (or of the client) while `run` runs. `make` gets the
+   * original. ⚠️ Not vi.spyOn: restoring a spy on a Prisma delegate leaves the method undefined
+   * for the tests after.
+   */
+  async function withPatched<T>(target: object, name: string, make: (original: (...a: any[]) => any) => (...a: any[]) => any, run: () => Promise<T>): Promise<T> {
+    const t = target as Record<string, unknown>;
+    const original = t[name] as (...a: any[]) => any;
+    t[name] = make((...a) => original.apply(target, a));
+    try {
+      return await run();
+    } finally {
+      t[name] = original;
+    }
+  }
+  const dbDown = () => Promise.reject(new Error("Can't reach database server at `localhost:5432`"));
+
+  it("when putting an email back fails too, the write is tried again and it is never marked “may have gone out”", async () => {
+    emailOn();
+    const { messageId } = await approvedEmail();
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    const row = () => prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    // The database goes away during the re-check: its read fails, and so does the write that puts the email back.
+    const noPutBack = (original: (...a: any[]) => any) => (args: { data?: { status?: string } }) => (args?.data?.status === "approved" ? dbDown() : original(args));
+    await withPatched(prisma.outreachCampaign, "findUnique", () => dbDown, () => withPatched(prisma.outreachMessage, "updateMany", noPutBack, () => at(0)));
+    expect(await row()).toMatchObject({ status: "sending", sentAt: null });
+    // Past its lock, with the write still failing: the mail server was never asked, so it is not swept.
+    await withPatched(prisma.outreachMessage, "updateMany", noPutBack, () => at(6));
+    expect(await row()).toMatchObject({ status: "sending", sentAt: null, lastError: null });
+    expect(mails).toHaveLength(0);
+    // The database is back: it is put back, without having used a try, and goes out.
+    expect((await at(7)).sent).toBe(1);
+    expect(await row()).toMatchObject({ status: "sent", attempts: 1 });
+    expect(mails).toHaveLength(1);
+  });
+
+  it("when the write that stops an email fails, it is tried again: the email goes back to a draft, never “may have gone out”", async () => {
+    emailOn();
+    const { messageId, contactId } = await approvedEmail();
+    // The contact's address changed behind the approval (straight in the database, as no screen can).
+    await prisma.outreachContact.update({ where: { id: contactId }, data: { email: "new@drools.test" } });
+    const noon = nextWeekdayAt(12);
+    const noDraft = (original: (...a: any[]) => any) => (args: { data?: { status?: string } }) => (args?.data?.status === "draft" ? dbDown() : original(args));
+    await withPatched(prisma.outreachMessage, "updateMany", noDraft, () => runOutreachEmailTick({ now: () => noon }));
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).status).toBe("sending");
+    await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 6 * 60_000) });
+    const back = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    expect(back).toMatchObject({ status: "draft", sentAt: null, attempts: 0 });
+    expect(back.lastError).toMatch(/address changed/);
+    expect(await prisma.outreachEvent.count({ where: { messageId, action: "message_returned" } })).toBe(1);
+    expect(mails).toHaveLength(0);
+  });
+
+  it("an email that went out is never put back or sent twice when recording it fails", async () => {
+    emailOn();
+    const { messageId } = await approvedEmail();
+    const noon = nextWeekdayAt(12);
+    let calls = 0;
+    // The mail server accepts it, then the database refuses the connection for the write that records it.
+    const refuseOnce = (original: (...a: any[]) => any) => (...a: any[]) =>
+      calls++ === 0 ? Promise.reject(Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" })) : original(...a);
+    const first = await withPatched(prisma, "$transaction", refuseOnce, () => runOutreachEmailTick({ now: () => noon }));
+    expect(first.sent).toBe(1);
+    expect(mails).toHaveLength(1);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).status).toBe("sending");
+    // The next tick records it. It is not sent again, now or once its lock and any pause have run out.
+    for (const min of [1, 10, 30]) await runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    expect(await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).toMatchObject({ status: "sent", lastError: null });
+    expect(mails).toHaveLength(1);
+    expect(await prisma.outreachEvent.count({ where: { messageId, action: "message_sent" } })).toBe(1);
+  });
+
+  it("an email whose check before sending keeps failing says so on its card, and goes out once the check works", async () => {
+    emailOn();
+    const { messageId } = await approvedEmail();
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    const row = () => prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    await withPatched(prisma.outreachCampaign, "findUnique", () => dbDown, async () => {
+      await at(0);
+      await at(6);
+      // Twice is a blip: nothing on the card yet.
+      expect(await row()).toMatchObject({ status: "approved", attempts: 0, lastError: null });
+      await at(27);
+    });
+    const stuck = await row();
+    expect(stuck).toMatchObject({ status: "approved", attempts: 0, sentAt: null });
+    expect(stuck.lastError).toMatch(/keep failing/);
+    // It is tried hourly from then on.
+    expect(stuck.nextAttemptAt!.getTime()).toBe(noon.getTime() + (27 + 60) * 60_000);
+    expect((await at(88)).sent).toBe(1);
+    expect(await row()).toMatchObject({ status: "sent", lastError: null });
+  });
+
+  it("a failed read of the saved block is made again before anything is sent, and a failed save is made again", async () => {
+    emailOn();
+    const ids: string[] = [];
+    for (const [i, url] of ["ONE00000001", "TWO00000001", "THR00000001", "FOU00000001", "FIV00000001"].entries()) {
+      ids.push((await approvedEmail(`p${i}@x${i}.test`, { url: `https://www.instagram.com/reel/${url}/` })).messageId);
+    }
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    const saved = async () => JSON.parse((await prisma.systemSetting.findUniqueOrThrow({ where: { key: OUTREACH_EMAIL_BLOCK_KEY } })).value) as { policyIds: string[] };
+    const blockKeyOnly = (original: (...a: any[]) => any) => (args: { where?: { key?: string } }) => (args?.where?.key === OUTREACH_EMAIL_BLOCK_KEY ? dbDown() : original(args));
+    mailMode = "content";
+    for (const min of [0, 5, 10]) await at(min); // two fail, the third is held for an hour
+    // A deploy restarts the API, and the first read of the saved block fails.
+    __resetOutreachEmailWorker();
+    await withPatched(prisma.systemSetting, "findUnique", blockKeyOnly, () => at(30));
+    // Nothing was tried with the block unknown: the fourth email has not been handed to the mail server.
+    expect(await prisma.outreachMessage.findUniqueOrThrow({ where: { id: ids[3] } })).toMatchObject({ status: "approved", attempts: 0 });
+    expect((await at(31)).hold).toMatch(/paused/);
+    await at(71);
+    const rows = await prisma.outreachMessage.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } });
+    expect(ids.map((id) => rows.find((r) => r.id === id)!.status)).toEqual(["failed", "failed", "approved", "approved", "approved"]);
+    // An email goes out and ends the block, but the write that clears the saved copy fails…
+    mailMode = "ok";
+    const sent = await withPatched(prisma.systemSetting, "upsert", blockKeyOnly, () => at(140));
+    expect(sent.sent).toBe(1);
+    expect((await saved()).policyIds.length).toBeGreaterThan(0);
+    // …so it is cleared on the next tick, and the next restart finds no block.
+    await at(141);
+    expect(await saved()).toMatchObject({ policyIds: [], blockSince: null });
+  });
+
   /** Another lead (another brand) with a contact at `email` and a draft email to it. */
   async function draftTo(email: string, brand: string, reel: string): Promise<{ lead: O.OutreachLead; messageId: string }> {
     const lead = await newLead({ url: `https://www.instagram.com/someactor/reel/${reel}/`, brandName: brand, brandHandle: `@${brand.toLowerCase()}india` });

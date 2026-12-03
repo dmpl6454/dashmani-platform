@@ -5,7 +5,9 @@
 //   1. nothing happens unless the outreach mailbox is configured (config.emailConfigured);
 //   2. an email left in 'sending' past its lock (the process died mid-send) becomes FAILED with a
 //      note to check the Sent folder — ⚠️ it is never re-sent automatically: nobody knows whether
-//      it went out, and a cold email delivered twice is worse than one not sent;
+//      it went out, and a cold email delivered twice is worse than one not sent. An email this
+//      process knows about (a write that settles it failed) is not swept: that write is tried
+//      again first (see settle);
 //   3. the sending window (IST hours and weekdays), the daily cap and the gap between two emails
 //      are checked — each from the DATABASE, so a restart cannot reset a counter;
 //   4. ONE approved email is claimed (FOR UPDATE SKIP LOCKED → 'sending', a 5-minute lock);
@@ -47,6 +49,13 @@ const POLICY_BLOCK_MAX_MS = 24 * 60 * 60_000;
  * check was reading could carry an earlier time; the margin keeps that one counted as not seen.
  */
 const SEEN_MARGIN_MS = 10_000;
+/** How long an email waits after its re-check failed with a server error: the 1st, 2nd and later times in a row. */
+const RECHECK_RETRY_MINUTES = [5, 20, 60];
+/** Re-checks in a row that failed with a server error before the email says so on its card. */
+const RECHECK_NOTE_AFTER = 3;
+const RECHECK_NOTE = "The checks before sending keep failing with a server error, so this email is waiting. It is tried again every hour. If it stays, tell the tech team.";
+/** A write that settles a claimed email is tried again on this many ticks before step 2 takes over. */
+const SETTLE_TRIES = 30;
 const STALE_NOTE = "The server restarted while this was being sent. It may have gone out — check the mailbox's Sent folder before sending it again.";
 const AMBIGUOUS_NOTE = "The connection dropped while this was being sent. It may have gone out — check the mailbox's Sent folder before sending it again.";
 
@@ -76,21 +85,75 @@ interface State {
   blockPausedUntil: number;
   /** The block was read from system_settings since this process started. */
   loaded: boolean;
+  /** The block changed here but could not be saved: it is saved again on the next tick. */
+  blockDirty: boolean;
+  /** Writes that settle a claimed email and failed, by email id: see settle(). */
+  unsettled: Map<string, { write: () => Promise<unknown>; tries: number }>;
+  /** Re-checks in a row that failed with a server error, by email id. */
+  recheckFails: Map<string, number>;
 }
-const state: State = { running: false, pausedUntil: 0, hold: null, lastTickAt: null, policyIds: [], lastPolicyId: null, otherSincePolicy: false, blockSince: null, blockPausedUntil: 0, loaded: false };
+const state: State = {
+  running: false,
+  pausedUntil: 0,
+  hold: null,
+  lastTickAt: null,
+  policyIds: [],
+  lastPolicyId: null,
+  otherSincePolicy: false,
+  blockSince: null,
+  blockPausedUntil: 0,
+  loaded: false,
+  blockDirty: false,
+  unsettled: new Map(),
+  recheckFails: new Map(),
+};
+
+/**
+ * Run the write that settles a claimed email: puts it back to waiting, stops it, or records that it
+ * went out or was refused. ⚠️ If that write fails, the email would stay 'sending', and five minutes
+ * later step 2 would mark it "may have gone out" and count it against the daily cap and the gap —
+ * although this process knows what happened to it, and often the mail server was never asked. So
+ * a failed write is kept, tried again at the start of every tick, and the email is kept out of step
+ * 2 meanwhile (review, 2026-12-03). In memory only: after a restart nobody knows any more, and
+ * step 2's note is the honest answer.
+ */
+async function settle(id: string, write: () => Promise<unknown>): Promise<void> {
+  try {
+    await write();
+    state.unsettled.delete(id);
+  } catch (err) {
+    const tries = (state.unsettled.get(id)?.tries ?? 0) + 1;
+    if (tries > SETTLE_TRIES || (state.unsettled.size >= 50 && !state.unsettled.has(id))) {
+      state.unsettled.delete(id);
+      console.error(`[outreach] gave up recording what happened to email ${id}; it will read "may have gone out": ${String(err).slice(0, 200)}`);
+      return;
+    }
+    state.unsettled.set(id, { write, tries });
+    console.error(`[outreach] couldn't record what happened to email ${id}; it is tried again on the next tick: ${String(err).slice(0, 200)}`);
+  }
+}
 
 /**
  * ⚠️ The block lives in system_settings as well as here: every deploy restarts the API, and a block
  * forgotten mid-way failed the next two approved emails for good before it was noticed again
  * (review, 2026-12-02). Read once per process; written whenever it changes; never fails a tick.
+ * ⚠️ One failed read or write must not undo that (review, 2026-12-03): the read counts as done only
+ * once the database answered (false = nothing may be sent this tick; the next one reads again), and
+ * a save that failed is made again on the next tick (`blockDirty`).
  */
 export const OUTREACH_EMAIL_BLOCK_KEY = "outreach.emailBlock";
-async function loadBlock(): Promise<void> {
-  if (state.loaded) return;
-  state.loaded = true;
+async function loadBlock(): Promise<boolean> {
+  if (state.loaded) return true;
+  let row: { value: string } | null;
   try {
-    const row = await prisma.systemSetting.findUnique({ where: { key: OUTREACH_EMAIL_BLOCK_KEY } });
-    if (!row) return;
+    row = await prisma.systemSetting.findUnique({ where: { key: OUTREACH_EMAIL_BLOCK_KEY }, select: { value: true } });
+  } catch (err) {
+    console.error(`[outreach] couldn't read the saved email block; nothing is sent until it is read: ${String(err).slice(0, 200)}`);
+    return false;
+  }
+  state.loaded = true;
+  if (!row) return true;
+  try {
     const v = JSON.parse(row.value) as Record<string, unknown>;
     state.policyIds = Array.isArray(v.policyIds) ? v.policyIds.filter((x): x is string => typeof x === "string").slice(0, 100) : [];
     state.lastPolicyId = typeof v.lastPolicyId === "string" ? v.lastPolicyId : null;
@@ -103,15 +166,19 @@ async function loadBlock(): Promise<void> {
       state.hold = "The mail server was refusing emails for policy or content reasons before a restart, so sending is still paused. Check the outreach mailbox; approved emails wait.";
     }
   } catch (err) {
-    console.error(`[outreach] couldn't read the saved email block: ${String(err).slice(0, 200)}`);
+    // A row nobody can read is no block.
+    console.error(`[outreach] the saved email block is unreadable and is ignored: ${String(err).slice(0, 200)}`);
   }
+  return true;
 }
 async function saveBlock(): Promise<void> {
   const value = JSON.stringify({ policyIds: state.policyIds, lastPolicyId: state.lastPolicyId, otherSincePolicy: state.otherSincePolicy, blockSince: state.blockSince, pausedUntil: state.blockPausedUntil });
   try {
     await prisma.systemSetting.upsert({ where: { key: OUTREACH_EMAIL_BLOCK_KEY }, create: { key: OUTREACH_EMAIL_BLOCK_KEY, value }, update: { value } });
+    state.blockDirty = false;
   } catch (err) {
-    console.error(`[outreach] couldn't save the email block: ${String(err).slice(0, 200)}`);
+    state.blockDirty = true;
+    console.error(`[outreach] couldn't save the email block; it is saved again on the next tick: ${String(err).slice(0, 200)}`);
   }
 }
 
@@ -131,8 +198,11 @@ export function __resetOutreachEmailWorker(): void {
   state.otherSincePolicy = false;
   state.blockSince = null;
   state.blockPausedUntil = 0;
-  // A fresh process reads the saved block again.
+  // A fresh process reads the saved block again, and remembers nothing else.
   state.loaded = false;
+  state.blockDirty = false;
+  state.unsettled.clear();
+  state.recheckFails.clear();
 }
 
 const hhmm = (s: string): number => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
@@ -151,23 +221,28 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
     const now = (deps.now ?? (() => new Date()))();
     state.lastTickAt = now.getTime();
 
-    // (2) A crash mid-send: never guess, never resend. `sentAt` records when it MAY have gone out,
-    // and an email with a sentAt counts as sent for the repeat check, the daily cap and the gap,
-    // whatever its status later becomes. ⚠️ This runs even while sending is switched off: a restart
-    // made to switch sending off is exactly what leaves an email in 'sending' (review, 2026-12-02).
+    // (2) First the writes an earlier tick could not make (see settle). Then a crash mid-send:
+    // never guess, never resend. `sentAt` records when it MAY have gone out, and an email with a
+    // sentAt counts as sent for the repeat check, the daily cap and the gap, whatever its status
+    // later becomes. ⚠️ This runs even while sending is switched off: a restart made to switch
+    // sending off is exactly what leaves an email in 'sending' (review, 2026-12-02).
+    for (const [id, u] of [...state.unsettled]) await settle(id, u.write);
+    const known = [...state.unsettled.keys()];
     await prisma.outreachMessage.updateMany({
-      where: { status: "sending", lockedUntil: { lt: now } },
+      where: { status: "sending", lockedUntil: { lt: now }, ...(known.length ? { id: { notIn: known } } : {}) },
       data: { status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: STALE_NOTE, sentAt: now },
     });
     if (!outreachConfig.emailConfigured()) return { sent: 0, hold: emailHold() };
-    await loadBlock();
-
-    const settings = await getOutreachSettings();
-    const clock = istClock(now);
     const done = (hold: string | null): EmailTickResult => {
       state.hold = hold;
       return { sent: 0, hold };
     };
+    // A block this process hasn't read yet may be on: nothing is claimed until it is known.
+    if (!(await loadBlock())) return done(state.hold);
+    if (state.blockDirty) await saveBlock();
+
+    const settings = await getOutreachSettings();
+    const clock = istClock(now);
     if (state.pausedUntil > now.getTime()) return { sent: 0, hold: state.hold };
     if (!settings.email.sendDays.includes(clock.weekday) || clock.minutes < hhmm(settings.email.windowStart) || clock.minutes >= hhmm(settings.email.windowEnd)) {
       return done(`Emails go out ${settings.email.windowStart}–${settings.email.windowEnd} India time on the chosen days; approved emails wait until then.`);
@@ -208,39 +283,67 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       await saveBlock();
     }
 
+    // Every write that settles this email from here on goes through settle(): one that fails must
+    // not leave the email to step 2.
+    const put = (data: Prisma.OutreachMessageUncheckedUpdateManyInput) => prisma.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data });
+
     // (5) Re-check everything approval checked. ⚠️ A database error here must not leave it in
     // 'sending': five minutes later that reads as "may have gone out", although the mail server was
-    // never asked. It goes back to waiting, without using a try (review, 2026-12-02).
+    // never asked. It goes back to waiting, without using a try (review, 2026-12-02). ⚠️ And an
+    // email whose re-check fails every time must say so: it waited for ever with nothing on its
+    // card. From the third failure in a row it carries a note and is tried hourly (review, 2026-12-03).
     let stop: Awaited<ReturnType<typeof blocker>>;
     try {
       stop = await blocker(m, settings, now);
     } catch (err) {
-      console.error(`[outreach] re-check before sending failed; the email waits: ${String(err).slice(0, 200)}`);
-      await prisma.outreachMessage
-        .updateMany({ where: { id: m.id, status: "sending" }, data: { status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(now.getTime() + PAUSE_MS.transport) } })
-        .catch(() => {});
+      const fails = (state.recheckFails.get(m.id) ?? 0) + 1;
+      if (state.recheckFails.size >= 500) state.recheckFails.clear();
+      state.recheckFails.set(m.id, fails);
+      console.error(`[outreach] re-check before sending failed (${fails} in a row for email ${m.id}); the email waits: ${String(err).slice(0, 200)}`);
+      const wait = RECHECK_RETRY_MINUTES[Math.min(fails, RECHECK_RETRY_MINUTES.length) - 1] * 60_000;
+      await settle(m.id, () =>
+        put({ status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(now.getTime() + wait), ...(fails >= RECHECK_NOTE_AFTER ? { lastError: RECHECK_NOTE } : {}) }),
+      );
       return done(null);
     }
+    state.recheckFails.delete(m.id);
     if (stop) {
-      await prisma.outreachMessage.updateMany({
-        where: { id: m.id, status: "sending" },
-        data: stop.toDraft
-          ? { status: "draft", approvedById: null, approvedAt: null, lockedUntil: null, nextAttemptAt: null, lastError: stop.reason, attempts: Math.max(0, m.attempts - 1), ackWarnings: Prisma.DbNull }
-          : { status: "cancelled", lockedUntil: null, nextAttemptAt: null, lastError: stop.reason },
+      const reason = stop.reason;
+      const toDraft = stop.toDraft;
+      await settle(m.id, async () => {
+        await put(
+          toDraft
+            ? { status: "draft", approvedById: null, approvedAt: null, lockedUntil: null, nextAttemptAt: null, lastError: reason, attempts: Math.max(0, m.attempts - 1), ackWarnings: Prisma.DbNull }
+            : { status: "cancelled", lockedUntil: null, nextAttemptAt: null, lastError: reason },
+        );
+        await logOutreachEvent(prisma, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: toDraft ? "message_returned" : "message_cancelled", note: reason });
       });
-      await logOutreachEvent(prisma, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: stop.toDraft ? "message_returned" : "message_cancelled", note: stop.reason });
       return done(null);
     }
 
     // (6) Send, outside any transaction.
     const mail = buildOutreachMail({ to: m.to_address!, subject: m.subject ?? "", body: m.body }, { senderName: settings.senderName, footer: settings.email.footer, postalAddress: settings.email.postalAddress, replyTo: settings.email.replyTo });
+    let info: { messageId: string | null } | null = null;
+    let threw = false;
+    let failure: unknown = null;
     try {
-      const info = await sendOutreachMail(mail);
-      await prisma.$transaction(async (tx) => {
-        await tx.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "sent", sentAt: now, smtpMessageId: info.messageId, lockedUntil: null, nextAttemptAt: null, lastError: null } });
-        await markContacted(tx, m.campaign_id);
-        await logOutreachEvent(tx, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_sent", note: `Email to ${m.to_address}` });
-      });
+      info = await sendOutreachMail(mail);
+    } catch (err) {
+      threw = true;
+      failure = err;
+    }
+    if (!threw) {
+      // It went out. ⚠️ From here on nothing may put it back to waiting: a database error while
+      // recording it is not a send failure (it was read as one, by the same catch as the send, and
+      // one with a connection code put the email back to be sent a second time; review, 2026-12-03).
+      const messageId = info?.messageId ?? null;
+      await settle(m.id, () =>
+        prisma.$transaction(async (tx) => {
+          await tx.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "sent", sentAt: now, smtpMessageId: messageId, lockedUntil: null, nextAttemptAt: null, lastError: null } });
+          await markContacted(tx, m.campaign_id);
+          await logOutreachEvent(tx, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_sent", note: `Email to ${m.to_address}` });
+        }),
+      );
       state.hold = null;
       if (state.policyIds.length || state.lastPolicyId !== null || state.blockSince !== null || state.blockPausedUntil) {
         state.policyIds = [];
@@ -251,26 +354,30 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
         await saveBlock();
       }
       return { sent: 1, hold: null };
-    } catch (err) {
-      const f = classifySendFailure(err);
+    }
+    {
+      const f = classifySendFailure(failure);
       if (f.kind === "transport") {
         // Not this message's fault: it goes back without using a try and the worker waits. It is
         // due again only when the pause ends, and the claim takes the email that has been due
         // longest (approval sets the due time), so after the pause the other approved emails are
         // tried before this one: one email can never hold the head of the queue.
         const resume = now.getTime() + PAUSE_MS[f.outage];
-        await prisma.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume) } });
+        await settle(m.id, () => put({ status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume) }));
         state.pausedUntil = resume;
         const why = f.outage === "auth" ? "The outreach mailbox refused the login" : f.outage === "limit" ? "The outreach mailbox reached its daily sending limit" : f.outage === "account" ? "The mail server is refusing the outreach mailbox for now" : "The mail server can't be reached";
         console.error(`[outreach] email paused (${f.outage}): ${f.message.slice(0, 200)}`);
         return done(`${why}. Sending resumes by itself; approved emails wait.`);
       }
       if (f.kind === "recipient") {
-        await prisma.$transaction(async (tx) => {
-          await tx.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: `The mail server refused this address: ${f.message}`.slice(0, 500) } });
-          if (m.contact_id) await tx.outreachContact.updateMany({ where: { id: m.contact_id }, data: { status: "invalid" } });
-          await logOutreachEvent(tx, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_failed", note: `${m.to_address} was refused by its mail server` });
-        });
+        const refused = `The mail server refused this address: ${f.message}`.slice(0, 500);
+        await settle(m.id, () =>
+          prisma.$transaction(async (tx) => {
+            await tx.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: refused } });
+            if (m.contact_id) await tx.outreachContact.updateMany({ where: { id: m.contact_id }, data: { status: "invalid" } });
+            await logOutreachEvent(tx, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_failed", note: `${m.to_address} was refused by its mail server` });
+          }),
+        );
         return done(null);
       }
       // Several different emails in a row refused for policy: the mailbox is being refused, not these
@@ -296,7 +403,8 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
             state.pausedUntil = resume;
             state.blockPausedUntil = resume;
             await saveBlock();
-            await prisma.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume), lastError: f.message.slice(0, 500) } });
+            const refusal = f.message.slice(0, 500);
+            await settle(m.id, () => put({ status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume), lastError: refusal }));
             console.error(`[outreach] email paused (${n} different emails refused for policy): ${f.message.slice(0, 200)}`);
             return done(`The mail server refused ${n} different emails in a row for policy or content reasons, so sending is paused for an hour. Check the outreach mailbox; approved emails wait.`);
           }
@@ -305,19 +413,17 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
         await saveBlock();
       }
       if (f.kind === "message" && !f.permanent && m.attempts <= RETRY_MINUTES.length) {
-        await prisma.outreachMessage.updateMany({
-          where: { id: m.id, status: "sending" },
-          data: { status: "approved", lockedUntil: null, nextAttemptAt: new Date(now.getTime() + RETRY_MINUTES[m.attempts - 1] * 60_000), lastError: f.message.slice(0, 500) },
-        });
+        const refusal = f.message.slice(0, 500);
+        await settle(m.id, () => put({ status: "approved", lockedUntil: null, nextAttemptAt: new Date(now.getTime() + RETRY_MINUTES[m.attempts - 1] * 60_000), lastError: refusal }));
         return done(null);
       }
       const note = f.kind === "ambiguous" ? AMBIGUOUS_NOTE : `The mail server didn't accept it: ${f.message}`.slice(0, 500);
-      await prisma.outreachMessage.updateMany({
-        where: { id: m.id, status: "sending" },
+      const unclear = f.kind === "ambiguous";
+      await settle(m.id, async () => {
         // An unclear failure keeps the moment it may have gone out (see step 2).
-        data: { status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: note, ...(f.kind === "ambiguous" ? { sentAt: now } : {}) },
+        await put({ status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: note, ...(unclear ? { sentAt: now } : {}) });
+        await logOutreachEvent(prisma, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_failed", note });
       });
-      await logOutreachEvent(prisma, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_failed", note });
       return done(null);
     }
   } finally {

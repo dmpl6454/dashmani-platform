@@ -469,6 +469,74 @@ describe("outreach: message checks", () => {
     expect(email("Hi Priya Singh,", "Priya Shah", ["Priya Shah", "Rahul Singh"])).toEqual([]);
   });
 
+  it("a name after a comma joins the greeting only when it is set off; a second greeting is not a name", () => {
+    const dm = (opening: string, contactNames = ["Rahul Sharma", "Priya Shah"]) =>
+      O.lintMessage({ channel: "instagram_dm", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    const email = (opening: string, to: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "email", subject: "Your Drools placement", body: `${opening}\n\nWe saw your Drools placement.\n\nKapil` }, { ...ctx(parties), contactNames, recipientContactName: to }).errors.map((e) => e.code);
+    const three = ["Rahul Mehta", "Priya Shah", "Neha Rao"];
+    // A sentence about a contact after the greeting greets nobody by name.
+    for (const opening of [
+      "Hi Drools Team, Rahul and team asked us to DM you here.", "Hi Drools Team, Rahul & team suggested we reach out here.",
+      "Hi Drools Team, Rahul and Priya from your team asked us to write.", "Hi Drools Team, Rahul — your brand manager — asked us to DM here.",
+    ]) {
+      expect(dm(opening), opening).toEqual([]);
+    }
+    expect(email("Hi team, Rahul and I spoke yesterday about the campaign.", "Neha Rao", three)).toEqual([]);
+    expect(email("Hi all, Rahul & team suggested we write to you.", "Neha Rao", three)).toEqual([]);
+    // It greets Rahul; Priya and Neha are only mentioned.
+    expect(email("Hi Rahul, Priya and Neha from your team suggested we write.", "Neha Rao", three)).toEqual(["GREETS_OTHER_CONTACT"]);
+    // Names that are set off are greeted.
+    for (const opening of ["Hi Drools Team, Rahul,", "Hi Drools Team, Rahul and Priya,", "Hi Drools Team, Rahul 🙌", "Hi Drools Team, Priya ji and Rahul ji,", "Hi Drools Team, Hi Rahul!", "Hi Drools Team, Happy Diwali Rahul!", "Hi Drools team & Rahul and the whole team who made it!"]) {
+      expect(dm(opening), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    expect(email("Hi Rahul, Priya and Neha,", "Neha Rao", three)).toEqual([]);
+    expect(email("Hi Rahul ji, Priya ji,", "Priya Shah", three)).toEqual([]);
+    // A greeting word again, and a second greeting after the comma.
+    expect(email("Hi Rahul, Hi Priya,", "Priya Shah", ["Rahul Mehta", "Priya Shah"])).toEqual([]);
+    expect(email("Dear Rahul, Dear Priya,", "Priya Shah", ["Rahul Mehta", "Priya Shah"])).toEqual([]);
+    expect(email("Hello Rahul, Happy Diwali!", "Happy Singh", ["Rahul Mehta", "Happy Singh"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Dear Team, Happy Diwali!", "Priya Shah", ["Priya Shah", "Happy Singh"])).toEqual([]);
+    expect(dm("Hi Drools Team, Happy Diwali!", ["Happy Singh"])).toEqual([]);
+    expect(dm("Hi Drools Team, Jai Hind!", ["Jai Mehta"])).toEqual([]);
+  });
+
+  it("“Happy <occasion>” is read whatever the occasion; a possessive is a mention; Shree can be a given name", () => {
+    const dm = (opening: string, contactNames = ["Rahul Sharma"]) =>
+      O.lintMessage({ channel: "instagram_dm", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    const email = (opening: string, to: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "email", subject: "Your Drools placement", body: `${opening}\n\nWe saw your Drools placement.\n\nKapil` }, { ...ctx(parties), contactNames, recipientContactName: to }).errors.map((e) => e.code);
+    // Occasions no list has to hold.
+    for (const opening of [
+      "Happy Deepawali Rahul ji!", "Happy Navaratri Rahul ji!", "Happy Eid-ul-Fitr Rahul bhai!", "Happy Bakrid Rahul bhai!", "Happy Gudi Padwa Rahul ji!", "Happy Bhai Dooj Rahul ji!",
+      "Happy Guru Nanak Jayanti Rahul ji!", "Happy Children's Day Rahul!", "Happy Halloween Rahul!", "Happy Onbashira Rahul!", "Happy Rahul!",
+    ]) {
+      expect(dm(opening), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    expect(email("Happy Deepawali Rahul ji!", "Priya Shah", ["Rahul Mehta", "Priya Shah"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    // An occasion named after a person is not that person, and a contact called Happy is not an occasion.
+    expect(dm("Happy Ram Navami!", ["Ram Kapoor"])).toEqual([]);
+    expect(dm("Happy Krishna Janmashtami!", ["Krishna Rao"])).toEqual([]);
+    expect(dm("Happy Gandhi Jayanti!", ["Rahul Gandhi"])).toEqual([]);
+    expect(dm("Happy Deepawali!", ["Happy Singh"])).toEqual([]);
+    expect(dm("Happy Singh ji, namaste!", ["Happy Singh"])).toEqual(["DM_GREETS_CONTACT"]);
+    expect(email("Happy Deepawali Rahul,", "Rahul Sharma", ["Happy Singh", "Rahul Sharma"])).toEqual([]);
+    for (const opening of ["Happy To Help Rahul's Team", "Happy with how Rahul's reel did?", "Happy that Rahul liked the reel!"]) expect(dm(opening), opening).toEqual([]);
+    // "Rahul's team" mentions Rahul; it doesn't greet him.
+    for (const opening of ["Thanks Rahul's team for the collab!", "Congrats Rahul’s team on the launch!", "Rahul's suggestion: we DM you here."]) expect(dm(opening), opening).toEqual([]);
+    expect(dm("Thanks Rahul-ji!")).toEqual(["DM_GREETS_CONTACT"]);
+    // Shree and Sushri are given names too: a title only when a fuller name follows.
+    const greet = (contactName: string) => O.greetingFor({ kind: "brand", name: "Drools", nameVerified: true, handle: "droolsindia", contactName });
+    expect(greet("Shree Saini")).toBe("Hi Shree,");
+    expect(greet("Sushri Das")).toBe("Hi Sushri,");
+    expect(greet("Shree Rahul Sharma")).toBe("Hi Rahul,");
+    expect(greet("Shri Rahul Sharma")).toBe("Hi Rahul,");
+    for (const opening of ["Hi Shree,", "Dear Shree Saini,", "Shree ji, loved your reel"]) expect(dm(opening, ["Shree Saini"]), opening).toEqual(["DM_GREETS_CONTACT"]);
+    expect(dm("Shree Rahul ji,")).toEqual(["DM_GREETS_CONTACT"]);
+    expect(email("Hi Shree,", "Priya Shah", ["Shree Saini", "Priya Shah"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hi Shree,", "Shree Saini", ["Shree Saini", "Priya Shah"])).toEqual([]);
+  });
+
   it("claims: a preposition or a month before a year makes it a date, even with a rate after it", () => {
     for (const t of ["In March 2025 followers grew 2x.", "Loved your IPL 2026 reel views.", "In 2025 views per day doubled across our pages.", "During FY 2025 users grew.", "Since 2024 followers per post have tripled."]) {
       expect(O.claimsIn(t), t).toEqual([]);
@@ -539,6 +607,48 @@ describe("outreach: message checks", () => {
     expect(O.claimsIn("We reached 2000 active users in a week.")).toEqual(["2000 active users in a week"]);
     expect(O.claimsIn("Our app crossed 1999 daily users.")).toEqual(["1999 daily users"]);
     expect(O.claimsIn("Reached 2025 unique visitors last month.")).toEqual(["2025 unique visitors last month"]);
+  });
+
+  it("claims: only 2001 to 2039 can be a year, and a round count after a month or “In” / “Since” is a claim", () => {
+    for (const t of [
+      "In March 2000 followers joined our pages after your reel.", "Last May 2000 people watched your reel on our pages.",
+      "Since 2000 people a day see our pages, your launch will be noticed.", "In March 2050 followers joined our pages.", "In March 1950 followers joined our pages.",
+      "Since 2099 people a day see our pages, your launch will be noticed.", "FY 2000 users grew.", "Your 2000 loyal fans will love it.",
+    ]) {
+      expect(O.claimsIn(t), t).toHaveLength(1);
+    }
+    for (const t of ["In March 2025 followers grew 2x.", "Since 2019 users have loved us.", "In 2039 views per day doubled.", "In 2001 views per day doubled.", "By mid-2025 users will double.", "By late 2025 viewers a day had doubled."]) {
+      expect(O.claimsIn(t), t).toEqual([]);
+    }
+    const body = `${good.body}\n\nP.S. In March 2000 followers joined our pages after your reel.`;
+    expect(O.lintMessage({ ...good, body }, ctx(parties)).warnings.map((w) => w.message)).toContain("“2000 followers” is not one of the approved claims.");
+  });
+
+  it("claims: “her”, “its”, “their” and “his” right before a year-shaped count don't make it a year", () => {
+    for (const t of [
+      "Last month our pages got her 2025 real followers.", "We got her 2025 organic followers.", "Our Bollywood page and its 2025 loyal fans will see your reel.",
+      "Our pages and their 2025 loyal fans will see your reel.", "Our creator Rahul and his 2030 loyal fans will see it.", "We got him 2025 organic followers.",
+    ]) {
+      expect(O.claimsIn(t), t).toHaveLength(1);
+    }
+    for (const t of ["Your 2026 reel views were great.", "Loved their IPL 2026 reel views.", "Loved her Holi 2026 reel views.", "Loved his Diwali 2025 reel views."]) expect(O.claimsIn(t), t).toEqual([]);
+  });
+
+  it("claims: the mark after a year is not part of it, and “In” / “Since” open a clause after an emoji, a quote or a list number", () => {
+    for (const t of [
+      "We saw your Drools placement on 19 Nov 2025. People loved it.", "Since 2019, people have trusted our pages.", "In 2025, users on our pages doubled their watch time.",
+      "We worked with Drools in 2025. People loved it.", "Hi again 👋 Since 2019 users have loved our pages.", "✅ In 2025 views per day doubled across our pages.",
+      "1) In 2025 views per day doubled across our pages.", "“In 2025 views per day doubled,” they said.", "(Since 2019 users have loved us.)", "-In 2025 views per day doubled",
+    ]) {
+      expect(O.claimsIn(t), t).toEqual([]);
+    }
+    // A hyphen inside a word is part of it, and figures written label first are still caught.
+    for (const t of [
+      "Check-in 2025 users a day", "Our opt-in 2025 users a day keep growing.", "Our network grew by 2025. Followers love us.", "Followers: 2025. View count: 5000.",
+      "Followers 2000, views 5000 a day", "Reach: 5,000,000. Views: 2,000,000.",
+    ]) {
+      expect(O.claimsIn(t), t).toHaveLength(1);
+    }
   });
 
   it("a stray brace is caught in a template and in a message", () => {

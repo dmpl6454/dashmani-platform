@@ -120,6 +120,17 @@ export function formatCampaignDate(day: string | null | undefined, today: string
 
 /** Titles that come before a name and are never what a person is called by on their own. */
 const HONORIFICS = new Set(["mr", "mrs", "ms", "miss", "mx", "dr", "prof", "sir", "madam", "shri", "shree", "sri", "smt", "shrimati", "sushri", "kumari", "sh"]);
+/**
+ * Titles that are given names too ("Shree Saini", "Sushri Das"). In a stored name they are a title
+ * only when a fuller name follows ("Shree Rahul Sharma" → "Rahul"): "Shree Saini" was greeted
+ * "Hi Saini," and "Hi Shree," was read as greeting nobody (review, 2026-12-03).
+ */
+const SOFT_TITLES = new Set(["shree", "sushri"]);
+/** Is word `i` of a stored name a title: a title word, and for Shree / Sushri at least two words after it. */
+const isTitleAt = (words: readonly string[], i: number): boolean => {
+  const w = words[i].replace(/[.,;:]+$/, "").toLowerCase();
+  return HONORIFICS.has(w) && !(SOFT_TITLES.has(w) && words.length - i - 1 < 2);
+};
 
 /**
  * The name to greet a person by: the first word that is not a title ("Mr. Rahul Sharma" → "Rahul").
@@ -129,7 +140,7 @@ const HONORIFICS = new Set(["mr", "mrs", "ms", "miss", "mx", "dr", "prof", "sir"
 function firstName(full: string): string {
   const words = full.trim().split(/\s+/).filter(Boolean);
   let i = 0;
-  while (i < words.length && HONORIFICS.has(words[i].replace(/[.,;:]+$/, "").toLowerCase())) i++;
+  while (i < words.length && isTitleAt(words, i)) i++;
   const rest = words.slice(i);
   if (!rest.length) return "";
   const head = rest[0];
@@ -415,14 +426,21 @@ const CLAIM_FRAME =
   `|\\s{1,2}p\\.\\s?[dwma]\\.`; //                                                                                     p.d., p.m.
 const CLAIM = new RegExp(`(${CLAIM_SIZE})\\s{0,2}((?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,2})(${CLAIM_AUDIENCE})\\b(${CLAIM_FRAME})?`, "gi");
 
-/** A size that is a year ("2026"), not a count. */
-const YEAR_SIZE = /^(?:19|20)\d\d$/;
+/**
+ * A size that can be a year ("2026"), not a count: 2001 to 2039. ⚠️ A FIXED window, never one that
+ * moves with the clock: the sender re-checks an approved message, and a window that moved could
+ * give it a new warning at a year boundary. Outside it a year-shaped number is always a count:
+ * "In March 2000 followers joined our pages" and "Since 2000 people a day see our pages" passed
+ * as dates (review, 2026-12-03). Widen it by hand before 2040.
+ */
+const YEAR_SIZE = /^20(?:0[1-9]|[1-3]\d)$/;
 /** The audience word in the singular is a describing word after a year: "2026 fan fest", "2025 user meet". */
 const SINGULAR_AUDIENCE = new Set(["view", "viewer", "follower", "impression", "audience", "subscriber", "user", "fan", "reader", "listener", "visitor", "download", "stream", "play"]);
-/** A month or a fiscal label right before a year makes it a date: "March 2025", "FY 2025". */
+/** A month or a fiscal label right before a year makes it a date: "March 2025", "FY 2025", "mid-2025", "late 2025". */
 const DATE_WORDS = new Set([
   "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
   "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "fy", "cy", "fiscal", "calendar",
+  "mid", "early", "late",
 ]);
 /**
  * Prepositions that make a year a date when they open the clause: "In 2025 views per day doubled",
@@ -433,30 +451,62 @@ const YEAR_PREP = new Set(["in", "since", "during"]);
 /** Words that join a clause, so the preposition after them opens one: "but in 2025 views a day doubled". */
 const CLAUSE_JOIN = new Set(["and", "but", "so", "then", "while", "yet", "or", "because", "when", "as"]);
 /**
- * Words before a year (or before the name in front of it) that make it a year when describing words
- * follow and no rate does: "your 2026 reel views", "your Holi 2026 reel views", "their IPL 2026 reel
- * views". ⚠️ Never "our", "my", "the" or "last": "our 2000 active followers" and "the 2000 active
- * users" are claims (review, 2026-12-02).
+ * Words before the NAME in front of a year that make it a year when describing words follow and no
+ * rate does: "your Holi 2026 reel views", "their IPL 2026 reel views", "her Holi 2026 reel views".
+ * ⚠️ Right before the number only "your" does ("your 2026 reel views"): "her" is an object too ("we
+ * got her 2025 organic followers"), and "its" / "their" / "his" can be our own page or creator
+ * ("our pages and their 2025 loyal fans") — those are claims (review, 2026-12-03). Never "our",
+ * "my", "the" or "last": "our 2000 active followers" and "the 2000 active users" are claims.
  */
 const YEAR_DETERMINER = new Set(["your", "their", "his", "her", "its"]);
 /** Capitalised for emphasis, never an event's name: "your TOP 2000 active fans". */
 const COUNT_MODIFIER = new Set(["top", "over", "under", "about", "around", "nearly", "almost", "only", "just", "first", "last", "next", "best", "latest", "total", "all", "more", "least", "full"]);
 
+const CLOSING_MARK = /["'\u201D\u2019\u00BB)\]]/;
+/**
+ * Does the mark before a word (the character at `gap - 1`) open a clause? `glued`: nothing stands
+ * between the mark and the word.
+ * - , ; ( [ a dash or a hyphen standing alone, a bullet, an ellipsis or "|";
+ * - an emoji, an arrow or a symbol used as a bullet: "👋 Since 2019 users…", "✅ In 2025 views…";
+ * - an opening quote or emphasis mark: “In 2025 …”, "In 2025 …", _In 2025 …_;
+ * - a closing quote or bracket after the end of a sentence (“Great reel!” In 2025 …), and a list
+ *   number ("1) In 2025 …").
+ * A hyphen inside a word never gets here: wordBefore reads "check-in" as one word, so "check-in 2025
+ * users a day" has no "in" before the number (review, 2026-12-03).
+ */
+function opensClauseAfter(text: string, gap: number, glued: boolean): boolean {
+  const low = text.charCodeAt(gap - 1);
+  // An emoji outside the basic plane is two UTF-16 units.
+  const c = gap >= 2 && low >= 0xdc00 && low <= 0xdfff ? text.slice(gap - 2, gap) : text[gap - 1];
+  if (/[-;,(\[\u2013\u2014\u2022\u2026*|\u201C\u2018\u00AB\u201E]/.test(c)) return true;
+  if (glued && (c === '"' || c === "'" || c === "_")) return true;
+  if (CLOSING_MARK.test(c)) {
+    let q = gap - 1;
+    while (q > 0 && CLOSING_MARK.test(text[q - 1])) q--;
+    if (q > 0 && /[.!?;,:]/.test(text[q - 1])) return true;
+    return c === ")" && /(?:^|[\s(])(?:\d{1,2}|[A-Za-z])\)$/.test(text.slice(Math.max(0, gap - 5), gap));
+  }
+  return /[\p{So}\u2190-\u21FF\uFE0F\u200D\u20E3\u{1F3FB}-\u{1F3FF}]/u.test(c);
+}
+
 /**
  * The word right before `at` ("Holi" in "Loved your Holi 2026 reel views"), whether it starts a
- * sentence, whether it opens a clause (a sentence, or after , ; ( a dash, a bullet or "and" / "but" …),
- * and the word before it ("your").
+ * sentence, whether it opens a clause (a sentence, after a mark that opens one — see
+ * opensClauseAfter — or after "and" / "but" …), and the word before it ("your").
  */
 function wordBefore(text: string, at: number): { word: string; sentenceStart: boolean; opensClause: boolean; before: string } {
   const back = (from: number): { word: string; start: number; sentenceStart: boolean; clauseStart: boolean } => {
     let end = from;
     while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
     let start = end;
-    while (start > 0 && end - start < 24 && /[A-Za-z']/.test(text[start - 1])) start--;
+    // A hyphen inside a word is part of it ("check-in" is not the word "in").
+    while (start > 0 && end - start < 24 && /[A-Za-z'-]/.test(text[start - 1])) start--;
+    // A quote or a dash in front is not ('In 2025 …', "-In 2025 …").
+    while (start < end && (text[start] === "'" || text[start] === "-")) start++;
     let gap = start;
     while (gap > 0 && /\s/.test(text[gap - 1])) gap--;
     const sentenceStart = gap === 0 || /[.!?:]/.test(text[gap - 1]) || text.slice(gap, start).includes("\n");
-    const clauseStart = sentenceStart || /[;,(\[\u2013\u2014\u2022*-]/.test(text[gap - 1]);
+    const clauseStart = sentenceStart || opensClauseAfter(text, gap, gap === start);
     return { word: text.slice(start, end), start, sentenceStart, clauseStart };
   };
   const one = back(at);
@@ -474,25 +524,31 @@ export function claimsIn(textIn: string): string[] {
     const digits = size.replace(/\D/g, "").length;
     // "+", "k", "M", "million", "crore": a size word makes it a claim; a bare number needs 4 digits.
     const sized = /[^\d,.\s]/.test(size);
-    // ⚠️ A year is not a count, and a count that looks like one still is (review, 2026-12-02). When
-    // in doubt it stays a claim: a false warning costs the approver a tick, a missed one lets an
-    // unapproved claim go out. It is a year only when
+    // ⚠️ A year is not a count, and a count that looks like one still is (reviews, 2026-12-02 and
+    // -03). When in doubt it stays a claim: a false warning costs the approver a tick, a missed one
+    // lets an unapproved claim go out. It is a year only when it is 2001 to 2039 (YEAR_SIZE; the
+    // mark that ends its sentence or phrase is not part of it: "on 19 Nov 2025. People loved it",
+    // "Since 2019, people…") and
     // - a month or a fiscal label is right before it: "March 2025 views a day", "FY 2025 users";
     // - "in", "since" or "during" right before it opens the clause: "In 2025 views per day doubled",
-    //   "but since 2019 users…" (not "grows by 2000 followers a day", "bring in 2000 users");
+    //   "but since 2019 users…" (not "grows by 2025 followers a day", "bring in 2025 users");
     // - no rate follows and the audience word is singular: "2026 fan fest", "2025 user meet";
-    // - no rate follows, describing words do, and right before it is "your" / "their" / "his" / "her" /
-    //   "its", or a name after one of them: "your 2026 reel views", "your Holi 2026 reel views",
-    //   "your IPL 2026 reel views" (not "our 2000 active followers", "has OVER 2000 active followers").
-    if (!sized && YEAR_SIZE.test(size)) {
+    // - no rate follows, describing words do, and right before it is "your" ("your 2026 reel
+    //   views"), or a name after your / their / his / her / its ("your Holi 2026 reel views", "their
+    //   IPL 2026 reel views") — not "our 2025 active followers", "got her 2025 organic followers".
+    const bare = size.replace(/[.,]+$/, "");
+    if (!sized && YEAR_SIZE.test(bare)) {
       const { word, sentenceStart, opensClause, before } = wordBefore(text, m.index ?? 0);
-      const lead = word.toLowerCase();
+      // "mid-2025", "FY-2025": the hyphen that joins the word to the year is not part of the word.
+      const lead = word.replace(/-+$/, "").toLowerCase();
       const rate = Boolean(m[4]);
       const describing = m[2].trim() !== "";
       const aName = ((/^[A-Z][a-z]/.test(word) && !sentenceStart) || /^[A-Z]{2,5}$/.test(word)) && !COUNT_MODIFIER.has(lead);
-      const date = DATE_WORDS.has(lead) || (YEAR_PREP.has(lead) && opensClause);
-      const singular = !rate && SINGULAR_AUDIENCE.has(m[3].toLowerCase());
-      const event = !rate && describing && (YEAR_DETERMINER.has(lead) || (aName && YEAR_DETERMINER.has(before.toLowerCase())));
+      // A mark right after it ends the phrase, so "in 2025." is a date wherever it stands: "We worked with Drools in 2025. People loved it."
+      const date = DATE_WORDS.has(lead.split("-").pop() ?? "") || (YEAR_PREP.has(lead) && (opensClause || bare !== size));
+      // The next two read the year as describing the words after it, so nothing stands between them.
+      const singular = !rate && bare === size && SINGULAR_AUDIENCE.has(m[3].toLowerCase());
+      const event = !rate && bare === size && describing && (lead === "your" || (aName && YEAR_DETERMINER.has(before.toLowerCase())));
       if (date || singular || event) continue;
     }
     if (digits >= 4 || sized) out.push(m[0].trim());
@@ -653,7 +709,8 @@ const LEAD_FILLERS = new Set(["oh", "ohh", "ok", "okay", "ah"]);
 /**
  * "Happy <occasion>" is a greeting ("Happy Diwali", "Happy Monday", "Happy New Year"). ⚠️ Only an
  * occasion: "Happy to help Rahul's team" is not a greeting, and "Happy ji," greets a contact called
- * Happy (review, 2026-12-02).
+ * Happy (review, 2026-12-02). The list is for occasions written without a capital and for the ones
+ * that are a person's name too; an occasion it doesn't have is still read (see happyLength).
  */
 const OCCASIONS = new Set([
   "diwali", "deepavali", "holi", "eid", "navratri", "dussehra", "dasara", "durga", "pongal", "onam", "lohri", "baisakhi", "vaisakhi", "bihu", "ugadi",
@@ -662,6 +719,22 @@ const OCCASIONS = new Set([
   "teacher's", "mothers", "mother's", "fathers", "father's", "womens", "women's", "valentines", "valentine's", "holidays", "holiday", "festive",
   "dhanteras", "chhath", "makar", "sankranti", "gurpurab", "ramadan", "ramzan", "hanukkah", "thanksgiving", "karwa", "karva", "teej", "shivratri",
   "mahashivratri", "basant", "vasant",
+  "deepawali", "dipawali", "diwaali", "divali", "navaratri", "navratra", "dusshera", "dussera", "dashain", "vijayadashami", "vijayadasami", "rakshabandhan",
+  "bakrid", "gudi", "ganeshotsav", "halloween", "muharram", "vishu", "ramazan", "shivaratri", "mahashivaratri", "sankranthi", "uttarayan", "janmastami",
+  "gurupurab", "gurpurb", "chanukah", "nowruz", "bhogi", "teacher", "mother", "father", "women", "valentine", "children", "childrens",
+]);
+/** "Eid-ul-Fitr" → "eid", "Children's" → "children": an occasion's word as the lists have it. */
+const occasionKey = (w: string | undefined): string => (w ?? "").split("-")[0].replace(/'s$|s'$/, "");
+/** Words an occasion's name ends with: "Ram Navami", "Children's Day", "Guru Nanak Jayanti", "Bhai Dooj", "Gudi Padwa". */
+const OCCASION_TAILS = new Set([
+  "day", "eve", "week", "weekend", "month", "year", "season", "navami", "purnima", "poornima", "jayanti", "chaturthi", "ashtami", "dashami", "dasami", "ekadashi",
+  "tritiya", "panchami", "saptami", "amavasya", "dooj", "duj", "beej", "phonta", "tika", "padwa", "padva", "bandhan", "chauth", "puja", "pooja", "pujo",
+  "sankranti", "sankranthi", "utsav", "mahotsav", "parv", "parva", "parab", "diwas", "divas", "mubarak", "festival", "anniversary", "birthday", "bday", "holidays", "holiday",
+]);
+/** After "Happy" these start a sentence, never an occasion: "Happy to help…", "Happy with…", "Happy we could…". */
+const HAPPY_NOT_OCCASION = new Set([
+  "to", "with", "for", "that", "about", "we", "i", "you", "if", "when", "as", "and", "or", "because", "the", "a", "an", "our", "your", "my", "this", "it", "is", "are", "was", "be",
+  "so", "how", "working", "helping", "seeing", "hearing", "sharing", "connecting", "collaborating", "customers", "clients", "users", "news",
 ]);
 /**
  * Thanks and congratulations used as a greeting ("Thanks Rahul!", "Thank you, Rahul!", "Congrats
@@ -673,16 +746,45 @@ function openerLength(w: string[]): number {
   return w[0] && /^(?:thanks|thanx|thx|thanku|thankyou|congrats|congratulations|welcome|cheers|kudos)$/.test(w[0]) ? 1 : 0;
 }
 /** After a name, one of these may come before the greeting carries on ("Rahul ji kaise hain"). */
-const NAME_SUFFIX = new Set(["ji", "jee", "bhai", "bhaiya", "bhaisaab", "saab", "sahab", "sahib", "madam", "maam", "ma'am", "da", "di", "didi", "bro"]);
+const NAME_SUFFIX = new Set(["ji", "jee", "bhai", "bhaiya", "bhaisaab", "saab", "sahab", "sahib", "madam", "maam", "ma'am", "da", "di", "didi", "bro", "bhaiyya", "bhaijaan", "paaji", "saheb", "sirji"]);
 /** Words that carry a greeting on after a name: "Hi, Rahul hope you're well", "Rahul ji kaise hain". */
 const GREETING_GOES_ON = new Set(["hope", "hoping", "how", "kaise", "kaisa", "kaisi", "aap", "good", "thanks", "thank", "congrats", "congratulations", "greetings", "trust", "wishing", "namaste", "namaskar", "hi", "hello", "hey"]);
-/** How many words the greeting at the start of a line takes (0 = none). */
-function greetingLength(toks: WordTok[]): number {
+/**
+ * How many words a "Happy <occasion>" greeting takes at the start of a line (0 = it is not one).
+ * `people`: the words of the party's contacts' names, lowercase.
+ * ⚠️ No list holds every festival, and reading an unlisted one as no greeting let "Happy Deepawali
+ * Rahul ji!" greet a contact unseen (review, 2026-12-03). So, in this order:
+ *  - "Happy," / "Happy to help…" / "Happy with…": not a greeting;
+ *  - a listed occasion, or one led by a number ("Happy Diwali", "Happy Eid-ul-Fitr", "Happy 2027");
+ *  - an occasion named by how it ends, whatever its first word ("Happy Ram Navami", "Happy
+ *    Children's Day", "Happy Guru Nanak Jayanti": "Ram" and "Guru" are people's names too);
+ *  - "Happy ji," / "Happy bhai," / "Happy sir,": a contact called Happy, not a greeting;
+ *  - a contact's name right after it: "Happy Singh," is that contact (not a greeting), and in
+ *    "Happy Rahul!" the greeting is "Happy" and Rahul the name;
+ *  - any other word written with a capital is an occasion ("Happy Deepawali", "Happy Gudi Padwa"),
+ *    unless a contact is called Happy: then it is read as their name.
+ */
+function happyLength(toks: WordTok[], people: ReadonlySet<string>): number {
+  const w = toks.map((t) => t.core);
+  if (w[0] !== "happy" || !w[1] || SAL_MARK.test(toks[0].tail) || HAPPY_NOT_OCCASION.has(w[1])) return 0;
+  if (OCCASIONS.has(w[1]) || OCCASIONS.has(occasionKey(w[1])) || /^\d/.test(w[1])) return (w[1] === "new" && w[2] === "year") || (w[1] === "belated" && w[2]) ? 3 : 2;
+  /** The occasion's name runs on past word k: another word follows and no mark ends it. */
+  const runsOn = (k: number): boolean => Boolean(w[k + 1]) && !SAL_MARK.test(toks[k].tail);
+  /** Word k ends an occasion's name ("Navami", "Day") or is a listed occasion itself ("Krishna Janmashtami"). */
+  const ends = (k: number): boolean => OCCASION_TAILS.has(occasionKey(w[k])) || OCCASIONS.has(occasionKey(w[k])) || OCCASIONS.has(w[k] ?? "");
+  if (runsOn(1) && ends(2)) return 3;
+  if (runsOn(1) && runsOn(2) && ends(3)) return 4;
+  if (NAME_SUFFIX.has(w[1]) || HONORIFICS.has(w[1])) return 0;
+  if (people.has(w[1])) return people.has("happy") ? 0 : 1;
+  return toks[1].cap && !people.has("happy") ? 2 : 0;
+}
+/** How many words the greeting at the start of a line takes (0 = none). `people`: see happyLength. */
+function greetingLength(toks: WordTok[], people: ReadonlySet<string>): number {
   const w = toks.map((t) => t.core);
   if (w[0] && isGreeting(w[0])) return 1;
   if (w[0] === "good" && /^(?:morning|afternoon|evening|day|night)$/.test(w[1] ?? "")) return 2;
-  // "Happy Diwali", "Happy Monday", "Happy New Year": the occasion, never a name.
-  if (w[0] === "happy" && !SAL_MARK.test(toks[0].tail) && OCCASIONS.has(w[1] ?? "")) return (w[1] === "new" && w[2] === "year") || (w[1] === "belated" && w[2]) ? 3 : 2;
+  const happy = happyLength(toks, people);
+  if (happy) return happy;
   if (GREETING_PHRASES.has(`${w[0]} ${w[1]} ${w[2]}`)) return 3;
   if (GREETING_PHRASES.has(`${w[0]} ${w[1]}`)) return 2;
   return 0;
@@ -745,28 +847,13 @@ interface Salutation {
   groups: Greeted[];
   titled: boolean;
 }
-/**
- * Who the opening line greets, as compared with a contact's name: the name after the greeting
- * ("Hi", "Hiii", "Hello", "Dear Mr.", "Good morning", "Hey there", "Ram Ram", "Happy Diwali",
- * "Thanks"), or a name written first and set off by a mark ("Rahul, loved…", "Rahul! Loved…", or
- * the whole line), and the names joined to it ("Hi Rahul & Priya,", "Dear Mr. Mehta and Ms. Shah,",
- * "Hi Rahul, Priya,"). Emoji, dashes and "Oh" before the greeting are skipped ("👋 Hi Rahul!").
- * Titles are skipped wherever they are (`titled` says one was there: "Dear Mr. Sharma" greets a
- * surname) and initials stay part of the name ("Hi R. K. Singh,"). No names when it greets nobody
- * by name, or it is the sender introducing themself ("Hi, this is Kapil", "Kapil here").
- * ⚠️ Only the greeting, never the rest of the line (review, 2026-12-02):
- *  - a mark right after the greeting ("Hi,", "Hi!", "Hi —", "Dear Sir,") ends it. What follows is a
- *    greeting only when it is set off within three words and opens with the name ("Hi, Rahul!"),
- *    or the greeting carries on right after the name ("Hi, Rahul hope you're well", "Rahul ji
- *    kaise hain") — never the next sentence ("Hi there! Rahul suggested we write", "Hi! As Rahul
- *    mentioned, …");
- *  - after a comma only capitalised names join the greeting: "Hi Rahul, Priya from your team
- *    suggested we write" greets Rahul alone;
- *  - without a greeting word, only a name set off at the very start counts: "Rahul from your team
- *    asked us to write" greets nobody;
- *  - a greeting it can't read must not skip the check ("Dear Mr. Rahul," and the product's own
- *    "Hi R. K. Singh," once passed).
- */
+/** "Hi Shree," / "Shree ji,": a title that is a given name too, with no name after it, is the name. */
+const titleIsName = (toks: WordTok[], k: number): boolean => {
+  if (!SOFT_TITLES.has(toks[k].core)) return false;
+  const next = toks[k + 1];
+  return SAL_MARK.test(toks[k].tail) || !next || !next.core || next.core === "and" || NAME_SUFFIX.has(next.core);
+};
+
 /**
  * The name written from toks[k] on, titles skipped: its words (at most three), where it stops, and
  * whether it is set off (by a mark, "&", "and", an emoji or the end of the line). `capsOnly`: every
@@ -778,24 +865,107 @@ function nameAt(toks: WordTok[], k: number, capsOnly: boolean): { words: string[
   for (; k < toks.length; k++) {
     const t = toks[k];
     if (!t.core || t.core === "and") return { words, at: k, closed: true, titled };
-    if (HONORIFICS.has(t.core)) {
+    if (HONORIFICS.has(t.core) && !(words.length === 0 && titleIsName(toks, k))) {
       titled = true;
       continue;
     }
-    if ((capsOnly && !t.cap) || words.length === 3) return { words: [], at: k, closed: false, titled };
+    // "Priya ji," after a comma: the ji / bhai after a name needs no capital.
+    if ((capsOnly && !t.cap && !(words.length && NAME_SUFFIX.has(t.core))) || words.length === 3) return { words: [], at: k, closed: false, titled };
     words.push(t.core);
     if (SAL_MARK.test(t.tail) && !(isInitials(t.core) && /^\.+$/.test(t.tail))) return { words, at: k, closed: true, titled };
   }
   return { words, at: k, closed: true, titled };
 }
 
-function salutationOf(body: string): Salutation {
+const DASH_TAIL = /[-–—]/;
+/**
+ * The names joined to a greeted name from toks[from] on: by "&" / "and" ("Hi Rahul & Priya,", "Dear
+ * Mr. Mehta and Ms. Shah,") or after a comma, written with a capital ("Hi Rahul, Priya,", "Hi
+ * Rahul, Priya and Neha,"). A greeting word in front is skipped ("Hi Rahul, Hi Priya,") and a
+ * second greeting is not a name ("Hi Drools Team, Happy Diwali!").
+ * ⚠️ What follows a comma is usually the sentence. A name there joins the greeting only when it is
+ * set off by a mark, an emoji or the end of the line — itself, or the last of the names joined to
+ * it. "Hi Drools Team, Rahul and team asked us to DM you", "Hi team, Rahul and I spoke yesterday"
+ * and "Hi Drools Team, Rahul — your brand manager — asked us to write" (a pair of dashes brackets
+ * a description) greet nobody by name: read as greetings, they blocked ordinary messages (review,
+ * 2026-12-03).
+ */
+function joinedNames(toks: WordTok[], from: number, people: ReadonlySet<string>): { names: string[]; titled: boolean } {
+  const names: string[] = [];
+  // Names after a comma whose own end doesn't settle it ("…, Rahul and …"): kept only if the names after them are set off.
+  let pending: string[] = [];
+  let afterComma = false;
+  let titled = false;
+  // The line is 16 words at most, so the chain ends by itself; the cap only bounds the result.
+  for (let at = from; names.length + pending.length < 6 && at < toks.length; ) {
+    const c = toks[at];
+    const joined = (!c.core && /[&+]/.test(c.tail)) || c.core === "and";
+    const comma = !joined && Boolean(c.core) && c.tail.startsWith(",");
+    if (!joined && !comma) break;
+    if (!pending.length) afterComma = comma;
+    const rest = toks.slice(at + 1);
+    const skip = greetingLength(rest, people) || openerLength(rest.map((t) => t.core));
+    const more = nameAt(toks, at + 1 + skip, comma);
+    if (!more.words.length || !more.closed || SELF_INTRO.has(more.words[0])) {
+      pending = [];
+      break;
+    }
+    titled ||= more.titled;
+    pending.push(nameKey(more.words));
+    // Joined by "&" / "and" straight to a greeted name, it is greeted whatever follows ("Hi Rahul & Priya and the whole team…").
+    if (!afterComma) {
+      names.push(...pending);
+      pending = [];
+    }
+    const stop = toks[more.at];
+    const softJoin = more.at < toks.length && (stop.core === "and" || (!stop.core && /[&+]/.test(stop.tail)));
+    if (softJoin) {
+      at = more.at;
+      continue;
+    }
+    // A pair of dashes after a name that came after a comma: "Rahul — your brand manager — asked us…".
+    const described = afterComma && more.at < toks.length && !stop.core && DASH_TAIL.test(stop.tail) && toks.slice(more.at + 1).some((t) => !t.core && DASH_TAIL.test(t.tail));
+    if (!described) names.push(...pending);
+    pending = [];
+    // Another name may follow a comma ("Hi Rahul, Priya, Neha,").
+    if (described || more.at >= toks.length || !stop.core || !stop.tail.startsWith(",")) break;
+    at = more.at;
+  }
+  return { names, titled };
+}
+
+/**
+ * Who the opening line greets, as compared with a contact's name: the name after the greeting
+ * ("Hi", "Hiii", "Hello", "Dear Mr.", "Good morning", "Hey there", "Ram Ram", "Happy Diwali",
+ * "Thanks"), or a name written first and set off by a mark ("Rahul, loved…", "Rahul! Loved…", or
+ * the whole line), and the names joined to it ("Hi Rahul & Priya,", "Dear Mr. Mehta and Ms. Shah,",
+ * "Hi Rahul, Priya,": see joinedNames). Emoji, dashes and "Oh" before the greeting are skipped
+ * ("👋 Hi Rahul!"). Titles are skipped wherever they are (`titled` says one was there: "Dear Mr.
+ * Sharma" greets a surname; "Hi Shree," is a name, see titleIsName) and initials stay part of the
+ * name ("Hi R. K. Singh,"). No names when it greets nobody by name, or it is the sender
+ * introducing themself ("Hi, this is Kapil", "Kapil here"). `people`: the words of the party's
+ * contacts' names, which tell "Happy Singh," (a contact) from "Happy Deepawali" (see happyLength).
+ * ⚠️ Only the greeting, never the rest of the line (reviews, 2026-12-02 and -03):
+ *  - a mark right after the greeting ("Hi,", "Hi!", "Hi —", "Dear Sir,") ends it. What follows is a
+ *    greeting only when it is set off within three words and opens with the name ("Hi, Rahul!"),
+ *    or the greeting carries on right after the name ("Hi, Rahul hope you're well", "Rahul ji
+ *    kaise hain") — never the next sentence ("Hi there! Rahul suggested we write", "Hi! As Rahul
+ *    mentioned, …");
+ *  - after a comma only capitalised names that are set off join the greeting: "Hi Rahul, Priya
+ *    from your team suggested we write" greets Rahul alone, and "Hi Drools Team, Rahul and team
+ *    asked us to DM you" greets nobody by name;
+ *  - without a greeting word, only a name set off at the very start counts: "Rahul from your team
+ *    asked us to write" greets nobody;
+ *  - a greeting it can't read must not skip the check ("Dear Mr. Rahul," and the product's own
+ *    "Hi R. K. Singh," once passed).
+ */
+function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
   const none: Salutation = { groups: [], titled: false };
   const line = wordToks(body.trim().split("\n")[0] ?? "");
   let s = 0;
   while (s < line.length && s < 3 && (!line[s].core || LEAD_FILLERS.has(line[s].core))) s++;
   const toks = line.slice(s);
-  const g = greetingLength(toks);
+  const g = greetingLength(toks, people);
   const opener = g ? 0 : openerLength(toks.map((t) => t.core));
   let i = g || opener;
   const greeted = i > 0;
@@ -819,7 +989,7 @@ function salutationOf(body: string): Salutation {
       continue;
     }
     // A title, wherever it is ("Dear Mr. Mehta and Ms. Shah"): "Dear Sir," ends the greeting; the period of "Mr." does not.
-    if (HONORIFICS.has(t.core)) {
+    if (HONORIFICS.has(t.core) && !(words.length === 0 && titleIsName(toks, i))) {
       titled = true;
       if (/[,!:;?]/.test(t.tail)) {
         if (words.length) {
@@ -866,30 +1036,29 @@ function salutationOf(body: string): Salutation {
   if (here >= 1 && here <= 2 && (here === named.length - 1 || named[here + 1] === "from")) return none;
   if (named[1] === "this" && named[2] === "side") return none;
   const groups: Greeted[] = [{ text: nameKey(named), atStart }];
-  // More names joined by "&", "and" or a comma, each set off: "Hi Rahul & Priya,", "Dear Mr. Mehta
-  // and Ms. Shah,", "Hi Rahul, Priya,". After a comma only capitalised names count.
-  for (let at = i; cut && groups.length < 4 && at < toks.length; ) {
-    const c = toks[at];
-    const joined = (!c.core && /[&+]/.test(c.tail)) || c.core === "and";
-    if (!joined && !(c.core && c.tail.startsWith(","))) break;
-    const more = nameAt(toks, at + 1, !joined);
-    if (!more.words.length || !more.closed || SELF_INTRO.has(more.words[0])) break;
+  // More names joined by "&", "and" or a comma ("Hi Rahul & Priya,", "Hi Rahul, Priya,"): see joinedNames.
+  if (cut) {
+    const more = joinedNames(toks, i, people);
     titled ||= more.titled;
-    groups.push({ text: nameKey(more.words), atStart: true });
-    const stop = toks[more.at];
-    if (more.at >= toks.length || !stop.core || stop.core === "and") at = more.at;
-    else if (stop.tail.startsWith(",")) at = more.at;
-    else break;
+    for (const text of more.names) groups.push({ text, atStart: true });
   }
   return { groups, titled };
 }
 
-/** Does this greeted name use the name `n` (a name key, lowercase)? */
-const greetsName = (g: Greeted, n: string): boolean =>
-  g.atStart ? g.text === n || g.text.startsWith(`${n} `) || g.text.startsWith(`${n}-`) || g.text.startsWith(`${n}'`) : containsWord(g.text, n);
+/**
+ * Does this greeted name use the name `n` (a name key, lowercase)? ⚠️ Set off at the start it must BE
+ * the name ("Rahul", "Rahul ji", "Rahul-ji"): "Rahul's team" and "Rahul's suggestion:" mention Rahul,
+ * they don't greet him (review, 2026-12-03).
+ */
+const greetsName = (g: Greeted, n: string): boolean => (g.atStart ? g.text === n || g.text.startsWith(`${n} `) || g.text.startsWith(`${n}-`) : containsWord(g.text, n));
 
-/** A name's words, lowercase, without titles. */
-const nameWords = (full: string): string[] => wordToks(full).map((t) => t.core).filter((w) => w && !HONORIFICS.has(w));
+/** A name's words, lowercase, without titles ("Shree Saini" keeps "shree": see SOFT_TITLES). */
+const nameWords = (full: string): string[] => {
+  const ws = wordToks(full).map((t) => t.core).filter(Boolean);
+  return ws.filter((_, i) => !isTitleAt(ws, i));
+};
+/** The words of several people's names: what salutationOf needs to tell "Happy Singh," (a contact) from "Happy Diwali". */
+const peopleWords = (names: readonly string[]): Set<string> => new Set(names.flatMap((full) => nameWords(full).filter((w) => w.length >= 3)));
 
 /**
  * The words of a contact's name a greeting would use: the first name ("Rahul"; "R. K. Singh" whole),
@@ -990,7 +1159,7 @@ export function lintMessage(m: { channel: Channel; subject?: string | null; body
   // ⚠️ A DM goes to the party's ACCOUNT and is read by whoever runs it: it never greets one of the
   // party's contacts by name (text written for an email, then switched to a DM, did exactly that).
   if (m.channel === "instagram_dm" && ctx.contactNames?.length) {
-    const greeting = salutationOf(body);
+    const greeting = salutationOf(body, peopleWords(ctx.contactNames));
     const recipientName = (recipient?.name ?? "").toLowerCase();
     // ⚠️ The sender's own first name is no exemption: a contact can share it ("Hi Kapil," to the
     // brand's Kapil Khanna). Only a self-introduction is, and salutationOf already reads that as no
@@ -1014,7 +1183,7 @@ export function lintMessage(m: { channel: Channel; subject?: string | null; body
   //   has ("Dear Ramesh Kumar,", "Dear Prakash Mehta," to Om Prakash).
   const toName = ctx.recipientContactName?.trim();
   if (m.channel === "email" && toName && ctx.contactNames?.length) {
-    const greeting = salutationOf(body);
+    const greeting = salutationOf(body, peopleWords([toName, ...ctx.contactNames]));
     if (greeting.groups.length) {
       const recipientName = (recipient?.name ?? "").toLowerCase();
       const wordsOf = (full: string) => nameWords(full).filter((w) => w.length >= 2 && !isInitials(w) && !(recipientName && containsWord(recipientName, w)));

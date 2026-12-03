@@ -11,7 +11,7 @@ import { prisma, Prisma } from "@dashmani/db";
 import { outreach as O } from "@dashmani/shared";
 import { AppError } from "../../middleware/error-handler";
 import { writeVariants } from "./ai";
-import { dateToDay, istDay, istStart, loadSuppressions, logOutreachEvent, type SuppressionIndex } from "./common";
+import { dateToDay, istDay, istStart, loadSuppressions, logOutreachEvent, type SuppressionIndex, withoutRecheckNote } from "./common";
 import { outreachConfig } from "./config";
 import { addSuppression } from "./parties.service";
 import { canApprove, getOutreachSettings } from "./settings";
@@ -334,14 +334,15 @@ export async function bulkApprove(items: Array<{ id: string; seen: string }>, ac
 
 /** Take an approval back (before the email has left). */
 export async function unapproveMessage(id: string, actorId: string): Promise<O.OutreachMessageView> {
-  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true, status: true, sentAt: true } });
+  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true, status: true, sentAt: true, lastError: true } });
   if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
   // ⚠️ A failed email that may have gone out never becomes a draft: a draft can be edited and
   // pointed at another address, and the record of where it may have gone would be lost.
   if (cur.status === "failed" && cur.sentAt) throw new AppError(409, "MAY_HAVE_GONE_OUT", "It may already have gone out. Check the Sent folder, then mark that it went out, send it again, or cancel it");
   const done = await prisma.outreachMessage.updateMany({
     where: { id, OR: [{ status: "approved" }, { status: "failed", sentAt: null }] },
-    data: { status: "draft", approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull },
+    // A draft is not "waiting" and is not "tried again every hour": the sender's note about its checks goes.
+    data: { status: "draft", approvedById: null, approvedAt: null, nextAttemptAt: null, lockedUntil: null, ackWarnings: Prisma.DbNull, ...withoutRecheckNote(cur.lastError) },
   });
   if (!done.count) throw new AppError(409, "BAD_STATE", "It is being sent right now, or has already gone");
   await logOutreachEvent(prisma, { campaignId: cur.campaignId, partyId: cur.partyId, messageId: id, actorId, action: "message_unapproved" });
@@ -349,9 +350,9 @@ export async function unapproveMessage(id: string, actorId: string): Promise<O.O
 }
 
 export async function cancelMessage(id: string, actorId: string): Promise<O.OutreachMessageView> {
-  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true } });
+  const cur = await prisma.outreachMessage.findUnique({ where: { id }, select: { campaignId: true, partyId: true, lastError: true } });
   if (!cur) throw new AppError(404, "NOT_FOUND", "That message doesn't exist");
-  const done = await prisma.outreachMessage.updateMany({ where: { id, status: { in: ["draft", "approved", "failed"] } }, data: { status: "cancelled", nextAttemptAt: null, lockedUntil: null } });
+  const done = await prisma.outreachMessage.updateMany({ where: { id, status: { in: ["draft", "approved", "failed"] } }, data: { status: "cancelled", nextAttemptAt: null, lockedUntil: null, ...withoutRecheckNote(cur.lastError) } });
   if (!done.count) throw new AppError(409, "BAD_STATE", "It is being sent right now, or has already gone");
   await logOutreachEvent(prisma, { campaignId: cur.campaignId, partyId: cur.partyId, messageId: id, actorId, action: "message_cancelled" });
   return viewOne(id);

@@ -75,10 +75,13 @@ back to `hr@digitalsukoon.com`, which sends every password reset on the platform
    (`OUTREACH_EMAIL_HARD_DAILY_CAP`), whatever the settings say.
 
 How sending behaves: one email at a time, inside the sending hours (India time), at least two
-minutes apart. If the connection drops while an email is being sent, it is marked failed with
-"may have gone out — check the Sent folder" and is never re-sent by itself. It also counts as
-sent: a second email to the same address is flagged, and it uses up its place in the daily
-number. Check the mailbox's Sent folder before pressing **Send again**.
+minutes apart. If the database can't record an email the server has just sent, nothing else is
+sent until it can (the Outreach page says "An earlier email is still being recorded"); the two
+minutes and the daily number count from when it went out. If the connection drops while an
+email is being sent, it is marked failed with "may have gone out — check the Sent folder" and is
+never re-sent by itself. It also counts as sent: a second email to the same address is flagged,
+and it uses up its place in the daily number. Check the mailbox's Sent folder before pressing
+**Send again**.
 
 If the mail server refuses one email (for example Gmail's "552 5.7.0 … content presents a
 potential security issue"), that email is marked failed with the server's reason and the others
@@ -95,7 +98,8 @@ and restart the API (`pm2 restart api`); an email going out ends it by itself.
 If an approved email shows "The checks before sending keep failing with a server error", the
 server could not re-check it three times in a row (a database problem, not the email's text). It
 stays approved and is tried again every hour. Look at the API log for lines starting
-`[outreach] re-check before sending failed`; once the cause is fixed it goes out by itself.
+`[outreach] re-check before sending failed`; once the cause is fixed it goes out by itself, and
+the note goes away. Taking the approval back, or cancelling the email, removes the note too.
 
 Without the mailbox, approved emails are sent by hand: **Copy message** and **Open in my mail
 app** include the line on how to stop and the postal address, exactly as the mailbox would add

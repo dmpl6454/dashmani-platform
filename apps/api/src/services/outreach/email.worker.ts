@@ -9,7 +9,9 @@
 //      process knows about (a write that settles it failed) is not swept: that write is tried
 //      again first (see settle);
 //   3. the sending window (IST hours and weekdays), the daily cap and the gap between two emails
-//      are checked — each from the DATABASE, so a restart cannot reset a counter;
+//      are checked — each from the DATABASE, so a restart cannot reset a counter. ⚠️ And nothing is
+//      claimed while an earlier email is still 'sending' (not settled yet): it may have gone out,
+//      and the cap and the gap could not count it;
 //   4. ONE approved email is claimed (FOR UPDATE SKIP LOCKED → 'sending', a 5-minute lock);
 //   5. everything approval checked is checked AGAIN (the do-not-contact list, the party, the lead,
 //      the text against today's facts). What no longer passes is cancelled or returned to draft
@@ -29,7 +31,7 @@
 // The overlap flag is claimed synchronously, before the first await.
 import { Prisma, prisma } from "@dashmani/db";
 import { outreach as O } from "@dashmani/shared";
-import { emailSuppressed, handleSuppressed, istClock, istDay, istStart, loadSuppressions, logOutreachEvent } from "./common";
+import { OUTREACH_RECHECK_NOTE, emailSuppressed, handleSuppressed, istClock, istDay, istStart, loadSuppressions, logOutreachEvent, withoutRecheckNote } from "./common";
 import { outreachConfig } from "./config";
 import { buildOutreachMail, classifySendFailure, sendOutreachMail } from "./mailer";
 import { markContacted } from "./messages.service";
@@ -53,7 +55,13 @@ const SEEN_MARGIN_MS = 10_000;
 const RECHECK_RETRY_MINUTES = [5, 20, 60];
 /** Re-checks in a row that failed with a server error before the email says so on its card. */
 const RECHECK_NOTE_AFTER = 3;
-const RECHECK_NOTE = "The checks before sending keep failing with a server error, so this email is waiting. It is tried again every hour. If it stays, tell the tech team.";
+const RECHECK_NOTE = OUTREACH_RECHECK_NOTE;
+/**
+ * The writes that settle an email are short transactions. A transaction waits only 2 s for a
+ * connection by default (a plain statement waits 20 s), so a busy pool failed exactly these writes
+ * while everything else still worked.
+ */
+const TX = { maxWait: 10_000, timeout: 15_000 } as const;
 /** A write that settles a claimed email is tried again on this many ticks before step 2 takes over. */
 const SETTLE_TRIES = 30;
 const STALE_NOTE = "The server restarted while this was being sent. It may have gone out — check the mailbox's Sent folder before sending it again.";
@@ -89,7 +97,7 @@ interface State {
   blockDirty: boolean;
   /** Writes that settle a claimed email and failed, by email id: see settle(). */
   unsettled: Map<string, { write: () => Promise<unknown>; tries: number }>;
-  /** Re-checks in a row that failed with a server error, by email id. */
+  /** Re-checks in a row that failed with a server error, by email id and approval (a fresh approval starts a fresh count). */
   recheckFails: Map<string, number>;
 }
 const state: State = {
@@ -207,7 +215,7 @@ export function __resetOutreachEmailWorker(): void {
 
 const hhmm = (s: string): number => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
 
-type Claimed = { id: string; campaign_id: string; party_id: string; contact_id: string | null; to_address: string | null; subject: string | null; body: string; attempts: number; ack_warnings: unknown; approved_at: Date | null };
+type Claimed = { id: string; campaign_id: string; party_id: string; contact_id: string | null; to_address: string | null; subject: string | null; body: string; attempts: number; ack_warnings: unknown; approved_at: Date | null; last_error: string | null };
 
 export interface EmailTickResult {
   sent: number;
@@ -247,6 +255,15 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
     if (!settings.email.sendDays.includes(clock.weekday) || clock.minutes < hhmm(settings.email.windowStart) || clock.minutes >= hhmm(settings.email.windowEnd)) {
       return done(`Emails go out ${settings.email.windowStart}–${settings.email.windowEnd} India time on the chosen days; approved emails wait until then.`);
     }
+    // ⚠️ An email still in 'sending' here was claimed and has not been settled: the write that
+    // records what happened to it failed (see settle), or the process restarted mid-send. It may
+    // have gone out, and it has no sentAt until it is settled, so the cap and the gap below could
+    // not count it: with that write failing on every tick, one email a minute went out past both
+    // (review, 2026-12-03). Nothing else is claimed until it is settled, by the retry at the top
+    // of the tick or by step 2.
+    if (await prisma.outreachMessage.count({ where: { channel: "email", status: "sending" } })) {
+      return done("An earlier email is still being recorded. The next one goes out once that is done; approved emails wait.");
+    }
     const cap = Math.min(settings.email.dailyCap, outreachConfig.hardDailyCap());
     const dayStart = istStart(istDay(now));
     // "Went out" = has a sentAt: sent, or handed to the mail server with no clear answer (whatever
@@ -274,7 +291,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
           ORDER BY COALESCE(next_attempt_at, approved_at) ASC NULLS LAST, approved_at ASC NULLS LAST, id ASC
           LIMIT 1
           FOR UPDATE SKIP LOCKED)
-      RETURNING m.id, m.campaign_id, m.party_id, m.contact_id, m.to_address, m.subject, m.body, m.attempts, m.ack_warnings, m.approved_at`;
+      RETURNING m.id, m.campaign_id, m.party_id, m.contact_id, m.to_address, m.subject, m.body, m.attempts, m.ack_warnings, m.approved_at, m.last_error`;
     const m = claimed[0];
     if (!m) return done(null);
     // Another email tried since the last policy refusal: the policy block below reads it.
@@ -286,6 +303,15 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
     // Every write that settles this email from here on goes through settle(): one that fails must
     // not leave the email to step 2.
     const put = (data: Prisma.OutreachMessageUncheckedUpdateManyInput) => prisma.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data });
+    // The same write inside a transaction, with what belongs to it (the trail row, the lead's
+    // status). ⚠️ `rest` runs only when the email was still 'sending': a transaction that went
+    // through while its answer was lost is retried by settle, and must not write its trail row twice.
+    const putWith = (data: Prisma.OutreachMessageUncheckedUpdateManyInput, rest: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+      prisma.$transaction(async (tx) => {
+        const wrote = await tx.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data });
+        if (wrote.count) await rest(tx);
+      }, TX);
+    const failsKey = `${m.id}:${m.approved_at?.getTime() ?? 0}`;
 
     // (5) Re-check everything approval checked. ⚠️ A database error here must not leave it in
     // 'sending': five minutes later that reads as "may have gone out", although the mail server was
@@ -296,9 +322,9 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
     try {
       stop = await blocker(m, settings, now);
     } catch (err) {
-      const fails = (state.recheckFails.get(m.id) ?? 0) + 1;
+      const fails = (state.recheckFails.get(failsKey) ?? 0) + 1;
       if (state.recheckFails.size >= 500) state.recheckFails.clear();
-      state.recheckFails.set(m.id, fails);
+      state.recheckFails.set(failsKey, fails);
       console.error(`[outreach] re-check before sending failed (${fails} in a row for email ${m.id}); the email waits: ${String(err).slice(0, 200)}`);
       const wait = RECHECK_RETRY_MINUTES[Math.min(fails, RECHECK_RETRY_MINUTES.length) - 1] * 60_000;
       await settle(m.id, () =>
@@ -306,18 +332,18 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       );
       return done(null);
     }
-    state.recheckFails.delete(m.id);
+    state.recheckFails.delete(failsKey);
     if (stop) {
       const reason = stop.reason;
       const toDraft = stop.toDraft;
-      await settle(m.id, async () => {
-        await put(
+      await settle(m.id, () =>
+        putWith(
           toDraft
             ? { status: "draft", approvedById: null, approvedAt: null, lockedUntil: null, nextAttemptAt: null, lastError: reason, attempts: Math.max(0, m.attempts - 1), ackWarnings: Prisma.DbNull }
             : { status: "cancelled", lockedUntil: null, nextAttemptAt: null, lastError: reason },
-        );
-        await logOutreachEvent(prisma, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: toDraft ? "message_returned" : "message_cancelled", note: reason });
-      });
+          (tx) => logOutreachEvent(tx, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: toDraft ? "message_returned" : "message_cancelled", note: reason }),
+        ),
+      );
       return done(null);
     }
 
@@ -338,8 +364,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       // one with a connection code put the email back to be sent a second time; review, 2026-12-03).
       const messageId = info?.messageId ?? null;
       await settle(m.id, () =>
-        prisma.$transaction(async (tx) => {
-          await tx.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "sent", sentAt: now, smtpMessageId: messageId, lockedUntil: null, nextAttemptAt: null, lastError: null } });
+        putWith({ status: "sent", sentAt: now, smtpMessageId: messageId, lockedUntil: null, nextAttemptAt: null, lastError: null }, async (tx) => {
           await markContacted(tx, m.campaign_id);
           await logOutreachEvent(tx, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_sent", note: `Email to ${m.to_address}` });
         }),
@@ -363,7 +388,8 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
         // longest (approval sets the due time), so after the pause the other approved emails are
         // tried before this one: one email can never hold the head of the queue.
         const resume = now.getTime() + PAUSE_MS[f.outage];
-        await settle(m.id, () => put({ status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume) }));
+        // The check before sending has just passed: a note that it keeps failing is no longer true.
+        await settle(m.id, () => put({ status: "approved", lockedUntil: null, attempts: Math.max(0, m.attempts - 1), nextAttemptAt: new Date(resume), ...withoutRecheckNote(m.last_error) }));
         state.pausedUntil = resume;
         const why = f.outage === "auth" ? "The outreach mailbox refused the login" : f.outage === "limit" ? "The outreach mailbox reached its daily sending limit" : f.outage === "account" ? "The mail server is refusing the outreach mailbox for now" : "The mail server can't be reached";
         console.error(`[outreach] email paused (${f.outage}): ${f.message.slice(0, 200)}`);
@@ -372,8 +398,7 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       if (f.kind === "recipient") {
         const refused = `The mail server refused this address: ${f.message}`.slice(0, 500);
         await settle(m.id, () =>
-          prisma.$transaction(async (tx) => {
-            await tx.outreachMessage.updateMany({ where: { id: m.id, status: "sending" }, data: { status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: refused } });
+          putWith({ status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: refused }, async (tx) => {
             if (m.contact_id) await tx.outreachContact.updateMany({ where: { id: m.contact_id }, data: { status: "invalid" } });
             await logOutreachEvent(tx, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_failed", note: `${m.to_address} was refused by its mail server` });
           }),
@@ -419,11 +444,12 @@ export async function runOutreachEmailTick(deps: { now?: () => Date } = {}): Pro
       }
       const note = f.kind === "ambiguous" ? AMBIGUOUS_NOTE : `The mail server didn't accept it: ${f.message}`.slice(0, 500);
       const unclear = f.kind === "ambiguous";
-      await settle(m.id, async () => {
-        // An unclear failure keeps the moment it may have gone out (see step 2).
-        await put({ status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: note, ...(unclear ? { sentAt: now } : {}) });
-        await logOutreachEvent(prisma, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_failed", note });
-      });
+      // An unclear failure keeps the moment it may have gone out (see step 2).
+      await settle(m.id, () =>
+        putWith({ status: "failed", lockedUntil: null, nextAttemptAt: null, lastError: note, ...(unclear ? { sentAt: now } : {}) }, (tx) =>
+          logOutreachEvent(tx, { campaignId: m.campaign_id, partyId: m.party_id, messageId: m.id, action: "message_failed", note }),
+        ),
+      );
       return done(null);
     }
   } finally {

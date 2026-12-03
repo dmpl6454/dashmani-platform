@@ -5,6 +5,15 @@ import type { outreach as O } from "@dashmani/shared";
 
 export type Db = Prisma.TransactionClient | typeof prisma;
 
+/**
+ * What an approved email's card says once its check before sending has failed three times in a row
+ * with a server error. The sender writes it; it is cleared wherever it stops being true (the check
+ * passed, the approval was taken back, the email was cancelled).
+ */
+export const OUTREACH_RECHECK_NOTE = "The checks before sending keep failing with a server error, so this email is waiting. It is tried again every hour. If it stays, tell the tech team.";
+/** `lastError: null` when the card still carries that note. */
+export const withoutRecheckNote = (lastError: string | null | undefined): { lastError?: null } => (lastError === OUTREACH_RECHECK_NOTE ? { lastError: null } : {});
+
 /** One row on a lead's activity trail; also moves the lead up the list. */
 export async function logOutreachEvent(
   db: Db,

@@ -843,9 +843,12 @@ describe("outreach", () => {
     // The contact's address changed behind the approval (straight in the database, as no screen can).
     await prisma.outreachContact.update({ where: { id: contactId }, data: { email: "new@drools.test" } });
     const noon = nextWeekdayAt(12);
-    const noDraft = (original: (...a: any[]) => any) => (args: { data?: { status?: string } }) => (args?.data?.status === "draft" ? dbDown() : original(args));
-    await withPatched(prisma.outreachMessage, "updateMany", noDraft, () => runOutreachEmailTick({ now: () => noon }));
+    // The write that stops it (one transaction, with its trail row) fails once.
+    let calls = 0;
+    const failOnce = (original: (...a: any[]) => any) => (...a: any[]) => (calls++ === 0 ? dbDown() : original(...a));
+    await withPatched(prisma, "$transaction", failOnce, () => runOutreachEmailTick({ now: () => noon }));
     expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).status).toBe("sending");
+    expect(await prisma.outreachEvent.count({ where: { messageId, action: "message_returned" } })).toBe(0);
     await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 6 * 60_000) });
     const back = await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
     expect(back).toMatchObject({ status: "draft", sentAt: null, attempts: 0 });
@@ -873,6 +876,94 @@ describe("outreach", () => {
     expect(await prisma.outreachEvent.count({ where: { messageId, action: "message_sent" } })).toBe(1);
   });
 
+  it("an email that went out but can't be recorded yet holds the next one: the gap and the daily cap still count it", async () => {
+    emailOn();
+    const a = await approvedEmail("a@drools.test");
+    const b = await approvedEmail("b@drools.test", { url: "https://www.instagram.com/reel/SECOND00001/" });
+    const settings = (await get("/settings")).body.data.settings as O.OutreachSettings;
+    expect((await put("/settings", { ...settings, email: { ...settings.email, dailyCap: 1 } }, adminToken)).status).toBe(200);
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    const row = (id: string) => prisma.outreachMessage.findUniqueOrThrow({ where: { id } });
+    // A busy pool: a transaction can't get a connection in time (P2028) while plain statements still can.
+    const busy = () => () => Promise.reject(Object.assign(new Error("Transaction API error: Unable to start a transaction in the given time."), { code: "P2028" }));
+    await withPatched(prisma, "$transaction", busy, async () => {
+      expect((await at(0)).sent).toBe(1);
+      expect(await row(a.messageId)).toMatchObject({ status: "sending", sentAt: null });
+      // The record still can't be written. Until it is, the email that went out has no sent time for
+      // the gap and the day's limit to count, so nothing else is claimed.
+      for (const min of [1, 3, 5]) {
+        const r = await at(min);
+        expect(r.sent).toBe(0);
+        expect(r.hold).toMatch(/still being recorded/);
+      }
+      expect(await row(b.messageId)).toMatchObject({ status: "approved", attempts: 0 });
+    });
+    expect(mails.map((m) => m.to)).toEqual(["a@drools.test"]);
+    // The pool is free again: it is recorded with the time it went out, and it is the day's one email.
+    const after = await at(6);
+    expect(after.sent).toBe(0);
+    expect(after.hold).toMatch(/limit of 1 emails/);
+    const sent = await row(a.messageId);
+    expect(sent.status).toBe("sent");
+    expect(sent.sentAt!.getTime()).toBe(noon.getTime());
+    expect(mails).toHaveLength(1);
+    expect(await prisma.outreachEvent.count({ where: { messageId: a.messageId, action: "message_sent" } })).toBe(1);
+  });
+
+  it("an email that may have gone out but can't be recorded yet holds the next one too", async () => {
+    emailOn();
+    const a = await approvedEmail("a@drools.test");
+    const b = await approvedEmail("b@drools.test", { url: "https://www.instagram.com/reel/SECOND00001/" });
+    const noon = nextWeekdayAt(12);
+    const at = (sec: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + sec * 1000) });
+    const row = (id: string) => prisma.outreachMessage.findUniqueOrThrow({ where: { id } });
+    // The record that it failed can't be written, as a transaction or as a plain statement.
+    const noFailed = (original: (...a: any[]) => any) => (args: { where?: { id?: unknown }; data?: { status?: string } }) =>
+      args?.where?.id === a.messageId && args?.data?.status === "failed" ? dbDown() : original(args);
+    await withPatched(prisma, "$transaction", () => dbDown, () =>
+      withPatched(prisma.outreachMessage, "updateMany", noFailed, async () => {
+        // The connection drops mid-send: it may have gone out, and that isn't written down yet.
+        mailMode = "ambiguous";
+        await at(0);
+        expect(await row(a.messageId)).toMatchObject({ status: "sending", sentAt: null });
+        mailMode = "ok";
+        const r = await at(60);
+        expect(r.sent).toBe(0);
+        expect(r.hold).toMatch(/still being recorded/);
+      }),
+    );
+    expect(mails).toHaveLength(0);
+    // Written down 90 seconds after it may have gone out: the two-minute gap counts from when it may have gone.
+    expect((await at(90)).sent).toBe(0);
+    const failed = await row(a.messageId);
+    expect(failed.status).toBe("failed");
+    expect(failed.lastError).toMatch(/may have gone out/);
+    expect(failed.sentAt!.getTime()).toBe(noon.getTime());
+    expect(await row(b.messageId)).toMatchObject({ status: "approved", attempts: 0 });
+    expect((await at(121)).sent).toBe(1);
+    expect(mails.map((m) => m.to)).toEqual(["b@drools.test"]);
+  });
+
+  it("a record that was written although its answer was lost isn't written twice", async () => {
+    emailOn();
+    const { messageId } = await approvedEmail();
+    const noon = nextWeekdayAt(12);
+    let calls = 0;
+    // The transaction commits, then the connection drops before its answer arrives.
+    const lostAnswer = (original: (...a: any[]) => any) => async (...a: any[]) => {
+      const r = await original(...a);
+      if (calls++ === 0) throw Object.assign(new Error("Connection terminated unexpectedly"), { code: "ECONNRESET" });
+      return r;
+    };
+    expect((await withPatched(prisma, "$transaction", lostAnswer, () => runOutreachEmailTick({ now: () => noon }))).sent).toBe(1);
+    expect((await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).status).toBe("sent");
+    // The next tick tries the write again, finds it done, and adds no second trail row.
+    await runOutreachEmailTick({ now: () => new Date(noon.getTime() + 60_000) });
+    expect(await prisma.outreachEvent.count({ where: { messageId, action: "message_sent" } })).toBe(1);
+    expect(mails).toHaveLength(1);
+  });
+
   it("an email whose check before sending keeps failing says so on its card, and goes out once the check works", async () => {
     emailOn();
     const { messageId } = await approvedEmail();
@@ -893,6 +984,51 @@ describe("outreach", () => {
     expect(stuck.nextAttemptAt!.getTime()).toBe(noon.getTime() + (27 + 60) * 60_000);
     expect((await at(88)).sent).toBe(1);
     expect(await row()).toMatchObject({ status: "sent", lastError: null });
+  });
+
+  it("the note that the checks keep failing goes once they pass, even when the mail server is down by then", async () => {
+    emailOn();
+    const { messageId } = await approvedEmail();
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    const row = () => prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    await withPatched(prisma.outreachCampaign, "findUnique", () => dbDown, async () => {
+      for (const min of [0, 6, 27]) await at(min);
+    });
+    expect((await row()).lastError).toMatch(/keep failing/);
+    // The checks pass now, but the mail server closes the connection: the email waits for that, not for the checks.
+    mailMode = "closing";
+    const r = await at(88);
+    expect(r).toMatchObject({ sent: 0, hold: expect.stringMatching(/Sending resumes by itself/) });
+    expect(await row()).toMatchObject({ status: "approved", attempts: 0, lastError: null });
+  });
+
+  it("that note goes when the approval is taken back or the email is cancelled, and a new approval starts a fresh count", async () => {
+    emailOn();
+    const { messageId } = await approvedEmail();
+    const noon = nextWeekdayAt(12);
+    const at = (min: number) => runOutreachEmailTick({ now: () => new Date(noon.getTime() + min * 60_000) });
+    const row = () => prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } });
+    const failing = (mins: number[]) =>
+      withPatched(prisma.outreachCampaign, "findUnique", () => dbDown, async () => {
+        for (const min of mins) await at(min);
+      });
+    await failing([0, 6, 27]);
+    expect((await row()).lastError).toMatch(/keep failing/);
+    // Taken back: a draft is not "waiting", and nothing is "tried again every hour".
+    expect((await post(`/messages/${messageId}/unapprove`)).status).toBe(200);
+    expect(await row()).toMatchObject({ status: "draft", lastError: null });
+    // Approved again: one failed check is a blip again, not the fourth in a row.
+    expect((await approve(messageId, {}, adminToken)).status).toBe(200);
+    await failing([30]);
+    const again = await row();
+    expect(again).toMatchObject({ status: "approved", attempts: 0, lastError: null });
+    expect(again.nextAttemptAt!.getTime()).toBe(noon.getTime() + 35 * 60_000);
+    await failing([36, 57]);
+    expect((await row()).lastError).toMatch(/keep failing/);
+    // Cancelled: the note goes too.
+    expect((await post(`/messages/${messageId}/cancel`)).status).toBe(200);
+    expect(await row()).toMatchObject({ status: "cancelled", lastError: null });
   });
 
   it("a failed read of the saved block is made again before anything is sent, and a failed save is made again", async () => {

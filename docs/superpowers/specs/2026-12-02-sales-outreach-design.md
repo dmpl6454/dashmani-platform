@@ -208,9 +208,13 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
   A database error while an email is re-checked puts it back to waiting, and if that write
   fails too it is made again a minute later: the running server never marks an email "may have
   gone out" when it knows the mail server was not asked, or said no (after a restart nobody
-  knows, and the note is the honest answer). An email that did go out is never put back to
-  waiting, even if recording it fails. An email whose check keeps failing with a server error
-  says so on its card after the third time and is tried again every hour.
+  knows, and the note is the honest answer; a write still failing after half an hour is given up,
+  and the note goes on then too). An email that did go out is never put back to waiting, even if
+  recording it fails, and while it (or any email still being sent) is not recorded yet no other
+  email goes out: the gap and the daily number count from when it went out. An email whose check
+  keeps failing with a server error says so on its card after the third time and is tried again
+  every hour; the note goes once the check passes, or when the approval is taken back or the
+  email is cancelled.
 - Every email ends with a line saying how to stop further messages and the company's postal
   address (both set in Settings), and carries a `List-Unsubscribe` header. The templates end
   with the sender's name and phone; a message without the sender's name is flagged.

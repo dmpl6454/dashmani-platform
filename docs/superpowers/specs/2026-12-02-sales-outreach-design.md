@@ -98,22 +98,40 @@ A message may state only what a person has confirmed.
   Ramesh Kumar) unless the greeting has a word only the other's name has ("Dear Ramesh Kumar,").
   After a comma, a name is part of the greeting only when it is set off by a mark, an emoji or
   the end of the line ("Hi Rahul, Priya,"), and a second greeting there is not a name ("Hi Drools
-  Team, Happy Diwali!"). A contact called Happy is told from "Happy Diwali" by the party's own
-  contact names. Shree and Sushri are given names as well as titles: "Shree Saini" is greeted
-  "Hi Shree,", "Shree Rahul Sharma" "Hi Rahul,".
+  Team, Happy Diwali!"); after "Hi," a second and a third greeting are read as greetings ("Hi,
+  good morning Rahul!", "Hi, Happy Diwali, Hi Priya,"), and a word without a capital after a name
+  starts a sentence ("Hi Drools Team, Rahul and Priya referred us." greets nobody by name). A
+  contact called Happy is told from "Happy Diwali" by the party's own contact names. A festival
+  whose second word is a fixed part of it greets nobody ("Happy Durga Puja!", "Happy Christmas
+  Eve!" beside a contact called Puja or Eve); "Happy Navratri Utsav!" may greet a contact called
+  Utsav and is read that way. Common spellings of a festival's ending are listed ("Happy Ram
+  Navmi!"); a contact's name followed by any other capitalised word is still that contact ("Happy
+  Puja Mam!"). Shree and Sushri are given names as well as titles: "Shree Saini" is greeted "Hi
+  Shree,", "Shree Rahul Sharma" "Hi Rahul,"; with a full stop after it, "Shree." is a title only
+  before a set-off name ("Dear Shree. Rahul Sharma," greets Rahul, "Hi Shree. Rahul suggested we
+  write" greets Shree). A party's own name is never one of its contacts, initials included ("Hi
+  A. R. Rahman," in a DM to his account).
   Removing
   a party from a lead, or correcting its name or handle, takes back approved messages that name
   it, and notes the drafts that do, so an approval already on its way is refused.
 - Only the claims in **Settings → Approved claims** may be made ("300M+ views a day"). Any other
-  number-with-a-claim is flagged for the approver, with up to three describing words of any kind
-  in between ("10M monthly views", "5M+ happy users", "50,000 new followers in a week", "10 lakh+
-  Gen Z viewers"). A plural or a word such as for / who / that in between means the number counts
-  something else, so it is not a claim ("200+ brands and reach", "50,000 for story views"); after
-  a number that can be a year (1900 to 2099 written bare) only a fixed list of describing words
-  is read, plus new / more / extra / additional ("2000 new followers"). A figure written after
-  what it counts is flagged too: "Followers: 25M+", "Reach - 500M+ a day", "a reach of 500M+",
-  "our reach is 500M+ a day", "our pages reach 500M+ a day" (not an age or a small count: "viewers
-  are 18+", "reach 100+ brands"). A claim must match an approved one as a whole, whichever way
+  number-with-a-claim is flagged for the approver, with up to four describing words of any kind
+  in between, joined by spaces, "and" / "or", "&", "/" or a comma after a platform's name ("10M
+  monthly views", "5M+ happy users", "50,000 new followers in a week", "10 lakh+ Gen Z viewers",
+  "3M+ Instagram & Facebook followers", "2M+ IG/FB followers", "a 10M+ and growing audience"). A
+  plural or a word such as for / who / that in between means the number counts something else, so
+  it is not a claim ("200+ brands and reach", "50,000 for story views"), and so does "and" right
+  before the audience word or before a / the / our ("₹50,000 and reach 500M+ a day": a price), or
+  a currency sign or Rs / INR before the number; after a number that can be a year (1900 to 2099
+  written bare) only a fixed list of describing words is read, plus new / more / extra /
+  additional ("2000 new followers"). A figure written after what it counts is flagged too:
+  "Followers: 25M+", "Reach - 500M+ a day", "a reach of 500M+", "our reach is 500M+ a day", "our
+  pages reach 500M+ a day", "our followers have crossed 25M+", "Followers: ~25M", "Reach: 2-3 crore
+  a day", "Views per reel: 2,00,000", "Followers on Instagram: 25M+" (not an age, a small count or
+  a place: "viewers are 18+", "reach 100+ brands", "we reach 700+ Indian cities"). In a list of
+  stats the words before the label count too ("Indian viewers: 50M+" is not "50M+ viewers"), and a
+  second figure written inline ("Followers: 1,20,000. Views per reel: 2,00,000.") is read on its
+  own, never lost to the first. A claim must match an approved one as a whole, whichever way
   round either is written, time frame included:
   "50 million followers" is not covered by an approved "250 million followers", and "300M+ views
   an hour" is not "300M+ views a day" ("every day" and "daily" read as "a day"). A time frame
@@ -211,7 +229,9 @@ draft ──approve──▶ approved ──(email: the sender)──▶ sending
   knows, and the note is the honest answer; a write still failing after half an hour is given up,
   and the note goes on then too). An email that did go out is never put back to waiting, even if
   recording it fails, and while it (or any email still being sent) is not recorded yet no other
-  email goes out: the gap and the daily number count from when it went out. An email whose check
+  email goes out: the gap and the daily number count from when it went out. The writes that
+  record an email wait for a database connection as long as any other write does, so a busy
+  database delays them instead of failing them. An email whose check
   keeps failing with a server error says so on its card after the third time and is tried again
   every hour; the note goes once the check passes, or when the approval is taken back or the
   email is cancelled.

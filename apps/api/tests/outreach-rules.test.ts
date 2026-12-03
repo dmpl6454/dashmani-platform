@@ -537,6 +537,105 @@ describe("outreach: message checks", () => {
     expect(email("Hi Shree,", "Shree Saini", ["Shree Saini", "Priya Shah"])).toEqual([]);
   });
 
+  it("a festival whose name holds a contact's name greets nobody; a full stop after Shree is a title's", () => {
+    const dm = (opening: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "instagram_dm", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    const email = (opening: string, to: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "email", subject: "Your Drools placement", body: `${opening}\n\nWe saw your Drools placement.\n\nKapil` }, { ...ctx(parties), contactNames, recipientContactName: to }).errors.map((e) => e.code);
+    // A spelling no list has, and a festival whose second word is someone's name too.
+    for (const [opening, contact] of [
+      ["Happy Ram Navmi!", "Ram Kapoor"], ["Happy Laxmi Pujan!", "Laxmi Agarwal"], ["Happy Krishna Jayanthi!", "Krishna Rao"], ["Happy Guru Purab!", "Guru Dutt"],
+      ["Happy Durga Puja!", "Puja Roy"], ["Happy Christmas Eve!", "Eve D'Souza"], ["Happy Eid Mubarak!", "Mubarak Ali"],
+      ["Hi Drools Team, Happy Durga Puja!", "Puja Roy"], ["Dear Team, Happy Christmas Eve!", "Eve D'Souza"],
+      ["happy ram navmi!", "Ram Kapoor"], ["Happy Vinayaka Chavithi!", "Vinayaka Rao"], ["Happy Krishna Jayanthi!", "Jayanthi Rao"], ["Happy Guru Gobind Singh Jayanti!", "Gobind Singh"],
+    ] as Array<[string, string]>) {
+      expect(dm(opening, [contact]), opening).toEqual([]);
+    }
+    expect(email("Dear Team, Happy Durga Puja!", "Rahul Sharma", ["Rahul Sharma", "Puja Roy"])).toEqual([]);
+    // Not a fixed phrase: "Navratri Utsav", "Ganesh Utsav" and "Rakhi Purnima" may greet a contact called Utsav or Purnima.
+    expect(email("Hi Drools Team, Happy Navratri Utsav!", "Rahul Sharma", ["Rahul Sharma", "Utsav Shah"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    for (const [opening, contact] of [["Happy Navratri Utsav!", "Utsav Shah"], ["Happy Ganesh Utsav!", "Utsav Shah"], ["Happy Rakhi Purnima!", "Purnima Das"]] as Array<[string, string]>) {
+      expect(dm(opening, [contact]), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    // The contact is greeted when it is their name — whatever word with a capital follows it.
+    for (const opening of [
+      "Happy Rahul!", "Happy Rahul Sharma!", "Happy Rahul ji!", "Happy Ram Navmi Rahul ji!", "Happy Durga Puja Rahul ji!", "Happy Rahul Hope you're well", "Happy Diwali Puja!", "Happy Durga Puja, Puja!",
+      "Happy Rahul Garu!", "Happy Puja Mam!", "Happy Rahul Bhaiji!",
+    ]) {
+      expect(dm(opening, ["Rahul Sharma", "Ram Kapoor", "Puja Roy"]), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    // "Shree." before a name is a title, like "Mr.": the name after it is the one greeted.
+    for (const opening of ["Dear Shree. Rahul Sharma,", "Respected Shree. Rahul Sharma ji,", "Hi Shree. Rahul,", "Dear Sushri. Priya Shah,"]) {
+      expect(dm(opening, ["Rahul Sharma", "Priya Shah"]), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    expect(email("Dear Shree. Rahul Sharma,", "Priya Shah", ["Rahul Sharma", "Priya Shah"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Dear Shree. Rahul Sharma,", "Rahul Sharma", ["Shree Saini", "Rahul Sharma"])).toEqual([]);
+    expect(dm("Hi Shree. Loved your reel!", ["Shree Saini"])).toEqual(["DM_GREETS_CONTACT"]);
+    expect(email("Hi Shree. Hope you're well.", "Shree Saini", ["Shree Saini", "Rahul Sharma"])).toEqual([]);
+    // A sentence after "Shree." is not a name: Shree is the one greeted.
+    const shree = ["Shree Saini", "Rahul Sharma", "Priya Shah"];
+    expect(email("Hi Shree. Rahul suggested I reach out about your reel.", "Shree Saini", shree)).toEqual([]);
+    expect(email("Hi Shree. Rahul and I loved your reel.", "Rahul Sharma", shree)).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(dm("Hi Shree. Rahul asked us to write to you.", ["Rahul Sharma", "Priya Shah"])).toEqual([]);
+  });
+
+  it("a second greeting is read; a creator's own name with initials is the account; a sentence after “and Priya” greets nobody", () => {
+    const dm = (opening: string, contactNames: string[], recipient: O.LintParty[] = parties) =>
+      O.lintMessage({ channel: "instagram_dm", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(recipient), contactNames }).errors.map((e) => e.code);
+    const email = (opening: string, to: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "email", subject: "Your Drools placement", body: `${opening}\n\nWe saw your Drools placement.\n\nKapil` }, { ...ctx(parties), contactNames, recipientContactName: to }).errors.map((e) => e.code);
+    const two = ["Rahul Sharma", "Priya Shah"];
+    for (const opening of [
+      "Hi, good morning Rahul!", "Hi, Good Morning Rahul ji,", "Hi! Happy Diwali Rahul ji!", "Hello! Happy New Year Rahul!", "Namaste, good evening Rahul ji,", "Hi, thanks Rahul!",
+      "Hi! Congrats Rahul!", "Merry Christmas Rahul!", "Pranam Rahul ji,", "Hi! Congrats on the launch, Rahul!", "Very good morning Rahul ji,", "Hi, very good morning Rahul ji,",
+    ]) {
+      expect(dm(opening, two), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    // A second greeting that ends the line greets nobody, whoever shares its words.
+    expect(dm("Hi, Happy Diwali!", ["Happy Singh"])).toEqual([]);
+    expect(email("Hi, Happy Diwali!", "Priya Shah", ["Happy Singh", "Priya Shah"])).toEqual([]);
+    expect(dm("Hello, Ram Ram!", ["Ram Kumar"])).toEqual([]);
+    expect(dm("Hi, Jai Hind!", ["Jai Mehta"])).toEqual([]);
+    expect(dm("Hi, Happy Singh!", ["Happy Singh"])).toEqual(["DM_GREETS_CONTACT"]);
+    expect(email("Hi, good morning Priya and Rahul!", "Priya Shah", two)).toEqual([]);
+    expect(email("Hi, good morning Rahul!", "Priya Shah", two)).toEqual(["GREETS_OTHER_CONTACT"]);
+    // …and a third: the name after it is the one greeted.
+    for (const opening of ["Hi, Happy Diwali, Hi Priya,", "Hi, Happy Diwali, thanks Priya!", "Hi, good morning, Hi Priya,"]) {
+      expect(email(opening, "Rahul Sharma", two), opening).toEqual(["GREETS_OTHER_CONTACT"]);
+      expect(dm(opening, two), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    expect(email("Hi, Rahul Sharma hope you're well", "Priya Shah", two)).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hi, good morning Priya!", "Priya Shah", two)).toEqual([]);
+    for (const opening of ["Hi! Happy to help Rahul's team amplify this.", "Hi, thanks for your time Rahul and team.", "Hi! Good morning from Digital Sukoon.", "Hello! Happy Friday from Kapil."]) {
+      expect(dm(opening, two), opening).toEqual([]);
+    }
+    // A creator greeted by their own name, written with initials, in a DM to their own account (as our templates do).
+    const creator = (name: string): O.LintParty[] => [{ name, nameVerified: true, handle: "creator", linkVerified: true, isRecipient: true }];
+    expect(dm("Hi A. R. Rahman,", ["A. R. Rahman"], creator("A. R. Rahman"))).toEqual([]);
+    expect(dm("Hi R. K. Singh Team,", ["R. K. Singh"], creator("R. K. Singh"))).toEqual([]);
+    expect(dm("Hi A. R. Rahman,", ["A. R. Rahman"])).toEqual(["DM_GREETS_CONTACT"]);
+    const films: O.LintParty[] = [{ name: "R. K. Films", nameVerified: true, handle: "rkfilms", linkVerified: true, isRecipient: true }];
+    expect(dm("Hi R. K. Singh,", ["R. K. Singh"], films)).toEqual(["DM_GREETS_CONTACT"]);
+    // Our own celebrity DMs to a creator written with initials, whose own name is a contact.
+    const rahman: O.PartyFacts = { kind: "creator", name: "A. R. Rahman", nameVerified: true, handle: "arrahman", linkVerified: true };
+    const f = facts({ recipient: { kind: "creator", name: "A. R. Rahman", nameVerified: true, handle: "arrahman", contactName: null }, celebrity: rahman });
+    const rendered = O.chooseTemplates(SETTINGS.templates, "celebrity", "instagram_dm", O.resolveVariables(f));
+    expect(rendered.usable.length).toBeGreaterThan(0);
+    for (const u of rendered.usable) {
+      const codes = O.lintMessage({ channel: "instagram_dm", body: u.body }, { ...ctx(creator("A. R. Rahman")), contactNames: ["A. R. Rahman"] }).errors.map((e) => e.code);
+      expect(codes, `${u.template.key}: ${u.body.split("\n")[0]}`).not.toContain("DM_GREETS_CONTACT");
+    }
+    // A short sentence after "and Priya" is not a name.
+    const three = ["Rahul Mehta", "Priya Shah", "Neha Rao"];
+    for (const opening of ["Hi Drools Team, Rahul and Priya referred us.", "Hi team, Rahul and Priya recommended you.", "Hi Drools Team, Rahul & Priya sent us.", "Rahul and Priya referred us."]) {
+      expect(dm(opening, three), opening).toEqual([]);
+    }
+    expect(email("Hi Drools Team, Rahul and Priya referred us.", "Neha Rao", three)).toEqual([]);
+    for (const opening of ["Hi Drools Team, Rahul and Priya,", "hi rahul and priya,", "Rahul & Priya!", "Hi Drools Team, Rahul and the whole team!"]) {
+      expect(dm(opening, three), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+  });
+
   it("claims: a preposition or a month before a year makes it a date, even with a rate after it", () => {
     for (const t of ["In March 2025 followers grew 2x.", "Loved your IPL 2026 reel views.", "In 2025 views per day doubled across our pages.", "During FY 2025 users grew.", "Since 2024 followers per post have tripled."]) {
       expect(O.claimsIn(t), t).toEqual([]);
@@ -749,6 +848,92 @@ describe("outreach: message checks", () => {
     for (const t of [
       "Our network grew fast--in 2025 views doubled.", "We have come a long way--since 2019 followers have trusted our pages.", "Our network grew fast -- in 2025 views doubled.",
       "“Great reel!” In 2025 views per day doubled.", "“It was slow,” in 2025 views a day doubled.", "_In 2025 views per day doubled_", "Loved her Holi 2026 reel views.",
+    ]) {
+      expect(O.claimsIn(t), t).toEqual([]);
+    }
+  });
+
+  it("claims: every figure in a line of stats is read; a price joined by “and” is not a claim", () => {
+    // The figure after a full stop, a comma or a line break is read, so approving the first one never hides it.
+    expect(O.unapprovedClaims("Quick numbers: Followers: 1,20,000. Views per reel: 2,00,000.", ["1,20,000 followers"])).toEqual(["Views per reel: 2,00,000"]);
+    expect(O.unapprovedClaims("Followers: 25,000, Avg views per reel: 5,00,000.", ["25,000 followers"])).toEqual(["Avg views per reel: 5,00,000"]);
+    expect(O.unapprovedClaims("Followers: 1,20,000\nViews per post: 300M+", ["1,20,000 followers", "300M+ views a day"])).toEqual(["Views per post: 300M+"]);
+    // A figure nothing can read keeps the warning on its line; a year, a multiple or no figure at all does not.
+    expect(O.unapprovedClaims("Followers: 1,20,000. Views per reel this week 2,00,000.", ["1,20,000 followers"])).toHaveLength(1);
+    for (const t of ["Followers: 1,20,000. Views doubled in 2025.", "Followers: 1,20,000. Views grew 3x this year.", "Followers: 1,20,000. Views keep growing every month."]) {
+      expect(O.unapprovedClaims(t, ["1,20,000 followers"]), t).toEqual([]);
+    }
+    // A time frame after a full stop glued to the figure is the next figure's.
+    expect(O.unapprovedClaims("Followers: 1,20,000. Monthly reach: 2,00,000.", ["1,20,000 followers", "2,00,000 monthly reach"])).toEqual([]);
+    expect(O.unapprovedClaims("Followers: 1,20,000. Monthly reach: 2,00,000.", ["1,20,000 followers"])).toEqual(["Monthly reach: 2,00,000"]);
+    expect(O.claimsIn("Reach: 19,000. Cities love our content.")).toEqual(["Reach: 19,000"]);
+    // A price joined by "and" to what follows.
+    for (const t of [
+      "Invest ₹50,000 and reach 500M+ a day.", "Spend ₹1.5 lakh and reach 500M+ a day.", "For ₹1,50,000 and a reach of 500M+ a day, your reel goes on 40 pages.",
+      "The package is ₹2,00,000 and the reach is 500M+ a day.", "The Diwali package costs ₹75,000 and our reach does the rest.", "Our price is ₹1,20,000 + GST and the views speak for themselves.",
+      "Pay just ₹50,000 and real people see your reel.", "Spend ₹50,000 and more people will see your brand.", "Rs. 50,000 and reach 500M+ a day.",
+    ]) {
+      expect(O.unapprovedClaims(t, ["500M+ reach a day"]), t).toEqual([]);
+    }
+    // "and" / "or" between describing words is one of them.
+    for (const [t, claim] of [
+      ["We have a 10M+ and growing audience.", "10M+ and growing audience"], ["We only use pages with 1 lakh or more followers.", "1 lakh or more followers"],
+      ["Our 12 crore and counting monthly viewers", "12 crore and counting monthly viewers"], ["Our pages have 50,000 and more followers each.", "50,000 and more followers"],
+      ["24 hrs 5000 views", "5000 views"], ["Mrs 5000 followers", "5000 followers"],
+    ] as Array<[string, string]>) {
+      expect(O.claimsIn(t), t).toEqual([claim]);
+    }
+  });
+
+  it("claims: a figure after what it counts is read however it is joined, and compared with all its words", () => {
+    const found: Array<[string, string]> = [
+      ["Our followers have crossed 25M+.", "followers have crossed 25M+"], ["Our reach has crossed 500M+ a day.", "reach has crossed 500M+ a day"],
+      ["Our followers stand at 25M+.", "followers stand at 25M+"], ["Our followers grew to 25M+ this year.", "followers grew to 25M+ this year"],
+      ["Views per day: 300M+", "Views per day: 300M+"], ["Impressions/month: 1B+", "Impressions/month: 1B+"], ["Followers on Instagram: 25M+", "Followers on Instagram: 25M+"],
+      ["Followers: ~25M", "Followers: ~25M"], ["Followers: approx. 25M", "Followers: approx. 25M"], ["Followers: close to 25M", "Followers: close to 25M"],
+      ["Reach—500M+ a day", "Reach—500M+ a day"], ["Reach: 2-3 crore a day", "Reach: 2-3 crore a day"], ["Indian viewers: 50M+", "Indian viewers: 50M+"],
+      ["Our reach is now at 500M+ a day.", "reach is now at 500M+ a day"], ["Our subscribers have hit 10M.", "subscribers have hit 10M"],
+      ["Our followers went past 25M+.", "followers went past 25M+"], ["Our followers have recently crossed 25M+.", "followers have recently crossed 25M+"],
+      ["Followers: upwards of 25M", "Followers: upwards of 25M"], ["Views average 2,00,000 per reel.", "Views average 2,00,000 per reel"],
+      ["Views on reels: 2,00,000", "Views on reels: 2,00,000"], ["Reach: 2-3 crore views a day", "3 crore views a day"],
+    ];
+    for (const [t, claim] of found) expect(O.claimsIn(t), t).toEqual([claim]);
+    const day = ["300M+ views a day"];
+    // Its time frame and describing words are part of it, as in the number-first twin.
+    for (const t of ["Views per day: 300M+", "Views a day: 300M+", "Views (per day): 300M+", "Views (a day): 300M+", "Our pages get views of 300M+ a day."]) {
+      expect(O.unapprovedClaims(t, day), t).toEqual([]);
+    }
+    for (const t of ["Views per hour: 300M+", "Views per post: 300M+"]) expect(O.unapprovedClaims(t, day), t).toEqual([t]);
+    // Not figures of an audience: a slug, a compound, a range of days or of ages, a phone number.
+    for (const t of ["See digitalsukoon.com/case-study/reach-500m-views for more.", "Our follower-1000 club", "Reach: 2-3 days", "Our viewers are 25-34.", "Reach on WhatsApp: 98200 12345"]) {
+      expect(O.claimsIn(t), t).toEqual([]);
+    }
+    expect(O.unapprovedClaims("Paid views: 300M+ a day", day)).toEqual(["Paid views: 300M+ a day"]);
+    expect(O.unapprovedClaims("Daily reach 500M+ across 120 pages.", ["500M+ reach a month"])).toEqual(["Daily reach 500M+"]);
+    expect(O.unapprovedClaims("Indian viewers: 50M+", ["50M+ viewers"])).toEqual(["Indian viewers: 50M+"]);
+    expect(O.unapprovedClaims("Mumbai viewers - 5M+", ["5M+ viewers"])).toEqual(["Mumbai viewers - 5M+"]);
+    // In a sentence the word before is often a verb, never a description.
+    for (const t of ["Imagine views of 300M+ a day.", "Expect views of 300M+ a day.", "Drive views of 300M+ a day with us.", "Our reels drive views of 300M+ a day."]) {
+      expect(O.unapprovedClaims(t, day), t).toEqual([]);
+    }
+    expect(O.unapprovedClaims("Organic reach 500M+", ["500M+ organic reach"])).toEqual([]);
+    expect(O.unapprovedClaims("Monthly reach 1B+ and daily views 300M+.", ["1B+ reach a day", "300M+ views a day"])).toEqual(["Monthly reach 1B+"]);
+    expect(O.unapprovedClaims("Instantly reach 500M+ a day.", ["500M+ reach a day"])).toEqual([]);
+  });
+
+  it("claims: describing words joined by “&”, “/” or a comma are read; places reached and an age are not audiences", () => {
+    for (const [t, claim] of [
+      ["We have 3M+ Instagram & Facebook followers.", "3M+ Instagram & Facebook followers"], ["We have 10M+ Instagram, Facebook and YouTube followers.", "10M+ Instagram, Facebook and YouTube followers"],
+      ["We have 2M+ IG/FB followers.", "2M+ IG/FB followers"], ["We have 1M+ highly engaged Gen Z viewers.", "1M+ highly engaged Gen Z viewers"],
+    ] as Array<[string, string]>) {
+      expect(O.claimsIn(t), t).toEqual([claim]);
+    }
+    // Joined either way, it is the same claim.
+    expect(O.unapprovedClaims("We have 3M+ Instagram & Facebook followers.", ["3M+ Instagram and Facebook followers"])).toEqual([]);
+    expect(O.unapprovedClaims("We have 3M+ Instagram/Facebook followers.", ["3M+ Instagram and Facebook followers"])).toEqual([]);
+    for (const t of [
+      "Our network reaches 700+ Indian cities and towns.", "We reach 19,000 pin codes across India.", "We reach 1,500 Indian cities.", "Reach: 700+ cities",
+      "Our 18+ audience loves your brand.", "Great work last year.In 2025 views per day doubled.", "Price: ₹50,000 + GST + reel views extra.",
     ]) {
       expect(O.claimsIn(t), t).toEqual([]);
     }

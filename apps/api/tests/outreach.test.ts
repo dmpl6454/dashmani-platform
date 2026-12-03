@@ -945,6 +945,25 @@ describe("outreach", () => {
     expect(mails.map((m) => m.to)).toEqual(["b@drools.test"]);
   });
 
+  it("the writes that settle an email wait for a connection as long as a plain statement does", async () => {
+    emailOn();
+    const { messageId } = await approvedEmail();
+    const seen: Array<{ maxWait?: number; timeout?: number }> = [];
+    const spy = (original: (...a: any[]) => any) => (fn: unknown, opts?: { maxWait?: number; timeout?: number }) => {
+      seen.push(opts ?? {});
+      return original(fn, opts);
+    };
+    expect((await withPatched(prisma, "$transaction", spy, () => runOutreachEmailTick({ now: () => nextWeekdayAt(12) }))).sent).toBe(1);
+    expect(await prisma.outreachMessage.findUniqueOrThrow({ where: { id: messageId } })).toMatchObject({ status: "sent" });
+    // A plain statement waits the pool's pool_timeout for a connection (20 s unless the database URL says otherwise).
+    const poolWaitMs = Number(new URLSearchParams((process.env.DATABASE_URL ?? "").split("?")[1] ?? "").get("pool_timeout") ?? "20") * 1000;
+    expect(seen.length).toBeGreaterThan(0);
+    for (const o of seen) {
+      expect(o.maxWait).toBeGreaterThan(poolWaitMs);
+      expect(o.timeout).toBeGreaterThanOrEqual(60_000);
+    }
+  });
+
   it("a record that was written although its answer was lost isn't written twice", async () => {
     emailOn();
     const { messageId } = await approvedEmail();

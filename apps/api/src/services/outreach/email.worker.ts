@@ -57,11 +57,16 @@ const RECHECK_RETRY_MINUTES = [5, 20, 60];
 const RECHECK_NOTE_AFTER = 3;
 const RECHECK_NOTE = OUTREACH_RECHECK_NOTE;
 /**
- * The writes that settle an email are short transactions. A transaction waits only 2 s for a
- * connection by default (a plain statement waits 20 s), so a busy pool failed exactly these writes
- * while everything else still worked.
+ * The writes that settle an email are short transactions. ⚠️ They must wait for a connection at
+ * least as long as a plain statement does. With a shorter wait (Prisma's 2 s default, then 10 s) a
+ * busy pool failed exactly these writes while plain statements still went through, so an email that
+ * was stopped or refused for good stayed 'sending', held the queue and was finally swept as "may
+ * have gone out" (review, 2026-12-03). So `maxWait` is well above the pool's own wait (pool_timeout:
+ * 20 s in @dashmani/db and in the production URL): the pool then decides for these writes exactly as
+ * for a plain statement, even if pool_timeout is raised. The run limit is the production statement
+ * timeout (60 s).
  */
-const TX = { maxWait: 10_000, timeout: 15_000 } as const;
+const TX = { maxWait: 60_000, timeout: 60_000 } as const;
 /** A write that settles a claimed email is tried again on this many ticks before step 2 takes over. */
 const SETTLE_TRIES = 30;
 const STALE_NOTE = "The server restarted while this was being sent. It may have gone out — check the mailbox's Sent folder before sending it again.";

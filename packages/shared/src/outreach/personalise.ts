@@ -411,12 +411,38 @@ const GROWTH_WORD = new Set(["new", "more", "extra", "additional"]);
 const CLAIM_WORD = "[A-Za-z][A-Za-z'’-]{0,23}";
 /**
  * Words that are never part of what describes an audience. They start another phrase, so the
- * number before them counts something else: "we charge 50,000 for story views".
+ * number before them counts something else: "we charge 50,000 for story views", "₹50,000 + GST".
  */
 const CLAIM_BREAK = new Set([
   "for", "to", "per", "with", "from", "by", "at", "on", "as", "than", "that", "who", "which", "where", "when", "while", "because", "if", "but", "so",
-  "is", "are", "was", "were", "be", "has", "have", "had", "will", "would", "can", "could", "we", "you", "they", "it", "i",
+  "is", "are", "was", "were", "be", "has", "have", "had", "will", "would", "can", "could", "we", "you", "they", "it", "i", "gst", "tax", "taxes",
 ]);
+/** Written right before a number, these make it a price: "₹50,000 and real people see your reel". */
+const PRICE_BEFORE = /(?:[₹$€£]|\b(?:rs|inr|usd|eur|gbp)\.?)\s?$/i;
+/** What joins describing words: "Instagram and Facebook", "Instagram & Facebook", "IG/FB", "Instagram, Facebook". */
+const CLAIM_JOINER = new Set(["and", "or", "&", "/", "+", ","]);
+/** After a joiner these start another phrase: "₹1,50,000 and a reach of…", "₹75,000 and our reach". */
+const CLAIM_DETERMINER = new Set(["a", "an", "the", "our", "your", "their", "my", "his", "her", "its", "this", "that", "these", "those"]);
+/** The describing words of a claim and what joins them: "Instagram & Facebook" → ["Instagram", "&", "Facebook"]. */
+const claimTokens = (raw: string): string[] => raw.replace(/\s*([,&/+])\s*/g, " $1 ").trim().split(/\s+/).filter(Boolean);
+/**
+ * Describing words that are not one phrase with the number: a joiner right before the audience word
+ * ("₹50,000 and reach 500M+ a day", "₹1.5 lakh and reach…") or before "a" / "the" / "our" …
+ * ("₹2,00,000 and the reach is…"), and a comma that doesn't follow a platform's name ("10M+
+ * Instagram, Facebook and YouTube followers" is one claim). The number was a price (review,
+ * 2026-12-03). ⚠️ A joiner right after the number is not enough: "a 10M+ and growing audience",
+ * "1 lakh or more followers" and "12 crore and counting monthly viewers" are claims.
+ */
+function joinedApart(tokens: string[]): boolean {
+  const low = tokens.map((t) => t.toLowerCase());
+  for (let i = 0; i < low.length; i++) {
+    if (!CLAIM_JOINER.has(low[i])) continue;
+    const next = low[i + 1];
+    if (next === undefined || CLAIM_DETERMINER.has(next) || CLAIM_JOINER.has(next)) return true;
+    if (low[i] === "," && !PLATFORM_WORD.has(low[i - 1] ?? "")) return true;
+  }
+  return false;
+}
 /** Plurals that do describe an audience ("sports fans", "news readers"). */
 const PLURAL_DESCRIBER = new Set(["sports", "news", "kids", "shorts", "series", "stories", "movies", "games", "its", "always", "yes"]);
 /**
@@ -458,30 +484,110 @@ const CLAIM_FRAME =
   `|\\s{1,2}(?:daily|weekly|monthly|yearly|hourly|annually|nightly|everyday|overnight)\\b` + //                     daily, overnight
   `|\\s{1,2}p\\.\\s?[dwma]\\.`; //                                                                                     p.d., p.m.
 // The describing words are up to two listed ones (the pattern before 2026-12-03, tried first, so
-// every claim it found is found the same way), or one to three words of any kind after a space, as
+// every claim it found is found the same way), or one to four words of any kind after a space, as
 // few as reach the audience word: "5M+ followers love our reach" is the claim "5M+ followers".
+// Words may be joined by "&", "/", "+" or a comma ("3M+ Instagram & Facebook followers", "2M+
+// IG/FB followers", "10M+ Instagram, Facebook and YouTube followers"): findClaims checks the joins.
+const CLAIM_ITEM = `${CLAIM_WORD}(?:\\s{0,2}[&/+]\\s{0,2}|,\\s{1,2}|\\s{1,2})`;
 const CLAIM = new RegExp(
-  `(${CLAIM_SIZE})(\\s{0,2}(?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,2}|\\s{1,2}(?:${CLAIM_WORD}\\s{1,2}){1,3}?)(${CLAIM_AUDIENCE})\\b(${CLAIM_FRAME})?`,
+  `(${CLAIM_SIZE})(\\s{0,2}(?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,2}|\\s{1,2}(?:${CLAIM_ITEM}){1,4}?)(${CLAIM_AUDIENCE})\\b(${CLAIM_FRAME})?`,
   "gi",
 );
 /**
- * A figure written AFTER what it counts: "Followers: 25M+", "Reach - 500M+ a day", "a reach of
- * 500M+", "our reach is 500M+ a day", "we reach 500M+ every month", "follower base of 2 crore".
+ * A figure written AFTER what it counts: "Followers: 25M+", "Reach - 500M+ a day", "Reach—500M+",
+ * "a reach of 500M+", "our reach is 500M+ a day", "we reach 500M+ every month", "follower base of 2
+ * crore", "our followers have crossed 25M+", "our followers grew to 25M+", "they stand at 25M+".
  * The pattern above reads a number and then its words, so none of these was a claim (review,
- * 2026-12-03). Groups: describing words, the audience word, "count" / "base", the link, a hedge
- * ("over", "nearly"), the size, the time frame. ⚠️ The size must end there (no letter, digit or
- * "%" after it, and no "+" left over): "views at 1080p", "reach of 5 minutes", "plays at 60fps"
- * and "reach is 10,000% up" are not sizes.
+ * 2026-12-03). ⚠️ The size must end there (no letter, digit or "%" after it, and no "+" left over):
+ * "views at 1080p", "reach of 5 minutes", "plays at 60fps" and "reach is 10,000% up" are not sizes.
  */
 const CLAIM_LINK =
-  "\\s{0,2}[:=(]\\s{0,2}" + //                Followers: 25M+, Views = 1.2B, followers (25M+)
-  "|\\s{1,2}[-\u2013\u2014]\\s{1,2}" + // Reach - 500M+ a day
-  "|\\s{1,2}(?:(?:of|is|are|was|were|at|over|above|crossed|hit|reached|passed|exceeded|touched|topped|surpassed|stands\\s{1,2}at|now\\s{1,2}at)\\s{1,2})?"; // a reach of 500M+, reach is 500M+, reach 500M+
+  "\\s{0,2}[:=(]\\s{0,2}" + //                                   Followers: 25M+, Views = 1.2B, followers (25M+)
+  "|\\s{1,2}-\\s{1,2}|\\s{0,2}[\u2013\u2014]\\s{0,2}" + //       Reach - 500M+ a day, Reach—500M+
+  "|\\s{1,2}(?:(?:of|is|are|was|were|at|over|above|crossed|hit|hits|reached|passed|exceeded|touched|topped|surpassed|now\\s{1,2}at" +
+  "|crosses|cross|touches|touch|exceeds|exceed|tops|averages|average|surpasses|surpass" +
+  "|(?:stands?|stood|standing)\\s{1,2}at" +
+  "|(?:is|are|was|were)\\s{1,2}(?:(?:now|currently|already|well)\\s{1,2})?(?:at|over|above)" +
+  "|(?:has|have|had)(?:\\s{1,2}(?:now|already|just|recently|finally))?\\s{1,2}(?:crossed|reached|hit|passed|exceeded|touched|topped|surpassed|breached|clocked|(?:grown|risen|jumped|climbed|increased|doubled|tripled)\\s{1,2}to|grown\\s{1,2}(?:past|beyond)|gone\\s{1,2}(?:past|beyond|over))" +
+  "|(?:grew|rose|jumped|climbed|increased|doubled|tripled)\\s{1,2}to|went\\s{1,2}(?:past|over|beyond)" +
+  ")\\s{1,2})?"; // a reach of 500M+, reach is 500M+, reach 500M+, followers have crossed 25M+, grew to 25M+, views average 2,00,000
+/** Where, written between a label and its figure: "Followers on Instagram: 25M+", "Followers across our pages: 25M+", "Views on reels: 2,00,000". */
+const LABEL_PLACE =
+  "instagram|insta|ig|youtube|yt|facebook|fb|meta|snapchat|linkedin|threads|twitter|all\\s{1,2}platforms|all\\s{1,2}pages|(?:all\\s{1,2})?our\\s{1,2}(?:pages|network|channels|platforms)" +
+  "|(?:our\\s{1,2})?(?:reels?|posts?|stor(?:y|ies)|shorts|videos?)";
+/** Between a label and its figure: a time frame ("Views per day: 300M+", "Views a day: 300M+", "Impressions/month: 1B+", "Views (daily): 300M+", "Views (last 30 days): 2,00,000") or where. */
+const LABEL_BETWEEN =
+  `${CLAIM_FRAME}|\\s{0,2}\\(\\s{0,2}(?:daily|weekly|monthly|yearly|hourly|annual|annually|(?:per|a|an)\\s{1,2}(?:${CLAIM_UNIT})|(?:this|last|past)\\s{1,2}(?:(?:${CLAIM_N})\\s{1,2})?(?:${CLAIM_UNIT}))\\s{0,2}\\)` +
+  `|\\s{1,2}(?:on|across)\\s{1,2}(?:${LABEL_PLACE})\\b`;
+/** Said before the figure: "over", "nearly", "now", "at least", "~", "approx.", "close to", "well over". */
+const LABEL_HEDGE = `${CLAIM_HEDGE}|now|already|currently|at\\s{1,2}least|up\\s{1,2}to|close\\s{1,2}to|upwards\\s{1,2}of|north\\s{1,2}of|approx\\.?|approximately|well\\s{1,2}(?:over|above|beyond)`;
+/** The low end of a range: "Reach: 2-3 crore a day", "Followers: 20 to 25M". The claim is its high end. */
+const LABEL_RANGE = "\\d[\\d,.]{0,12}\\s{0,2}(?:k|m|b|mn|bn|cr|million|billion|lakhs?|crores?)?\\s{0,2}(?:-|\u2013|to)\\s{0,2}";
 const LABEL = new RegExp(
-  `\\b((?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,3})(${CLAIM_AUDIENCE}|reach(?:es|ed|ing))\\b((?:\\s{1,2}(?:counts?|base|size|total|numbers?|figures?|strength))?)(${CLAIM_LINK})((?:(?:${CLAIM_HEDGE}|now|already|at\\s{1,2}least|up\\s{1,2}to)\\s{1,2}){0,2})(${CLAIM_SIZE})(?![A-Za-z\\d%+])(${CLAIM_FRAME})?`,
+  `\\b(?<quals>(?:(?:${CLAIM_QUALIFIER})\\s{1,2}){0,3})(?<aud>${CLAIM_AUDIENCE}|reach(?:es|ed|ing))\\b(?<count>(?:\\s{1,2}(?:counts?|base|size|total|numbers?|figures?|strength))?)(?<between>${LABEL_BETWEEN})?(?<link>${CLAIM_LINK})(?<hedge>(?:(?:${LABEL_HEDGE})\\s{1,2}|~\\s{0,2}){0,2})(?<low>${LABEL_RANGE})?(?<size>${CLAIM_SIZE})(?![A-Za-z\\d%+])(?<frame>${CLAIM_FRAME})?`,
   "gi",
 );
 const AUDIENCE_WORD = new RegExp(`^(?:${CLAIM_AUDIENCE})$`, "i");
+/** What a figure after "reach" can count that is not people: "we reach 700+ Indian cities", "19,000 pin codes". */
+const COUNTED_PLACE = new Set([
+  "cities", "towns", "villages", "states", "districts", "countries", "nations", "pincodes", "codes", "locations", "regions", "zones", "markets",
+  "stores", "outlets", "shops", "malls", "screens", "theatres", "theaters", "cinemas", "schools", "colleges", "campuses", "universities", "offices",
+  "languages", "categories", "genres", "niches", "brands", "pages", "accounts", "channels", "platforms", "websites", "sites", "apps", "stations",
+  "km", "kms", "kilometres", "kilometers", "miles",
+]);
+/** Up to `n` words right after `from`, stopping at a mark or at an audience word. */
+function wordsAfter(text: string, from: number, n: number): string[] {
+  const out: string[] = [];
+  for (let pos = from; out.length < n; ) {
+    const w = /^\s{1,2}([A-Za-z][A-Za-z'’-]{0,23})/.exec(text.slice(pos, pos + 32));
+    if (!w) break;
+    out.push(w[1]);
+    if (AUDIENCE_WORD.test(w[1])) break;
+    pos += w[0].length;
+  }
+  return out;
+}
+/** Lowercase words that describe an audience when written before its label: "paid views: 300M+", "female followers: 2M+". */
+const LABEL_ADJECTIVE = new Set([
+  "indian", "international", "global", "regional", "local", "urban", "rural", "metro", "domestic", "overseas", "nri", "male", "female", "women",
+  "men", "young", "youth", "adult", "teen", "teenage", "kids", "paid", "repeat", "returning", "core", "target", "targeted", "premium", "fresh",
+  "new", "hindi", "english", "tamil", "telugu", "bengali", "marathi", "kannada", "malayalam", "punjabi", "gujarati", "gen", "z", "millennial",
+  "affluent", "highly", "pan-india", "south", "north", "east", "west", "cricket", "bollywood", "gaming", "fashion", "food", "travel", "tech",
+  "finance", "beauty", "fitness", "pet", "parenting",
+]);
+/** Words that open a sentence as a verb, never as a description: "Get views: …", "Grow followers: …". */
+const LABEL_VERB = new Set([
+  "get", "gets", "got", "grow", "grows", "gain", "gains", "boost", "boosts", "buy", "drive", "drives", "increase", "see", "check", "track", "add",
+  "earn", "win", "hit", "cross", "double", "triple", "more", "less", "want", "need", "reach", "attract", "engage", "convert", "build", "dm", "send",
+  "hi", "hello", "hey", "dear", "thanks", "thank", "congrats", "also", "and", "plus", "total",
+]);
+/**
+ * The words that describe an audience written BEFORE its label, as the number-first form has them
+ * after the number: "Indian viewers: 50M+" is the claim "50M+ Indian viewers", which "50M+ viewers"
+ * does not cover (review, 2026-12-03). Read only in a list of stats (a ":", "=", "(" or a dash before
+ * the figure). At most `n` words, separated by spaces only; each one written with a capital (and not
+ * a verb that opens a sentence) or listed. "Our", "the", "and", a plural or a possessive ends them.
+ */
+function wordsBefore(text: string, at: number, n: number): { words: string[]; from: number } {
+  const out: string[] = [];
+  let from = at;
+  for (let pos = at; out.length < n; ) {
+    let e = pos;
+    while (e > 0 && (text[e - 1] === " " || text[e - 1] === "\t")) e--;
+    if (e === pos && pos !== at) break;
+    let s = e;
+    while (s > 0 && e - s < 24 && /[A-Za-z'’-]/.test(text[s - 1])) s--;
+    if (s === e || (s > 0 && /[A-Za-z0-9_@#.]/.test(text[s - 1]))) break;
+    const w = text.slice(s, e).replace(/^['’-]+|['’-]+$/g, "");
+    const lw = w.toLowerCase();
+    if (!w || CLAIM_BREAK.has(lw) || CLAIM_JOINER.has(lw) || CLAIM_DETERMINER.has(lw) || countedNoun(w) || /['’]s$|s['’]$/.test(lw)) break;
+    if (!(LABEL_ADJECTIVE.has(lw) || LISTED_QUALIFIER.has(lw) || (/^[A-Z]/.test(w) && !LABEL_VERB.has(lw)))) break;
+    out.unshift(w);
+    pos = s;
+    from = s;
+  }
+  return { words: out, from };
+}
 
 /**
  * A size that can be a year ("2026"), not a count: 2001 to 2039. ⚠️ A FIXED window, never one that
@@ -575,8 +681,9 @@ function wordBefore(text: string, at: number): { word: string; sentenceStart: bo
     let gap = start;
     while (gap > 0 && /\s/.test(text[gap - 1])) gap--;
     // A "." glued between letters is inside a handle or a site ("@mamaearth.in 2025 followers",
-    // "amazon.in 2030 visitors"), not the end of a sentence.
-    const inside = gap === start && gap >= 2 && text[gap - 1] === "." && /[A-Za-z0-9]/.test(text[gap - 2]);
+    // "amazon.in 2030 visitors"), not the end of a sentence; with a capital after it, it is a
+    // missing space ("Great work last year.In 2025 views per day doubled").
+    const inside = gap === start && gap >= 2 && text[gap - 1] === "." && /[A-Za-z0-9]/.test(text[gap - 2]) && !/[A-Z]/.test(text[start] ?? "");
     const sentenceStart = gap === 0 || (/[.!?:]/.test(text[gap - 1]) && !inside) || text.slice(gap, start).includes("\n");
     const clauseStart = sentenceStart || opensClauseAfter(text, gap, gap === start, /[A-Z]/.test(text[start] ?? ""));
     return { word: text.slice(start, end), start, sentenceStart, clauseStart };
@@ -596,28 +703,36 @@ type FoundClaim = { at: number; text: string; canon: string };
 function findClaims(textIn: string): FoundClaim[] {
   const text = textIn.slice(0, 8000);
   const out: FoundClaim[] = [];
-  /** The number-first claims, by where their number starts. */
-  const numbered = new Map<number, { claim: FoundClaim; crossed: boolean }>();
+  /**
+   * The number-first claims, by where their number starts. `tailFrom`–`end`: the words after its
+   * number; `crossed`: they are read across a mark or a line break; `joined`: an "and" / "&" / ","
+   * joins them, so they may be the next figure's ("Monthly reach 1B+ and daily views 300M+").
+   */
+  const numbered = new Map<number, { claim: FoundClaim; crossed: boolean; joined: boolean; tailFrom: number; end: number }>();
   for (const m of text.matchAll(CLAIM)) {
+    if (PRICE_BEFORE.test(text.slice(Math.max(0, (m.index ?? 0) - 12), m.index ?? 0))) continue;
     const size = m[1].trim();
     const digits = size.replace(/\D/g, "").length;
     // "+", "k", "M", "million", "crore": a size word makes it a claim; a bare number needs 4 digits.
     const sized = /[^\d,.\s]/.test(size);
     const bare = size.replace(/[.,]+$/, "");
+    // "18+" is an age, not the size of an audience: "our 18+ audience", "our 18+ male audience".
+    if (digits < 3 && !/[a-z]/i.test(size)) continue;
+    // A line break between the number and its words: the number ends one line, its words start the next.
+    const brokenLine = /\n/.test(m[1] + m[2]);
     // Describing words beyond the listed ones ("5M+ happy users", "100M+ monthly organic video
     // views") are read only when the number cannot be a year (1900 to 2099 written bare: "In 1999
     // our viewers…", "Diwali 2025 was huge and viewers…" are not claims; a growth word is read
     // after those too), nothing stands between the number and its words ("We paid 50,000. Happy
-    // users…"), and no word in between shows that the number counts something else ("200+ brands
-    // and reach", "50,000 for story views").
-    const words = m[2].trim() ? m[2].trim().split(/\s+/) : [];
+    // users…"), no word in between shows that the number counts something else ("200+ brands
+    // and reach", "50,000 for story views"), and they are joined as one phrase (see joinedApart).
+    const tokens = claimTokens(m[2]);
+    const words = tokens.filter((w) => !CLAIM_JOINER.has(w.toLowerCase()));
     const free = words.filter((w) => !LISTED_QUALIFIER.has(w.toLowerCase()));
-    if (free.length > 0 || words.length > 2) {
+    if (free.length > 0 || words.length > 2 || tokens.length > words.length) {
       const yearLike = !sized && /^(?:19|20)\d\d$/.test(bare);
-      const growthOnly = words.length <= 2 && free.every((w) => GROWTH_WORD.has(w.toLowerCase()));
-      if ((yearLike && !growthOnly) || bare !== size || free.some((w) => CLAIM_BREAK.has(w.toLowerCase()) || countedNoun(w))) continue;
-      // "18+" is an age, not the size of an audience: "our 18+ male audience".
-      if (digits < 3 && !/[a-z]/i.test(size)) continue;
+      const growthOnly = words.length <= 2 && tokens.length === words.length && free.every((w) => GROWTH_WORD.has(w.toLowerCase()));
+      if ((yearLike && !growthOnly) || bare !== size || brokenLine || joinedApart(tokens) || free.some((w) => CLAIM_BREAK.has(w.toLowerCase()) || countedNoun(w))) continue;
     }
     // ⚠️ A year is not a count, and a count that looks like one still is (reviews, 2026-12-02 and
     // -03). When in doubt it stays a claim: a false warning costs the approver a tick, a missed one
@@ -647,53 +762,136 @@ function findClaims(textIn: string): FoundClaim[] {
     }
     if (digits >= 4 || sized) {
       const claim = { at: m.index ?? 0, text: m[0].trim(), canon: m[0].trim() };
-      numbered.set(claim.at, { claim, crossed: bare !== size });
+      numbered.set(claim.at, { claim, crossed: bare !== size || brokenLine, joined: tokens.length > words.length, tailFrom: claim.at + m[1].length, end: claim.at + m[0].length });
       out.push(claim);
     }
   }
   // A figure written after what it counts (see LABEL).
-  const replaced = new Set<FoundClaim>();
-  for (const m of text.matchAll(LABEL)) {
-    const quals = m[1];
-    const count = m[3];
-    const link = m[4];
-    const frame = m[7] ?? "";
-    const bare = m[6].trim().replace(/[.,]+$/, "");
+  const replaced: Array<{ claim: FoundClaim; crossed: boolean; tailFrom: number; end: number; label: FoundClaim }> = [];
+  const label = new RegExp(LABEL.source, LABEL.flags);
+  for (let m = label.exec(text); m; m = label.exec(text)) {
+    const g = m.groups ?? {};
+    const quals = g.quals ?? "";
+    const aud = g.aud ?? "";
+    const between = g.between ?? "";
+    const link = g.link ?? "";
+    const low = g.low ?? "";
+    const sizeRaw = g.size ?? "";
+    // A full stop or a comma glued to the figure ends it: a time frame after it opens the next
+    // sentence, and is read again there ("Followers: 1,20,000. Monthly reach: 2,00,000": "Monthly" is
+    // the reach's; review, 2026-12-03).
+    const markAfter = /[.,]\s*$/.test(sizeRaw);
+    const cut = markAfter && Boolean(g.frame);
+    if (cut) label.lastIndex = (m.index ?? 0) + m[0].length - (g.frame ?? "").length;
+    const frame = cut ? "" : g.frame ?? "";
+    const whole = cut ? m[0].slice(0, m[0].length - (g.frame ?? "").length) : m[0];
+    const bare = sizeRaw.trim().replace(/[.,]+$/, "");
     const digits = bare.replace(/\D/g, "").length;
     const unit = /[a-z]/i.test(bare);
     const plus = bare.includes("+");
     // An age or a small count is not the size of an audience: "our viewers are 18+", "reach 25 cities".
     if (!unit && digits < 4 && !(plus && digits >= 3)) continue;
     // A bare number that can be a year is one after a word ("the views of 2025", "our reach 2025
-    // onwards"), unless a colon gives it as the value: "Followers: 2025".
-    if (!unit && !plus && /^(?:19|20)\d\d$/.test(bare) && !/[:=]/.test(link)) continue;
-    const at = (m.index ?? 0) + quals.length + m[2].length + count.length + link.length + m[5].length;
+    // onwards"), unless a colon gives it as the value: "Followers: 2025". Two of them are years: "Reach: 2025-2026".
+    const yearShaped = !unit && !plus && /^(?:19|20)\d\d$/.test(bare);
+    if (yearShaped && (!/[:=]/.test(link) || /^(?:19|20)\d\d\b/.test(low.trim()))) continue;
+    const start = m.index ?? 0;
+    const at = start + quals.length + aud.length + (g.count ?? "").length + between.length + link.length + (g.hedge ?? "").length + low.length;
     const first = numbered.get(at);
     // The number has its own words after it: "reach over 5M+ followers" is the claim "5M+ followers".
-    if (first && !first.crossed) continue;
-    // …or it counts something else: "we reach 100+ brands", "a reach of 500+ cities", "5M views
-    // 1.2M likes". After "reach", or a link word, a number with a unit is an audience whatever it is
-    // called: "we reach 2 crore Indians", "reach 5M+ pet lovers", "an audience of 2 crore Indians".
-    if (!frame && !/[:=]/.test(link) && !(unit && (/^reach/i.test(m[2]) || /[a-z]/i.test(link)))) {
-      const after = at + m[6].trimEnd().length;
-      const next = /^\s{1,2}([A-Za-z][A-Za-z'’-]{0,23})/.exec(text.slice(after, after + 28))?.[1];
-      if (next && countedNoun(next) && !AUDIENCE_WORD.test(next)) continue;
+    if (first && !first.crossed && !first.joined) continue;
+    const after = at + sizeRaw.trimEnd().length;
+    // Words after a full stop glued to the figure are the next sentence's ("Reach: 19,000. Cities…").
+    const ahead = markAfter ? [] : wordsAfter(text, after, 3);
+    // …or it counts something else: "we reach 700+ Indian cities", "Reach: 19,000 pin codes", "we
+    // reach 100+ brands", "a reach of 500+ cities", "5M views 1.2M likes". After "reach", or a link
+    // word, a number with a unit is an audience whatever it is called: "we reach 2 crore Indians",
+    // "reach 5M+ pet lovers", "an audience of 2 crore Indians".
+    if (ahead.some((w) => COUNTED_PLACE.has(w.toLowerCase()))) continue;
+    if (!frame && !/[:=]/.test(link) && !(unit && (/^reach/i.test(aud) || /[a-z]/i.test(link)))) {
+      if (ahead[0] && countedNoun(ahead[0]) && !AUDIENCE_WORD.test(ahead[0])) continue;
     }
-    // “2025. View” read across the full stop gives way to “Followers: 2025”.
-    if (first) replaced.add(first.claim);
-    let shown = (frame ? m[0] : m[0].replace(/[\s.,]+$/, "")).trim();
-    if (link.includes("(") && !frame && text[at + m[6].trimEnd().length] === ")") shown += ")";
-    let audience = m[2].toLowerCase().replace(/^reach(?:es|ed|ing)$/, "reach");
+    // “2025. View” read across the full stop gives way to “Followers: 2025” (see the end).
+    const qualWords = quals.trim() ? quals.trim().split(/\s+/) : [];
+    const verbForm = /^reach(?:es|ed|ing)$/i.test(aud);
+    const bareReach = /^reach$/i.test(aud) && link.trim() === "" && !between;
+    // The words before a label describe it only in a list of stats ("Indian viewers: 50M+", "Paid
+    // views - 300M+ a day"); in a sentence they are often a verb ("Imagine views of 300M+ a day").
+    const stats = /[:=(\u2013\u2014-]/.test(link);
+    const before = verbForm || bareReach || !stats ? { words: [], from: start } : wordsBefore(text, start, 4 - qualWords.length);
+    let shown = text.slice(before.from, start) + (frame ? whole : whole.replace(/[\s.,]+$/, ""));
+    shown = shown.trim();
+    if (link.includes("(") && !frame && text[after] === ")") shown += ")";
+    let audience = aud.toLowerCase().replace(/^reach(?:es|ed|ing)$/, "reach");
     // "Follower base: 25M+", "view count: 5000" are the claims "25M+ followers", "5000 views".
     if (SINGULAR_AUDIENCE.has(audience) && audience !== "audience") audience += "s";
-    // Before a verb the listed word is the subject, not a describing word: "our network reaches
-    // 500M+ a month", "our reels reach 5M+ a month" ("our network reach is 500M+" keeps it).
-    const verb = /^reach(?:es|ed|ing)$/i.test(m[2]) || (/^reach$/i.test(m[2]) && link.trim() === "");
-    const describing = verb ? "" : quals.trim();
-    const canon = `${bare} ${describing} ${audience}${frame}`.replace(/\s+/g, " ").trim();
-    out.push({ at: m.index ?? 0, text: shown, canon });
+    // Before a verb its subject is not a describing word: "our network reaches 500M+ a month", "our
+    // reels reach 5M+ a month" ("our network reach is 500M+" keeps it). A time frame still is:
+    // "Daily reach 500M+" is not the approved "500M+ reach a month" (review, 2026-12-03).
+    const subject = verbForm || (bareReach && qualWords.length > 0 && countedNoun(qualWords[qualWords.length - 1]));
+    const describing = subject ? qualWords.filter((w) => FRAME_ADJ[w.toLowerCase()]) : [...before.words, ...qualWords];
+    // A time frame between the label and its figure ("Views per day: 300M+"), when none follows it. "On Instagram" is where, as in "25M+ followers on Instagram".
+    const when = frame || (/^\s{1,2}(?:on|across)\b/i.test(between) ? "" : between.replace(/[()]/g, " "));
+    const canon = `${bare} ${describing.join(" ")} ${audience} ${when}`.replace(/\s+/g, " ").trim();
+    const claim = { at: before.from, text: shown, canon };
+    out.push(claim);
+    if (first) replaced.push({ ...first, label: claim });
   }
-  return out.filter((c) => !replaced.has(c)).sort((a, b) => a.at - b.at);
+  // A number-first claim read across a mark or a line break ("1,20,000. Views per reel") gave way to
+  // the label before its number ("Followers: 1,20,000"). It goes only when the words after the mark
+  // are read by another claim ("Views per reel: 2,00,000") or no figure that no claim reads follows on
+  // that line: with such a figure, it is the only warning that line gets (review, 2026-12-03).
+  // One whose words are joined by "and" / "&" / "," gives way only when those words start another
+  // claim ("Monthly reach 1B+ and daily views 300M+"); otherwise it is the claim, and the label goes.
+  const gone = new Set<FoundClaim>();
+  if (replaced.length) {
+    const loose = looseFigures(text, out);
+    for (const r of replaced) {
+      const inTail = out.some((c) => c !== r.claim && c !== r.label && c.at >= r.tailFrom && c.at < r.end);
+      if (!r.crossed) {
+        gone.add(inTail ? r.claim : r.label);
+        continue;
+      }
+      const lineEnd = text.indexOf("\n", r.end);
+      const next = firstAtOrAfter(loose, r.end);
+      if (inTail || next === undefined || (lineEnd >= 0 && next >= lineEnd)) gone.add(r.claim);
+    }
+  }
+  return out.filter((c) => !gone.has(c)).sort((a, b) => a.at - b.at);
+}
+
+/**
+ * A figure that can be the size of an audience: with a unit or "+" ("5M+", "2 crore", "300+"), or
+ * 4+ digits — never a year (1900 to 2099 written bare), a percentage, or digits inside a word.
+ */
+const FIGURE = new RegExp(`${CLAIM_SIZE}(?![A-Za-z\\d])`, "gi");
+/** Where the figures are that no claim reads, in order. */
+function looseFigures(text: string, claims: readonly FoundClaim[]): number[] {
+  const out: number[] = [];
+  for (const f of text.matchAll(FIGURE)) {
+    const at = f.index ?? 0;
+    if (at > 0 && /[A-Za-z\d_@#]/.test(text[at - 1])) continue;
+    if (text[at + f[0].length] === "%") continue;
+    const bare = f[0].trim().replace(/[.,]+$/, "");
+    const digits = bare.replace(/\D/g, "").length;
+    const unit = /[a-z]/i.test(bare);
+    const plus = bare.includes("+");
+    if (!unit && !plus && /^(?:19|20)\d\d$/.test(bare)) continue;
+    if (!(unit || (plus && digits >= 3) || digits >= 4)) continue;
+    if (!claims.some((c) => at >= c.at && at < c.at + c.text.length)) out.push(at);
+  }
+  return out;
+}
+/** The first of the sorted `list` at or after `at`. */
+function firstAtOrAfter(list: readonly number[], at: number): number | undefined {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid] < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return list[lo];
 }
 
 /** Audience / performance claims in a text: a size and what it counts (with its time frame). */
@@ -757,7 +955,8 @@ function claimKey(textIn: string): string {
   return normalise(textIn).replace(CLAIM, (_all: string, size: string, quals: string, audience: string, frame: string | undefined) => {
     let when = frame ? frameKey(frame) : "";
     const keep: string[] = [];
-    for (const w of quals.trim() ? quals.trim().split(/\s+/) : []) {
+    // "Instagram & Facebook", "Instagram and Facebook", "Instagram/Facebook", "Instagram, Facebook": the same words.
+    for (const w of quals.replace(/[,&/+]/g, " ").trim().split(/\s+/).filter((x) => x && x !== "and" && x !== "or")) {
       if (FRAME_ADJ[w]) {
         if (!when) when = `a ${FRAME_ADJ[w]}`;
       } else keep.push(w);
@@ -845,11 +1044,11 @@ function nameIn(text: string, lower: string, name: string): boolean {
 }
 
 /** Greeting words. Drawn-out and short spellings ("Hiii", "Heyy", "Helloo", "Hlo") are matched by shape in isGreeting. */
-const GREETING_WORDS = new Set(["dear", "dearest", "namaste", "namaskar", "namaskaram", "vanakkam", "greetings", "hola", "howdy", "hiya", "salaam", "salam", "respected"]);
+const GREETING_WORDS = new Set(["pranam", "pranaam", "pranaams", "adaab", "dear", "dearest", "namaste", "namaskar", "namaskaram", "vanakkam", "greetings", "hola", "howdy", "hiya", "salaam", "salam", "respected"]);
 const isGreeting = (w: string): boolean =>
   GREETING_WORDS.has(w) || /^h+i+$/.test(w) || /^h+e+y+a?$/.test(w) || /^h+e+l+o+w?$/.test(w) || /^h+a+l+o+$/.test(w) || /^hl+[ow]+$/.test(w) || /^y+o+$/.test(w);
 /** Greetings of two or three words ("Good morning" and "Happy <day>" are read on their own). */
-const GREETING_PHRASES = new Set(["ram ram", "radhe radhe", "jai hind", "eid mubarak", "salaam alaikum", "salam alaikum", "assalamu alaikum", "assalam alaikum", "sat sri akal", "jai shri krishna", "jai shree krishna", "jai shri ram", "jai shree ram", "jai mata di"]);
+const GREETING_PHRASES = new Set(["merry christmas", "merry xmas", "season's greetings", "seasons greetings", "jai jinendra", "hare krishna", "kem cho", "warm wishes", "ram ram", "radhe radhe", "jai hind", "eid mubarak", "salaam alaikum", "salam alaikum", "assalamu alaikum", "assalam alaikum", "sat sri akal", "jai shri krishna", "jai shree krishna", "jai shri ram", "jai shree ram", "jai mata di"]);
 /** The marks that end a greeting or a name ("Hi,", "Rahul!"). */
 const SAL_MARK = /[,!.:;?]/;
 /** Said before a greeting and skipped: "Oh hi Rahul!", "Ok Rahul, …". */
@@ -878,7 +1077,21 @@ const OCCASION_TAILS = new Set([
   "day", "eve", "week", "weekend", "month", "year", "season", "navami", "purnima", "poornima", "jayanti", "chaturthi", "ashtami", "dashami", "dasami", "ekadashi",
   "tritiya", "panchami", "saptami", "amavasya", "dooj", "duj", "beej", "phonta", "tika", "padwa", "padva", "bandhan", "chauth", "puja", "pooja", "pujo",
   "sankranti", "sankranthi", "utsav", "mahotsav", "parv", "parva", "parab", "diwas", "divas", "mubarak", "festival", "anniversary", "birthday", "bday", "holidays", "holiday",
+  // Common spellings: an ending the list lacks fell through to the contact check ("Happy Ram Navmi!" greeted Ram; review, 2026-12-03).
+  "navmi", "navmee", "jayanthi", "jayanthy", "jayenti", "pujan", "poojan", "purab", "purb", "panchmi", "ashtmi", "astami", "chaturti", "chathurthi",
+  "chavithi", "chaviti", "ekadasi",
 ]);
+/**
+ * Two-word festivals whose second word is a person's name too ("Durga Puja", "Christmas Eve"): the
+ * second word is part of the occasion. ⚠️ Only fixed phrases: "Happy Navratri Utsav!", "Happy Ganesh
+ * Jayanti!" and "Happy Rakhi Purnima!" may greet a contact called Utsav, Jayanti or Purnima, and stay
+ * read that way (review, 2026-12-03).
+ */
+const OCCASION_PAIRS: Record<string, ReadonlySet<string>> = {
+  durga: new Set(["puja", "pooja", "pujo", "ashtami", "navami"]), chhath: new Set(["puja", "pooja"]), ganesh: new Set(["chaturthi", "puja", "pooja"]),
+  ganpati: new Set(["puja", "pooja"]), eid: new Set(["mubarak"]), christmas: new Set(["eve", "day"]),
+  women: new Set(["day"]), children: new Set(["day"]), mother: new Set(["day"]), father: new Set(["day"]), teacher: new Set(["day"]), valentine: new Set(["day"]),
+};
 /** After "Happy" these start a sentence, never an occasion: "Happy to help…", "Happy with…", "Happy we could…". */
 const HAPPY_NOT_OCCASION = new Set([
   "to", "with", "for", "that", "about", "we", "i", "you", "if", "when", "as", "and", "or", "because", "the", "a", "an", "our", "your", "my", "this", "it", "is", "are", "was", "be",
@@ -915,14 +1128,18 @@ const GREETING_GOES_ON = new Set(["hope", "hoping", "how", "kaise", "kaisa", "ka
 function happyLength(toks: WordTok[], people: ReadonlySet<string>): number {
   const w = toks.map((t) => t.core);
   if (w[0] !== "happy" || !w[1] || SAL_MARK.test(toks[0].tail) || HAPPY_NOT_OCCASION.has(w[1])) return 0;
-  if (OCCASIONS.has(w[1]) || OCCASIONS.has(occasionKey(w[1])) || /^\d/.test(w[1])) return (w[1] === "new" && w[2] === "year") || (w[1] === "belated" && w[2]) ? 3 : 2;
   /** The occasion's name runs on past word k: another word follows and no mark ends it. */
   const runsOn = (k: number): boolean => Boolean(w[k + 1]) && !SAL_MARK.test(toks[k].tail);
+  if (OCCASIONS.has(w[1]) || OCCASIONS.has(occasionKey(w[1])) || /^\d/.test(w[1]))
+    return (w[1] === "new" && w[2] === "year") || (w[1] === "belated" && w[2]) || (runsOn(1) && OCCASION_PAIRS[occasionKey(w[1])]?.has(w[2])) ? 3 : 2;
   /** Word k ends an occasion's name ("Navami", "Day") or is a listed occasion itself ("Krishna Janmashtami"). */
   const ends = (k: number): boolean => OCCASION_TAILS.has(occasionKey(w[k])) || OCCASIONS.has(occasionKey(w[k])) || OCCASIONS.has(w[k] ?? "");
   if (runsOn(1) && ends(2)) return 3;
   if (runsOn(1) && runsOn(2) && ends(3)) return 4;
+  if (runsOn(1) && runsOn(2) && runsOn(3) && ends(4)) return 5; // "Happy Guru Gobind Singh Jayanti!"
   if (NAME_SUFFIX.has(w[1]) || HONORIFICS.has(w[1])) return 0;
+  // ⚠️ Never "a contact's name and any word with a capital is an occasion": it let "Happy Puja Mam!"
+  // and "Happy Rahul Garu!" greet a contact unseen (review, 2026-12-03). The spellings are listed instead.
   if (people.has(w[1])) return people.has("happy") ? 0 : 1;
   return toks[1].cap && !people.has("happy") ? 2 : 0;
 }
@@ -931,6 +1148,7 @@ function greetingLength(toks: WordTok[], people: ReadonlySet<string>): number {
   const w = toks.map((t) => t.core);
   if (w[0] && isGreeting(w[0])) return 1;
   if (w[0] === "good" && /^(?:morning|afternoon|evening|day|night)$/.test(w[1] ?? "")) return 2;
+  if (w[0] === "very" && w[1] === "good" && /^(?:morning|afternoon|evening|day|night)$/.test(w[2] ?? "")) return 3;
   const happy = happyLength(toks, people);
   if (happy) return happy;
   if (GREETING_PHRASES.has(`${w[0]} ${w[1]} ${w[2]}`)) return 3;
@@ -995,11 +1213,40 @@ interface Salutation {
   groups: Greeted[];
   titled: boolean;
 }
-/** "Hi Shree," / "Shree ji,": a title that is a given name too, with no name after it, is the name. */
-const titleIsName = (toks: WordTok[], k: number): boolean => {
+/**
+ * Is a set-off name written after toks[k] ("Dear Shree. Rahul Sharma,")? One to three capitalised
+ * words (titles before them skipped; initials, and a ji / bhai after them, allowed), ended by a mark,
+ * a dash or an emoji, the end of the line, or "and" followed by another such name. Not a sentence:
+ * "Hi Shree. Rahul suggested we write", "Hi Shree. Rahul and I loved your reel". The recursion only
+ * follows each "and" forward over a line of at most 16 words.
+ */
+function setOffNameAfter(toks: WordTok[], k: number): boolean {
+  let n = 0;
+  for (let j = k + 1; j < toks.length; j++) {
+    const t = toks[j];
+    if (!t.core) return n > 0;
+    if (t.core === "and") return n > 0 && setOffNameAfter(toks, j);
+    if (n === 0 && HONORIFICS.has(t.core)) continue;
+    const suffix = n > 0 && NAME_SUFFIX.has(t.core);
+    if (!t.cap && !suffix) return false;
+    if (!suffix && ++n > 3) return false;
+    if (SAL_MARK.test(t.tail) && !(isInitials(t.core) && /^\.+$/.test(t.tail))) return true;
+  }
+  return n > 0;
+}
+/**
+ * "Hi Shree," / "Shree ji,": a title that is a given name too, with no name after it, is the name.
+ * ⚠️ A full stop after it is a title's ("Dear Shree. Rahul Sharma," like "Dear Mr. Sharma,") when a
+ * set-off name follows (see setOffNameAfter) and, if a contact is called Shree, that name starts with
+ * a contact's word: read as the name, it hid the contact the line greets (review, 2026-12-03). "Hi
+ * Shree. Hope you're well." and "Hi Shree. Rahul suggested we write." are Shree.
+ */
+const titleIsName = (toks: WordTok[], k: number, people: ReadonlySet<string>): boolean => {
   if (!SOFT_TITLES.has(toks[k].core)) return false;
   const next = toks[k + 1];
-  return SAL_MARK.test(toks[k].tail) || !next || !next.core || next.core === "and" || NAME_SUFFIX.has(next.core);
+  const titlePeriod =
+    /^\.+$/.test(toks[k].tail) && Boolean(next?.core) && !GREETING_GOES_ON.has(next.core) && setOffNameAfter(toks, k) && (people.has(next.core) || !people.has(toks[k].core));
+  return (SAL_MARK.test(toks[k].tail) && !titlePeriod) || !next || !next.core || next.core === "and" || NAME_SUFFIX.has(next.core);
 };
 
 /**
@@ -1007,18 +1254,21 @@ const titleIsName = (toks: WordTok[], k: number): boolean => {
  * whether it is set off (by a mark, "&", "and", an emoji or the end of the line). `capsOnly`: every
  * word capitalised, as after a comma ("Hi Rahul, Priya," but not "Hi Rahul, hope you're well").
  */
-function nameAt(toks: WordTok[], k: number, capsOnly: boolean): { words: string[]; at: number; closed: boolean; titled: boolean } {
+function nameAt(toks: WordTok[], k: number, capsOnly: boolean, people: ReadonlySet<string> = new Set()): { words: string[]; at: number; closed: boolean; titled: boolean } {
   const words: string[] = [];
   let titled = false;
   for (; k < toks.length; k++) {
     const t = toks[k];
     if (!t.core || t.core === "and") return { words, at: k, closed: true, titled };
-    if (HONORIFICS.has(t.core) && !(words.length === 0 && titleIsName(toks, k))) {
+    if (HONORIFICS.has(t.core) && !(words.length === 0 && titleIsName(toks, k, people))) {
       titled = true;
       continue;
     }
     // "Priya ji," after a comma: the ji / bhai after a name needs no capital.
     if ((capsOnly && !t.cap && !(words.length && NAME_SUFFIX.has(t.core))) || words.length === 3) return { words: [], at: k, closed: false, titled };
+    // A word without a capital after a name starts a sentence ("Rahul and Priya referred us.",
+    // "Rahul & Priya sent us."), unless it is ji / bhai, an initial, "team" … or a contact's name.
+    if (words.length && !t.cap && !NAME_SUFFIX.has(t.core) && !isInitials(t.core) && !GROUP_WORDS.has(t.core) && !people.has(t.core)) return { words: [], at: k, closed: false, titled };
     words.push(t.core);
     if (SAL_MARK.test(t.tail) && !(isInitials(t.core) && /^\.+$/.test(t.tail))) return { words, at: k, closed: true, titled };
   }
@@ -1026,6 +1276,8 @@ function nameAt(toks: WordTok[], k: number, capsOnly: boolean): { words: string[
 }
 
 const DASH_TAIL = /[-–—]/;
+/** Words after a name that keep it a greeting: "Rahul and team!", "Rahul and the whole team!". */
+const GROUP_WORDS = new Set(["team", "all", "everyone", "everybody", "folks", "whole", "entire", "family", "crew", "gang", "co"]);
 /**
  * The names joined to a greeted name from toks[from] on: by "&" / "and" ("Hi Rahul & Priya,", "Dear
  * Mr. Mehta and Ms. Shah,") or after a comma, written with a capital ("Hi Rahul, Priya,", "Hi
@@ -1053,7 +1305,7 @@ function joinedNames(toks: WordTok[], from: number, people: ReadonlySet<string>)
     if (!pending.length) afterComma = comma;
     const rest = toks.slice(at + 1);
     const skip = greetingLength(rest, people) || openerLength(rest.map((t) => t.core));
-    const more = nameAt(toks, at + 1 + skip, comma);
+    const more = nameAt(toks, at + 1 + skip, comma, people);
     if (!more.words.length || !more.closed || SELF_INTRO.has(more.words[0])) {
       pending = [];
       break;
@@ -1114,7 +1366,7 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
   while (s < line.length && s < 3 && (!line[s].core || LEAD_FILLERS.has(line[s].core))) s++;
   const toks = line.slice(s);
   const g = greetingLength(toks, people);
-  const opener = g ? 0 : openerLength(toks.map((t) => t.core));
+  let opener = g ? 0 : openerLength(toks.map((t) => t.core));
   let i = g || opener;
   const greeted = i > 0;
   let marked = greeted && SAL_MARK.test(toks[i - 1].tail);
@@ -1122,6 +1374,19 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
   while (greeted && i < toks.length && (!toks[i].core || (i <= 2 && (toks[i].core === "there" || isGreeting(toks[i].core))))) {
     if (!toks[i].core || SAL_MARK.test(toks[i].tail)) marked = true;
     i++;
+  }
+  // A second greeting after the first: "Hi, good morning Rahul!", "Hi! Happy Diwali Rahul ji!", "Hi,
+  // thanks Rahul!". Read as the name, it hid the one that follows (review, 2026-12-03). And a third:
+  // "Hi, Happy Diwali, Hi Priya," and "Hi, Happy Diwali, thanks Priya!" greet Priya. One that ends
+  // the line greets nobody: "Hi, Happy Diwali!" beside a contact called Happy, "Hello, Ram Ram!".
+  for (let more = 0; more < 3 && greeted && marked && i < toks.length; more++) {
+    const rest = toks.slice(i);
+    const g2 = greetingLength(rest, people);
+    const o2 = g2 ? 0 : openerLength(rest.map((t) => t.core));
+    if (!(g2 || o2)) break;
+    i += g2 || o2;
+    marked = SAL_MARK.test(toks[i - 1].tail);
+    opener = o2;
   }
   const words: string[] = [];
   let titled = false;
@@ -1137,7 +1402,7 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
       continue;
     }
     // A title, wherever it is ("Dear Mr. Mehta and Ms. Shah"): "Dear Sir," ends the greeting; the period of "Mr." does not.
-    if (HONORIFICS.has(t.core) && !(words.length === 0 && titleIsName(toks, i))) {
+    if (HONORIFICS.has(t.core) && !(words.length === 0 && titleIsName(toks, i, people))) {
       titled = true;
       if (/[,!:;?]/.test(t.tail)) {
         if (words.length) {
@@ -1151,7 +1416,7 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
     // "and" joins another name when that name is set off too: "Hi, Rahul and Priya," (but "Hi, Rahul
     // and Priya from your team asked us to write" is a sentence).
     if (t.core === "and" && words.length) {
-      const ahead = nameAt(toks, i + 1, false);
+      const ahead = nameAt(toks, i + 1, false, people);
       if (ahead.words.length && ahead.closed && !SELF_INTRO.has(ahead.words[0])) {
         cut = true;
         break;
@@ -1174,8 +1439,10 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
     atStart = opener > 0;
   } else if (setOff) named = words;
   else {
-    // The greeting carries on right after the name, after at most one ji / bhai / madam.
-    const k = NAME_SUFFIX.has(words[1] ?? "") ? 2 : 1;
+    // The greeting carries on right after the name ("Hi, Rahul hope you're well", "Hi, Rahul Sharma
+    // hope you're well": a contact's surname is part of it), after at most one ji / bhai / madam.
+    let k = words[1] && people.has(words[1]) && !GREETING_GOES_ON.has(words[1]) ? 2 : 1;
+    if (NAME_SUFFIX.has(words[k] ?? "")) k++;
     if (words.length > k && GREETING_GOES_ON.has(words[k])) named = words.slice(0, k);
   }
   if (!named.length || SELF_INTRO.has(named[0])) return none;
@@ -1217,7 +1484,10 @@ function greetedNames(full: string, titled: boolean, recipientName: string): str
   const words = nameWords(full);
   const first = nameKey(wordToks(firstName(full)).map((t) => t.core).filter(Boolean));
   const last = words.length > 1 && !isInitials(words[words.length - 1]) ? words[words.length - 1] : "";
-  return [first, titled ? last : ""].filter((n) => n.length >= 3 && !(recipientName && containsWord(recipientName, n)));
+  // Compared with the recipient's name as a name too: "A. R. Rahman" is "ar rahman", so a creator
+  // greeted by their own name in a DM to their account is not one of their contacts (review, 2026-12-03).
+  const recipientKey = recipientName ? nameKey(wordToks(recipientName).map((t) => t.core).filter(Boolean)) : "";
+  return [first, titled ? last : ""].filter((n) => n.length >= 3 && !(recipientName && (containsWord(recipientName, n) || containsWord(recipientKey, n))));
 }
 
 /** Does a text name this party: its name (by the same rule the checks use) or its @handle? */

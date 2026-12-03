@@ -77,7 +77,9 @@ back to `hr@digitalsukoon.com`, which sends every password reset on the platform
 How sending behaves: one email at a time, inside the sending hours (India time), at least two
 minutes apart. If the database can't record an email the server has just sent, nothing else is
 sent until it can (the Outreach page says "An earlier email is still being recorded"); the two
-minutes and the daily number count from when it went out. If the connection drops while an
+minutes and the daily number count from when it went out. These records wait for a database
+connection as long as any other write does, so a busy database delays them rather than
+failing them. If the connection drops while an
 email is being sent, it is marked failed with "may have gone out — check the Sent folder" and is
 never re-sent by itself. It also counts as sent: a second email to the same address is flagged,
 and it uses up its place in the daily number. Check the mailbox's Sent folder before pressing

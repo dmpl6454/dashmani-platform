@@ -1253,10 +1253,13 @@ const titleIsName = (toks: WordTok[], k: number, people: ReadonlySet<string>): b
  * The name written from toks[k] on, titles skipped: its words (at most three), where it stops, and
  * whether it is set off (by a mark, "&", "and", an emoji or the end of the line). `capsOnly`: every
  * word capitalised, as after a comma ("Hi Rahul, Priya," but not "Hi Rahul, hope you're well").
+ * `sentenceEnds`: a name joined straight to the one a greeting word names ("Hi R. K. Singh and Priya
+ * referred us."): a word without a capital ENDS it, when it starts with a capital itself.
  */
-function nameAt(toks: WordTok[], k: number, capsOnly: boolean, people: ReadonlySet<string> = new Set()): { words: string[]; at: number; closed: boolean; titled: boolean } {
+function nameAt(toks: WordTok[], k: number, capsOnly: boolean, people: ReadonlySet<string> = new Set(), sentenceEnds = false): { words: string[]; at: number; closed: boolean; titled: boolean } {
   const words: string[] = [];
   let titled = false;
+  let firstCap = false;
   for (; k < toks.length; k++) {
     const t = toks[k];
     if (!t.core || t.core === "and") return { words, at: k, closed: true, titled };
@@ -1264,11 +1267,13 @@ function nameAt(toks: WordTok[], k: number, capsOnly: boolean, people: ReadonlyS
       titled = true;
       continue;
     }
-    // "Priya ji," after a comma: the ji / bhai after a name needs no capital.
-    if ((capsOnly && !t.cap && !(words.length && NAME_SUFFIX.has(t.core))) || words.length === 3) return { words: [], at: k, closed: false, titled };
     // A word without a capital after a name starts a sentence ("Rahul and Priya referred us.",
     // "Rahul & Priya sent us."), unless it is ji / bhai, an initial, "team" … or a contact's name.
-    if (words.length && !t.cap && !NAME_SUFFIX.has(t.core) && !isInitials(t.core) && !GROUP_WORDS.has(t.core) && !people.has(t.core)) return { words: [], at: k, closed: false, titled };
+    const sentence = words.length > 0 && !t.cap && !NAME_SUFFIX.has(t.core) && !isInitials(t.core) && !GROUP_WORDS.has(t.core) && !people.has(t.core);
+    if (sentence && sentenceEnds && firstCap) return { words, at: k, closed: true, titled };
+    // "Priya ji," after a comma: the ji / bhai after a name needs no capital.
+    if ((capsOnly && !t.cap && !(words.length && NAME_SUFFIX.has(t.core))) || words.length === 3 || sentence) return { words: [], at: k, closed: false, titled };
+    if (!words.length) firstCap = t.cap;
     words.push(t.core);
     if (SAL_MARK.test(t.tail) && !(isInitials(t.core) && /^\.+$/.test(t.tail))) return { words, at: k, closed: true, titled };
   }
@@ -1289,8 +1294,12 @@ const GROUP_WORDS = new Set(["team", "all", "everyone", "everybody", "folks", "w
  * and "Hi Drools Team, Rahul — your brand manager — asked us to write" (a pair of dashes brackets
  * a description) greet nobody by name: read as greetings, they blocked ordinary messages (review,
  * 2026-12-03).
+ * `straight`: the names follow a greeting word with no mark between ("Hi Rahul & Priya …"). A name
+ * joined to them by "&" / "and" is then greeted up to the word that starts the sentence: "Hi R. K.
+ * Singh and Priya referred us." and "Thanks Rahul & Priya for the collab!" greet Priya, as "Hi Rahul
+ * and Priya referred us." always did (review, 2026-12-03).
  */
-function joinedNames(toks: WordTok[], from: number, people: ReadonlySet<string>): { names: string[]; titled: boolean } {
+function joinedNames(toks: WordTok[], from: number, people: ReadonlySet<string>, straight = false): { names: string[]; titled: boolean } {
   const names: string[] = [];
   // Names after a comma whose own end doesn't settle it ("…, Rahul and …"): kept only if the names after them are set off.
   let pending: string[] = [];
@@ -1305,7 +1314,7 @@ function joinedNames(toks: WordTok[], from: number, people: ReadonlySet<string>)
     if (!pending.length) afterComma = comma;
     const rest = toks.slice(at + 1);
     const skip = greetingLength(rest, people) || openerLength(rest.map((t) => t.core));
-    const more = nameAt(toks, at + 1 + skip, comma, people);
+    const more = nameAt(toks, at + 1 + skip, comma, people, straight && !afterComma);
     if (!more.words.length || !more.closed || SELF_INTRO.has(more.words[0])) {
       pending = [];
       break;
@@ -1414,9 +1423,11 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
       continue;
     }
     // "and" joins another name when that name is set off too: "Hi, Rahul and Priya," (but "Hi, Rahul
-    // and Priya from your team asked us to write" is a sentence).
+    // and Priya from your team asked us to write" is a sentence). Straight after the greeting word, a
+    // name written with a capital joins up to the sentence: "Hi R. K. Singh and Priya referred us."
+    // greets Priya, as "Hi Rahul and Priya referred us." does (review, 2026-12-03).
     if (t.core === "and" && words.length) {
-      const ahead = nameAt(toks, i + 1, false, people);
+      const ahead = nameAt(toks, i + 1, false, people, greeted && !marked);
       if (ahead.words.length && ahead.closed && !SELF_INTRO.has(ahead.words[0])) {
         cut = true;
         break;
@@ -1453,7 +1464,8 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
   const groups: Greeted[] = [{ text: nameKey(named), atStart }];
   // More names joined by "&", "and" or a comma ("Hi Rahul & Priya,", "Hi Rahul, Priya,"): see joinedNames.
   if (cut) {
-    const more = joinedNames(toks, i, people);
+    // Straight after the greeting word, no mark between ("Hi Rahul & Priya …"): see joinedNames.
+    const more = joinedNames(toks, i, people, greeted && !marked);
     titled ||= more.titled;
     for (const text of more.names) groups.push({ text, atStart: true });
   }

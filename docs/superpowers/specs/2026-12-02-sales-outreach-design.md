@@ -100,7 +100,10 @@ A message may state only what a person has confirmed.
   the end of the line ("Hi Rahul, Priya,"), and a second greeting there is not a name ("Hi Drools
   Team, Happy Diwali!"); after "Hi," a second and a third greeting are read as greetings ("Hi,
   good morning Rahul!", "Hi, Happy Diwali, Hi Priya,"), and a word without a capital after a name
-  starts a sentence ("Hi Drools Team, Rahul and Priya referred us." greets nobody by name). A
+  starts a sentence ("Hi Drools Team, Rahul and Priya referred us." greets nobody by name). A name
+  joined by "and" or "&" straight after a greeting word is greeted up to that sentence, however
+  long the first name is ("Hi R. K. Singh and Priya referred us." greets both, as "Hi Rahul and
+  Priya referred us." does). A
   contact called Happy is told from "Happy Diwali" by the party's own contact names. A festival
   whose second word is a fixed part of it greets nobody ("Happy Durga Puja!", "Happy Christmas
   Eve!" beside a contact called Puja or Eve); "Happy Navratri Utsav!" may greet a contact called

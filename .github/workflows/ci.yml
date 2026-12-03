@@ -31,7 +31,9 @@ jobs:
     # so 30 cancelled most PRs mid-suite. 45 leaves headroom without hiding a hang.
     # Measured 2026-11-06: the whole job takes ~41 min (test suite ~35), so 45 was one slow runner
     # away from killing vitest again. 60 leaves headroom without hiding a real hang.
-    timeout-minutes: 60
+    # 2026-12-03: the job now runs ~57+ min and PR #332 was cancelled twice at 60 with 0 failing
+    # tests. 90 gives room for growth; a real hang still ends the job.
+    timeout-minutes: 90
 
     services:
       postgres:

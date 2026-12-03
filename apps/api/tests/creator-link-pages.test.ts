@@ -24,6 +24,8 @@ import { notifyAdminByEmail } from "../src/services/email.service";
 import { __setGraphFetchForTesting } from "../src/services/social-insights/meta-followers";
 import { parseInstagram, parseX } from "../src/services/creator/creator-link-pages.service";
 import { createTestUser, generateToken, generateCreatorToken } from "./helpers";
+import { encryptToken } from "../src/utils/token-crypto";
+import { __setInstagramLookupFetchForTesting } from "../src/services/creator/instagram-lookup";
 
 // ── Fakes ─────────────────────────────────────────────────────────────────────────────────────
 const igProfiles = new Map<string, { id: string; name: string; biography: string; followers_count: number }>();
@@ -67,6 +69,7 @@ describe("creator pages added by link", () => {
   });
   afterEach(() => {
     __setGraphFetchForTesting(null);
+    __setInstagramLookupFetchForTesting(null);
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
@@ -203,5 +206,58 @@ describe("creator pages added by link", () => {
     const r = await add(auth, "youtube", "@indenews");
     expect(r.status).toBe(201);
     expect(r.body.data.networkDuplicate).toBe(true);
+  });
+
+  // 2026-12-03: the System User token was invalidated (Meta 190/460) and every Instagram add
+  // answered "We couldn't reach Instagram". The lookup now falls back to a staff Facebook login.
+  describe("Instagram lookup when the System User token is dead", () => {
+    const deadSystemToken = () =>
+      __setGraphFetchForTesting((async () => ({ ok: false, rateLimited: false, status: 400, error: "Error validating access token: session invalidated" })) as never);
+
+    async function seedStaffConnection(status = "ACTIVE") {
+      const staff = await createTestUser({ email: `ig-staff-${Date.now()}-${++n}@test.com` });
+      const conn = await prisma.metaConnection.create({
+        data: { metaUserId: `mu-ig-${n}`, connectedById: staff.id, status, userTokenEnc: encryptToken("STAFF_USER_TOKEN") },
+      });
+      await prisma.metaAsset.create({ data: { connectionId: conn.id, kind: "INSTAGRAM_ACCOUNT", metaId: "17800000000000099", name: "Our IG" } });
+    }
+
+    it("adds the page through a staff Facebook login", async () => {
+      deadSystemToken();
+      await seedStaffConnection();
+      const seen: Array<{ path: string; token: string }> = [];
+      __setInstagramLookupFetchForTesting(async (path, params, token) => {
+        seen.push({ path, token });
+        const m = String(params.fields).match(/business_discovery\.username\(([^)]+)\)/);
+        if (m?.[1] !== "bollywoodreporterhd") return { ok: false, rateLimited: false, authInvalid: false, status: 400, usage: null, error: "(#110)" };
+        return { ok: true, rateLimited: false, authInvalid: false, status: 200, usage: null, data: { business_discovery: { id: "17841406885551962", username: "bollywoodreporterhd", name: "Bollywood Reporter", biography: "#bollywood", followers_count: 19077 } } };
+      });
+      const { auth } = await seedCreator();
+      const r = await add(auth, "instagram", "https://www.instagram.com/bollywoodreporterhd/");
+      expect(r.status).toBe(201);
+      expect(r.body.data).toMatchObject({ kind: "instagram_account", name: "Bollywood Reporter", followerCount: 19077, linkStatus: "needs_code" });
+      expect(seen).toEqual([{ path: "17800000000000099", token: "STAFF_USER_TOKEN" }]);
+    });
+
+    it("a personal account through the fallback is still 'not professional', not 'couldn't reach'", async () => {
+      deadSystemToken();
+      await seedStaffConnection();
+      __setInstagramLookupFetchForTesting(async () => ({ ok: false, rateLimited: false, authInvalid: false, status: 400, usage: null, error: "(#110)" }));
+      const { auth } = await seedCreator();
+      const r = await add(auth, "instagram", "@personal.only");
+      expect(r.status).toBe(400);
+      expect(r.body.error.code).toBe("IG_NOT_PROFESSIONAL");
+    });
+
+    it("says 'couldn't reach Instagram' only when every path fails", async () => {
+      deadSystemToken();
+      await seedStaffConnection("NEEDS_REAUTH"); // not used
+      await seedStaffConnection();
+      __setInstagramLookupFetchForTesting(async () => ({ ok: false, rateLimited: false, authInvalid: true, status: 400, usage: null, error: "190" }));
+      const { auth } = await seedCreator();
+      const r = await add(auth, "instagram", "@ravi.eats");
+      expect(r.status).toBe(503);
+      expect(r.body.error.code).toBe("LOOKUP_BUSY");
+    });
   });
 });

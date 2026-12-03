@@ -7,6 +7,7 @@ import JobAlerts from "@/components/JobAlerts";
 import NavLinks from "@/components/NavLinks";
 import PageBackdrop from "@/components/PageBackdrop";
 import BrandMark from "@/components/BrandMark";
+import { WhatsAppSupport } from "@dashmani/shared/src/support/WhatsAppSupport";
 
 // Self-hosted from ./fonts (next/font/local), NOT next/font/google: the Google variant
 // downloads from fonts.googleapis.com at BUILD time, and a flaky fetch there failed the
@@ -184,6 +185,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </div>
           </footer>
         </div>
+        {/* WhatsApp support + Report a problem on every domain and subdomain (2026-12-03). */}
+        <WhatsAppSupport site="jobs.digitalsukoon.com" />
       </body>
     </html>
   );

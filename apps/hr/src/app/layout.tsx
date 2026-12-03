@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { HrAuthProvider } from "@/components/auth-provider";
 import "./globals.css";
 import { WebVitalsReporter } from "@/components/web-vitals";
+import { WhatsAppSupport } from "@dashmani/shared/src/support/WhatsAppSupport";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -26,6 +27,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <HrAuthProvider>
           {children}
         </HrAuthProvider>
+        {/* WhatsApp support + Report a problem on every domain and subdomain (2026-12-03). */}
+        <WhatsAppSupport site="the HR portal" />
       </body>
     </html>
   );

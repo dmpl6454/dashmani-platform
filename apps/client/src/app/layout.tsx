@@ -7,6 +7,7 @@ import { AuthContext, type ClientSession } from "@/lib/auth";
 import { apiFetch } from "@/lib/api";
 import { PortalShell } from "@/components/portal-shell";
 import { safeNext } from "@/lib/safe-next";
+import { WhatsAppSupport } from "@dashmani/shared/src/support/WhatsAppSupport";
 
 const publicRoutes = ["/login", "/signup", "/reset-password", "/join", "/terms"];
 
@@ -77,6 +78,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <AuthContext.Provider value={auth}>
           {isPublicPage ? children : <PortalShell>{children}</PortalShell>}
         </AuthContext.Provider>
+        {/* WhatsApp support + Report a problem on every domain and subdomain (2026-12-03). */}
+        <WhatsAppSupport site="the client portal" offsetBottom={64} />
       </body>
     </html>
   );

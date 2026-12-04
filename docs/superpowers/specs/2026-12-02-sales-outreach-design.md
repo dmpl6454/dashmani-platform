@@ -122,7 +122,25 @@ A message may state only what a person has confirmed.
   Shree,", "Shree Rahul Sharma" "Hi Rahul,"; with a full stop after it, "Shree." is a title only
   before a set-off name ("Dear Shree. Rahul Sharma," greets Rahul, "Hi Shree. Rahul suggested we
   write" greets Shree). A party's own name is never one of its contacts, initials included ("Hi
-  A. R. Rahman," in a DM to his account).
+  A. R. Rahman," in a DM to his account, nor its initials: "Dear Mr. A. Sharma," to Amit
+  Sharma's). A possessive takes only its own name out ("Hi Rahul's team!" greets nobody, "Thanks
+  Rahul for today's call!" greets Rahul); a name set off after the comma of a "from …" phrase is
+  greeted ("Greetings from Digital Sukoon, Rahul!"). In the sentence "Hope…" starts, a wish, a
+  festival or a name a word acts on is no name ("Hope you had a Happy Diwali, Priya!" and "Hope
+  you enjoyed Durga Puja Rahul!" greet Priya and Rahul; "Hope you enjoyed Durga Puja!" and "Hoping
+  to work with Priya!" greet nobody), a title or
+  a new sentence after the name ends it ("Hi hope you're well Rahul sir", "…Rahul we loved your
+  reel"), names after its comma are read at any distance ("Hope you are doing well, Priya!"), and
+  "I hope…" starts it too. Beside a contact called Happy or Hope, "Hi Happy how are you?" greets
+  them. After "Thanks" nothing joined after other words is greeted ("Thanks to you and Priya!").
+  Names the greeting carries on after are greeted, with no greeting word or after "Hi," ("Rahul &
+  Priya hope you're well"); "Hi, Rahul and Priya and Neha referred us." greets nobody. An email's
+  greeting with another contact's whole name greets them ("Hi S. Ramesh," to Ramesh Kumar), and
+  the recipient's own names are theirs even when the party is named after them. Titles in a row
+  and "&" typed without spaces read as spaced ("Dr.Mrs.Priya", "Mr.&Mrs. Sharma", "Rahul&Priya"),
+  "Warm greetings" is a greeting, a possessive on the ji / sir after a name is a mention ("Priya
+  ji's team"), and after "Hi," a name of any length is read before "hope you're well" ("Hi, R. K.
+  Singh hope you're well").
   Removing
   a party from a lead, or correcting its name or handle, takes back approved messages that name
   it, and notes the drafts that do, so an approval already on its way is refused.

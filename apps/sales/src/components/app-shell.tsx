@@ -36,6 +36,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: "/pipeline", label: "Pipeline" },
       { href: "/creators", label: "Creators" },
       { href: "/links", label: "Links" },
+      { href: "/outreach", label: "Outreach" },
     ],
   },
 ];

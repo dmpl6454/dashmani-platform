@@ -4593,3 +4593,274 @@ model LinkPostSnapshot {
   @@index([checkedAt])
   @@map("link_post_snapshots")
 }
+
+// ============ OUTREACH (sales portal /outreach, 2026-12-02) ============
+// Spec: docs/superpowers/specs/2026-12-02-sales-outreach-design.md. Nine additive tables.
+// ⚠️ No FK into users or clients: people and the linked client are soft links the service checks.
+// Statuses are VARCHAR. Apply scripts/sales-outreach-ddl.sql on prod BEFORE merging.
+
+/// A brand, celebrity / creator, agency, production house, talent manager or PR agency. One row
+/// per organisation or person across every campaign (the relationship map joins through
+/// outreach_campaign_parties).
+model OutreachParty {
+  id                 String    @id @default(uuid())
+  /// brand | creator | agency | production_house | management | pr_agency
+  kind               String    @db.VarChar(20)
+  /// False while `kind` is only a placeholder: the account was seen tagged in a caption and
+  /// nobody has said what it is yet. Screens then show "Not classified", never the placeholder.
+  kindConfirmed      Boolean   @default(true) @map("kind_confirmed")
+  displayName        String?   @map("display_name") @db.VarChar(160)
+  /// A person confirmed the display name. Until then messages use the handle.
+  nameVerified       Boolean   @default(false) @map("name_verified")
+  /// Lowercase, without "@". Unique: one party per Instagram account.
+  igHandle           String?   @unique @map("ig_handle") @db.VarChar(30)
+  website            String?   @db.VarChar(300)
+  category           String?   @db.VarChar(80)
+  followers          Int?
+  /// What Meta's business discovery returned: { igId, name, bio, website }.
+  profile            Json?
+  profileFetchedAt   DateTime? @map("profile_fetched_at")
+  doNotContact       Boolean   @default(false) @map("do_not_contact")
+  doNotContactReason String?   @map("do_not_contact_reason") @db.VarChar(200)
+  notes              String?   @db.Text
+  createdById        String?   @map("created_by_id")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  contacts OutreachContact[]
+  links    OutreachCampaignParty[]
+  messages OutreachMessage[]
+
+  @@index([kind, displayName])
+  @@map("outreach_parties")
+}
+
+/// A person or mailbox at a party. Found on the party's own website (source_url says where) or
+/// typed by staff. Never scraped from Instagram or LinkedIn.
+model OutreachContact {
+  id              String   @id @default(uuid())
+  partyId         String   @map("party_id")
+  name            String?  @db.VarChar(120)
+  role            String?  @db.VarChar(40)
+  email           String?  @db.VarChar(254)
+  phone           String?  @db.VarChar(32)
+  /// website | manual | press | instagram_bio
+  source          String   @default("manual") @db.VarChar(16)
+  sourceUrl       String?  @map("source_url") @db.Text
+  /// candidate | verified | invalid
+  status          String   @default("candidate") @db.VarChar(12)
+  isDecisionMaker Boolean  @default(false) @map("is_decision_maker")
+  createdById     String?  @map("created_by_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  party    OutreachParty     @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  messages OutreachMessage[]
+
+  @@unique([partyId, email])
+  @@index([email])
+  @@map("outreach_contacts")
+}
+
+/// A detected or submitted campaign = one lead.
+model OutreachCampaign {
+  id               String    @id @default(uuid())
+  /// instagram | facebook | youtube | other
+  platform         String    @default("instagram") @db.VarChar(16)
+  url              String?   @db.Text
+  /// ig:<shortcode> | fb:<id> | fbx:<url> | yt:<id> | web:<host+path>. One lead per post.
+  postKey          String?   @unique @map("post_key") @db.VarChar(512)
+  /// The Instagram account that published the post (lowercase, no "@").
+  ownerHandle      String?   @map("owner_handle") @db.VarChar(30)
+  /// The campaign's day (IST).
+  postedOn         DateTime? @map("posted_on") @db.Date
+  caption          String?   @db.Text
+  campaignName     String?   @map("campaign_name") @db.VarChar(160)
+  productName      String?   @map("product_name") @db.VarChar(160)
+  /// confirmed_partnership | confirmed_ad | likely_paid | organic | insufficient
+  classification   String    @default("insufficient") @db.VarChar(24)
+  /// rules | staff — a person's own call is never overwritten by the rules.
+  classificationBy String    @default("rules") @map("classification_by") @db.VarChar(8)
+  confidence       Int       @default(0)
+  /// Evidence[]: what was found, the exact text, the source link.
+  evidence         Json?
+  paidLabelSeen    Boolean   @default(false) @map("paid_label_seen")
+  adLibraryUrl     String?   @map("ad_library_url") @db.Text
+  /// Set when Meta's branded content search listed the post: { partners: string[] }.
+  brandedContent   Json?     @map("branded_content")
+  /// manual | watch | branded_content
+  source           String    @default("manual") @db.VarChar(16)
+  /// new | contacted | replied | opportunity | won | lost | skipped
+  status           String    @default("new") @db.VarChar(16)
+  ownerId          String?   @map("owner_id")
+  /// Soft link to clients.id once the lead becomes a client.
+  clientId         String?   @map("client_id")
+  notes            String?   @db.Text
+  lastActivityAt   DateTime  @default(now()) @map("last_activity_at")
+  createdById      String?   @map("created_by_id")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  links    OutreachCampaignParty[]
+  messages OutreachMessage[]
+  events   OutreachEvent[]
+
+  @@index([status, lastActivityAt(sort: Desc)])
+  @@index([classification])
+  @@index([clientId])
+  @@map("outreach_campaigns")
+}
+
+/// Who took part in a campaign, and as what. This is the relationship map.
+model OutreachCampaignParty {
+  id         String   @id @default(uuid())
+  campaignId String   @map("campaign_id")
+  partyId    String   @map("party_id")
+  /// brand | creator | agency | production_house | management | pr_agency | mentioned
+  role       String   @db.VarChar(20)
+  /// A person confirmed this party's part in this campaign (or it is the post's own author).
+  /// ⚠️ A message variable resolves only from a verified link.
+  verified   Boolean  @default(false)
+  /// manual | post_owner | caption_mention | branded_content
+  source     String   @default("manual") @db.VarChar(16)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  campaign OutreachCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  party    OutreachParty    @relation(fields: [partyId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, partyId])
+  @@index([partyId])
+  @@map("outreach_campaign_parties")
+}
+
+/// One message to one recipient: an email (sent by the worker once approved) or an Instagram DM
+/// draft (always sent by a person). Nothing leaves without a person's approval.
+model OutreachMessage {
+  id            String    @id @default(uuid())
+  campaignId    String    @map("campaign_id")
+  partyId       String    @map("party_id")
+  contactId     String?   @map("contact_id")
+  /// brand | celebrity | agency | production
+  recipientType String    @map("recipient_type") @db.VarChar(12)
+  /// email | instagram_dm
+  channel       String    @db.VarChar(16)
+  toAddress     String?   @map("to_address") @db.VarChar(254)
+  toHandle      String?   @map("to_handle") @db.VarChar(30)
+  subject       String?   @db.VarChar(250)
+  body          String    @db.Text
+  /// template | ai | manual
+  origin        String    @default("manual") @db.VarChar(12)
+  templateKey   String?   @map("template_key") @db.VarChar(40)
+  /// draft | approved | sending | sent | failed | cancelled
+  status        String    @default("draft") @db.VarChar(12)
+  approvedById  String?   @map("approved_by_id")
+  approvedAt    DateTime? @map("approved_at")
+  /// Warning codes the approver acknowledged.
+  ackWarnings   Json?     @map("ack_warnings")
+  /// Set when a person sent it themselves (their own mailbox, or Instagram) and marked it.
+  sentById      String?   @map("sent_by_id")
+  sentAt        DateTime? @map("sent_at")
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime? @map("next_attempt_at")
+  lockedUntil   DateTime? @map("locked_until")
+  lastError     String?   @map("last_error") @db.VarChar(500)
+  smtpMessageId String?   @map("smtp_message_id") @db.VarChar(300)
+  repliedAt     DateTime? @map("replied_at")
+  replyNote     String?   @map("reply_note") @db.Text
+  /// interested | not_now | not_interested | other
+  replyOutcome  String?   @map("reply_outcome") @db.VarChar(16)
+  createdById   String?   @map("created_by_id")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  campaign OutreachCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  party    OutreachParty    @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  contact  OutreachContact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+
+  @@index([status, nextAttemptAt])
+  @@index([campaignId, createdAt])
+  @@index([toAddress, sentAt])
+  @@index([partyId])
+  @@map("outreach_messages")
+}
+
+/// The activity trail of a lead (append-only; a handful of rows per lead).
+model OutreachEvent {
+  id         String   @id @default(uuid())
+  campaignId String?  @map("campaign_id")
+  partyId    String?  @map("party_id")
+  messageId  String?  @map("message_id")
+  actorId    String?  @map("actor_id")
+  action     String   @db.VarChar(40)
+  note       String?  @db.Text
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  campaign OutreachCampaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, createdAt])
+  @@index([partyId, createdAt])
+  @@map("outreach_events")
+}
+
+/// The do-not-contact list: an address, a whole domain or an Instagram handle. Checked when a
+/// message is approved AND again just before an email is sent.
+model OutreachSuppression {
+  id          String   @id @default(uuid())
+  /// email | domain | handle
+  kind        String   @db.VarChar(8)
+  value       String   @db.VarChar(254)
+  reason      String?  @db.VarChar(200)
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([kind, value])
+  @@map("outreach_suppressions")
+}
+
+/// Instagram accounts whose new posts are read (official business discovery) and classified.
+model OutreachWatch {
+  id             String    @id @default(uuid())
+  igHandle       String    @unique @map("ig_handle") @db.VarChar(30)
+  label          String?   @db.VarChar(120)
+  /// creator | brand — what the watched account is.
+  kind           String    @default("creator") @db.VarChar(12)
+  active         Boolean   @default(true)
+  lastScanAt     DateTime? @map("last_scan_at")
+  /// ok | not_found | failed
+  lastScanStatus String?   @map("last_scan_status") @db.VarChar(16)
+  lastError      String?   @map("last_error") @db.VarChar(300)
+  nextScanAt     DateTime? @map("next_scan_at")
+  /// Only posts newer than this become leads on the next scan.
+  lastSeenPostAt DateTime? @map("last_seen_post_at")
+  leaseUntil     DateTime? @map("lease_until")
+  leadsFound     Int       @default(0) @map("leads_found")
+  createdById    String?   @map("created_by_id")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([active, nextScanAt])
+  @@map("outreach_watch_handles")
+}
+
+/// Background work, one row per (kind, subject): profile = read a party's Instagram profile,
+/// post = read a campaign's post, site = look for public contacts on a party's own website.
+/// All queue state lives here, so a restart loses nothing.
+model OutreachJob {
+  id            String    @id @default(uuid())
+  /// profile | post | site
+  kind          String    @db.VarChar(12)
+  refId         String    @map("ref_id")
+  /// queued | done | failed
+  state         String    @default("queued") @db.VarChar(8)
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime? @map("next_attempt_at")
+  leaseUntil    DateTime? @map("lease_until")
+  lastError     String?   @map("last_error") @db.VarChar(500)
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  @@unique([kind, refId])
+  @@index([state, nextAttemptAt])
+  @@map("outreach_jobs")
+}

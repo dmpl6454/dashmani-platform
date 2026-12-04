@@ -102,3 +102,9 @@ export type { SiteEnquiryInput } from "./validators/site-enquiry";
 export * from "./validators/campaign";
 export * as linkAnalytics from "./link-analytics/parse";
 export * as linkAnalyticsValidators from "./validators/link-analytics";
+
+// Outreach (sales portal /outreach, 2026-12-02): the pure rules (classifier, message
+// personalisation, checks) and the request validators. The sales portal imports the files under
+// ./outreach BY PATH; only the API uses these namespaces.
+export * as outreach from "./outreach";
+export * as outreachValidators from "./validators/outreach";

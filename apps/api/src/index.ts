@@ -23,6 +23,8 @@ import { scheduleRecurringInvoices } from "./services/sales/recurring.service";
 import { startDiskWatch } from "./services/disk-watch.service";
 import { startLinkAnalyticsWorker } from "./services/link-analytics/worker";
 import { scheduleLinkAnalyticsRetention } from "./services/link-analytics/retention.service";
+import { startOutreachDiscoveryWorker } from "./services/outreach/discovery.worker";
+import { startOutreachEmailWorker } from "./services/outreach/email.worker";
 
 // ── Process-level crash backstops (defense-in-depth) ────────────────────────────
 // The 2026-07-08 outage was an unhandled promise rejection (a P2024 pool timeout in an
@@ -267,6 +269,13 @@ app.listen(PORT, () => {
   // LINK_ANALYTICS_WORKER=0 / LINK_ANALYTICS_RETENTION=0 switch them off.
   startLinkAnalyticsWorker();
   scheduleLinkAnalyticsRetention();
+
+  // Outreach (sales portal /outreach): the background reader (Instagram profiles and posts through
+  // Meta's business discovery, public contacts on a party's own website, the watchlist; first tick
+  // +6 min, OUTREACH_DISCOVERY_ENABLED=0 stops it) and the email sender (first tick +5 min; sends
+  // nothing unless the DEDICATED outreach mailbox OUTREACH_SMTP_USER / _PASS is configured).
+  startOutreachDiscoveryWorker();
+  startOutreachEmailWorker();
 
   // Creator portal: daily token health (emails at 14 and 3 days left), page stats within
   // CREATOR_METRICS_CALL_BUDGET, and oauth-state pruning. First run +25 min. Dark unless

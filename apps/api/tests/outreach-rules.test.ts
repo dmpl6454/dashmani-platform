@@ -666,6 +666,92 @@ describe("outreach: message checks", () => {
     expect(dm("Hi, R. K. Singh and Priya!", ["Priya Shah"])).toEqual(["DM_GREETS_CONTACT"]);
   });
 
+  it("a name joined by “and” or “&” is read straight on only after a name, and never across a mark", () => {
+    const dm = (opening: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "instagram_dm", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    const email = (opening: string, to: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "email", subject: "Your Drools placement", body: `${opening}\n\nWe saw your Drools placement.\n\nKapil` }, { ...ctx(parties), contactNames, recipientContactName: to }).errors.map((e) => e.code);
+    const three = ["Rahul Mehta", "Priya Shah", "Neha Rao"];
+    // The words before "and" / "&" must be a name: here the sentence has started ("hope you"), or an
+    // opener is followed by its object ("to you", "for having me", "from Kapil"), so Priya is only mentioned.
+    expect(email("Hi Rahul hope you and Priya are doing well!", "Priya Shah", three)).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hey Rahul hope you & Priya had a great Diwali.", "Priya Shah", three)).toEqual(["GREETS_OTHER_CONTACT"]);
+    for (const opening of [
+      "Thanks to you and Priya for the quick turnaround!", "Congrats to you and Priya on the launch!", "Cheers to you & Priya for the collab", "Hi team hope you and Priya are doing well!",
+      "Hi! Happy Diwali to you & Priya from all of us at Digital Sukoon", "Hello from Kapil & Priya at Digital Sukoon!", "Thanks for having me and Priya on the call yesterday.",
+    ]) {
+      expect(dm(opening, three), opening).toEqual([]);
+      expect(email(opening, "Rahul Mehta", three), opening).toEqual([]);
+    }
+    expect(email("Thanks again Rahul and Priya for your time yesterday.", "Rahul Mehta", three)).toEqual([]);
+    // A mark between the join and the name ends the straight reading: after "& Happy Singh," the
+    // sentence rules stand, and "Rahul sir," ends Rahul's name so the greeting after it is read.
+    for (const opening of ["Hi Drools team & Happy Singh, Priya from your team suggested we write.", "Hi Drools team &, Priya from your team suggested we write.", "Hi Drools Team and, Priya from your team suggested we write."]) {
+      expect(dm(opening, three), opening).toEqual([]);
+      expect(email(opening, "Rahul Mehta", three), opening).toEqual([]);
+    }
+    expect(email("Hi Drools team & Rahul sir, thanks Priya!", "Priya Shah", three)).toEqual([]);
+    expect(email("Hi Drools team & Rahul sir, thanks Priya!", "Neha Rao", three)).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hi Drools Team, Rahul sir, Priya,", "Priya Shah", three)).toEqual([]);
+    // After a name, still read straight on.
+    for (const opening of ["Hi Drools team & Priya loved your reel", "Hi Rahul ji and Priya referred us.", "Dear Mr. Sharma and Priya referred us.", "Hi, good morning Rahul and Priya referred us."]) {
+      expect(dm(opening, ["Priya Shah"]), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+  });
+
+  it("glued titles, initials with a surname, possessives, long names, thanks and sentence openers are read as written", () => {
+    const dm = (opening: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "instagram_dm", body: `${opening}\n\nWe saw your Drools placement on 19 Nov.\n\nKapil` }, { ...ctx(parties), contactNames }).errors.map((e) => e.code);
+    const email = (opening: string, to: string, contactNames: string[]) =>
+      O.lintMessage({ channel: "email", subject: "Your Drools placement", body: `${opening}\n\nWe saw your Drools placement.\n\nKapil` }, { ...ctx(parties), contactNames, recipientContactName: to }).errors.map((e) => e.code);
+    const three = ["Rahul Mehta", "Priya Shah", "Neha Rao"];
+    // A title or an initial written onto the name ("Dr.Priya", "R.K.Singh") is read as if spaced;
+    // initials and a surname are the contact's name ("Mr. A. Sharma" is Amit Sharma).
+    expect(dm("Hi Rahul and Dr.Priya hope you're well", ["Priya Shah"])).toEqual(["DM_GREETS_CONTACT"]);
+    expect(email("Hi Rahul and Dr.Priya hope you're well", "Priya Shah", three)).toEqual([]);
+    expect(email("Good morning all and Ms.Priya for the collab!", "Kavya Iyer", ["Priya Shah", "Kavya Iyer"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    for (const [opening, contact] of [["Hi Ms.Shah,", "Priya Shah"], ["Hi R.K.Singh,", "R. K. Singh"], ["Dear Mr.A.Sharma,", "Amit Sharma"], ["Hi A. Sharma,", "Amit Sharma"], ["Dear R.K.Sharma ji,", "Rahul Kumar Sharma"]]) {
+      expect(dm(opening, [contact]), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    expect(email("Thanks Mr. A. Sharma and Ms. Priya Shah for your time.", "Amit Sharma", ["Amit Sharma", "Priya Shah"])).toEqual([]);
+    expect(email("Dear Mr. A. Sharma,", "Amit Sharma", ["Amit Sharma", "Anil Sharma"])).toEqual([]);
+    // A possessive anywhere in a name is a mention, however many words the name has.
+    expect(dm("Thanks Drools Team and Priya Shah's team for the amazing collab!", three)).toEqual([]);
+    expect(email("Hi Drools Team & Priya Shah's team suggested we write to you.", "Neha Rao", ["Priya Shah", "Neha Rao"])).toEqual([]);
+    expect(email("Hi Drools Team and Rahul Sharma's suggestion: we DM you here.", "Priya Shah", ["Rahul Sharma", "Priya Shah", "Neha Rao"])).toEqual([]);
+    expect(dm("Hi, Rahul Sharma's team!", ["Rahul Sharma"])).toEqual([]);
+    // "Happy to help…", "Hope you're well…" start the sentence: a name it mentions is not greeted, a
+    // name that ends it is ("…well Priya!"), and after "Happy to help" only one set off by a comma.
+    expect(dm("Hi Drools Team & Happy to help with your next launch.", ["Happy Singh"])).toEqual([]);
+    expect(dm("Hi Drools Team & Hope you're well", ["Hope Dsouza"])).toEqual([]);
+    expect(dm("Happy to help, Rahul!", ["Happy Singh"])).toEqual([]);
+    for (const opening of ["Hi hope you and Priya are doing well!", "Hi hope Priya is well", "Hi wishing you and Priya a very happy Diwali", "Happy to help Priya!", "Hello from Kapil and Priya at Digital Sukoon!"]) {
+      expect(dm(opening, three), opening).toEqual([]);
+    }
+    for (const opening of ["Hi hope you're well Priya!", "Hope you're well, Priya", "Hope you're well Priya and Neha!", "Hi Rahul hope you're well Priya!", "Happy to help, Priya!"]) {
+      expect(dm(opening, ["Priya Shah"]), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    expect(dm("Hi Hope, loved your reel", ["Hope Dsouza"])).toEqual(["DM_GREETS_CONTACT"]);
+    expect(dm("Hi Hope and Priya referred us.", ["Hope Dsouza"])).toEqual(["DM_GREETS_CONTACT"]);
+    expect(email("Hi Priya hope you're well", "Hope Dsouza", ["Hope Dsouza", "Priya Shah"])).toEqual(["GREETS_OTHER_CONTACT"]);
+    expect(email("Hi Rahul hope you're well Priya!", "Rahul Mehta", ["Rahul Mehta", "Priya Shah"])).toEqual([]);
+    // A long first name is read whole, so a name joined to it is read too.
+    expect(email("Dear R. K. Singh ji and Priya ji,", "Priya Shah", ["R. K. Singh", "Priya Shah"])).toEqual([]);
+    for (const opening of ["Dear R. K. Singh ji and Priya ji,", "Hi Rahul Kumar Sharma ji & Priya, loved your reel", "Hi Rahul and R. K. Singh ji, loved your reel"]) {
+      expect(dm(opening, ["Priya Shah", "R. K. Singh"]), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    expect(dm("Hi, R. K. Singh ji,", ["R. K. Singh"])).toEqual(["DM_GREETS_CONTACT"]);
+    // "Thanks so much", "Thanks again", "Welcome back" come before the name.
+    for (const opening of ["Thanks so much Rahul!", "Thanks again Rahul", "Welcome back Rahul!", "Hi, thanks so much Rahul!"]) {
+      expect(dm(opening, three), opening).toEqual(["DM_GREETS_CONTACT"]);
+    }
+    expect(dm("Thanks! Again Rahul", three)).toEqual([]);
+    expect(email("Thanks so much Rahul & Priya for the collab!", "Rahul Mehta", three)).toEqual([]);
+    // Without a greeting word, "Rahul & Priya …" is a sentence unless a mark sets the names off.
+    expect(dm("Rahul & Priya referred us to you.", three)).toEqual([]);
+    expect(dm("Rahul & Priya, loved your reel", three)).toEqual(["DM_GREETS_CONTACT"]);
+  });
+
   it("claims: a preposition or a month before a year makes it a date, even with a rate after it", () => {
     for (const t of ["In March 2025 followers grew 2x.", "Loved your IPL 2026 reel views.", "In 2025 views per day doubled across our pages.", "During FY 2025 users grew.", "Since 2024 followers per post have tripled."]) {
       expect(O.claimsIn(t), t).toEqual([]);

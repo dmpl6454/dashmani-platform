@@ -1155,8 +1155,83 @@ function greetingLength(toks: WordTok[], people: ReadonlySet<string>): number {
   if (GREETING_PHRASES.has(`${w[0]} ${w[1]}`)) return 2;
   return 0;
 }
-/** Words that open a self-introduction, not a greeting: "Hi, this is Kapil", "Hi! I'm Kapil", "Hi my name is Kapil". */
-const SELF_INTRO = new Set(["this", "i", "i'm", "im", "it's", "its", "myself", "me", "my", "we", "we're", "our"]);
+/**
+ * Words that open a self-introduction, not a greeting: "Hi, this is Kapil", "Hi! I'm Kapil", "Hi my
+ * name is Kapil", "Hello from Kapil and Priya at Digital Sukoon" (review, 2026-12-04).
+ */
+const SELF_INTRO = new Set(["this", "i", "i'm", "im", "it's", "its", "myself", "me", "my", "we", "we're", "our", "from"]);
+/** After a greeting these start the sentence when a word without a capital follows: "Hope you're well", "Trust you're well". */
+const SENTENCE_OPENERS = new Set(["hope", "hoping", "trust", "wishing"]);
+/**
+ * Does the sentence start at toks[k], so that it is no name: "Happy to help…", "Hope you're well",
+ * "Hope Priya is well" ("Hi Drools Team & Happy to help with your launch" beside a contact called
+ * Happy Singh greets nobody by name; review, 2026-12-04). Not when a mark sets the word off ("Hi
+ * Hope,"), a ji / bhai, a title, an initial or "and" follows it ("Hope ji", "Hope sir,", "Hope and
+ * Priya"), nor before a capitalised word when a contact is called Hope ("Hi Hope Dsouza,"). `people`:
+ * see happyLength.
+ */
+function startsSentence(toks: WordTok[], k: number, people: ReadonlySet<string>): boolean {
+  const t = toks[k];
+  const next = toks[k + 1];
+  if (!t || SAL_MARK.test(t.tail) || !next?.core || NAME_SUFFIX.has(next.core) || HONORIFICS.has(next.core) || isInitials(next.core) || next.core === "and" || next.core === "or") return false;
+  return t.core === "happy" ? HAPPY_NOT_OCCASION.has(next.core) : SENTENCE_OPENERS.has(t.core) && (!next.cap || !people.has(t.core));
+}
+/**
+ * The names that end the sentence a sentence opener at toks[k] starts: "Hi hope you're well Priya!"
+ * and "Hope you're well Priya and Neha!" greet them, while "Hi hope you and Priya are well" only
+ * mentions Priya (review, 2026-12-04). Words written with a capital (or a contact's word, a ji / bhai
+ * after them, a title before them), ended by a mark, a dash or an emoji, or the end of the line,
+ * within the four words a greeting reads; "and" / "&" may join more names (see joinedNames). After
+ * "Happy to help…" a name right after the words is who is helped, so only a comma's count ("Happy to
+ * help, Priya!"). `comma`: where a comma ends the sentence first, within those words ("Hope you're
+ * well, Priya!"): the names set off after it are read as after any comma; -1 when there is none.
+ */
+function vocativeAfter(toks: WordTok[], k: number, people: ReadonlySet<string>): { names: string[]; comma: number; titled: boolean } {
+  const none = { names: [], comma: -1, titled: false };
+  const object = toks[k].core === "happy";
+  let run: string[] = [];
+  let titled = false;
+  const found = (more: string[] = []) => (object || !run.length ? none : { names: [nameKey(run), ...more], comma: -1, titled });
+  for (let j = k + 1; j < toks.length; j++) {
+    const t = toks[j];
+    const join = t.core === "and" || (!t.core && /[&+]/.test(t.tail));
+    if (join && run.length) {
+      // "…well Priya and Neha!": the names joined to it must end the sentence too.
+      const more = joinedNames(toks, j, people);
+      return more.names.length ? found(more.names) : none;
+    }
+    if (!t.core) return found();
+    // A title before the name ("…well Dr. Priya!"): skipped, its period too.
+    if (!run.length && HONORIFICS.has(t.core) && j < k + 4 && !/[,!:;?]/.test(t.tail)) {
+      titled = true;
+      continue;
+    }
+    if (t.cap || people.has(t.core) || (run.length > 0 && NAME_SUFFIX.has(t.core))) {
+      // A name starts within the four words, and is three words at most.
+      if ((!run.length && j > k + 4) || nameLength([...run, t.core]) > 3) return none;
+      run.push(t.core);
+    } else if (j >= k + 4) return none;
+    else {
+      run = [];
+      titled = false;
+    }
+    if (SAL_MARK.test(t.tail) && !(isInitials(t.core) && /^\.+$/.test(t.tail))) {
+      if (run.length) return found();
+      return t.tail.startsWith(",") ? { names: [], comma: j, titled: false } : none;
+    }
+  }
+  return found();
+}
+/** Words between thanks and the name: "Thanks so much Rahul!", "Thank you very much, Rahul", "Thanks again Rahul", "Welcome back Rahul!". */
+const OPENER_FILLERS = [["so", "much"], ["so", "very", "much"], ["very", "much"], ["a", "lot"], ["a", "ton"], ["again"], ["once", "again"], ["back"], ["aboard"], ["onboard"]];
+/** How many filler words follow the thanks that ends at toks[at - 1] (0 when a mark ends it: "Thanks! Again…"). */
+function fillerLength(toks: WordTok[], at: number): number {
+  if (!toks[at - 1] || SAL_MARK.test(toks[at - 1].tail)) return 0;
+  for (const f of OPENER_FILLERS) {
+    if (f.every((w, j) => toks[at + j]?.core === w && (j === f.length - 1 || !SAL_MARK.test(toks[at + j].tail)))) return f.length;
+  }
+  return 0;
+}
 
 interface WordTok {
   /** The word, lowercase, without the marks around it ("singh" for "Singh,"). "" for a dash or an emoji. */
@@ -1172,6 +1247,10 @@ function wordToks(line: string): WordTok[] {
     .slice(0, 300)
     // A phone's curly apostrophe is the same word ("I’m" is "I'm").
     .replace(/[‘’]/g, "'")
+    // A title or an initial written onto the name is a word of its own: "Dr.Priya" is "Dr. Priya",
+    // "A.Sharma" is "A. Sharma", "R.K.Singh" is "R.K. Singh" (review, 2026-12-04).
+    .replace(/(^|[^\p{L}\p{N}])(\p{L}{2,8})\.(?=\p{Lu})/gu, (m, pre: string, w: string) => (HONORIFICS.has(w.toLowerCase()) ? `${pre}${w}. ` : m))
+    .replace(/(\p{Lu})\.(?=\p{Lu}\p{Ll})/gu, "$1. ")
     .replace(/[—–…]/g, " $& ")
     .replace(/([,!;:?])(?=[^\s\d])/g, "$1 ")
     .split(/\s+/)
@@ -1185,6 +1264,19 @@ function wordToks(line: string): WordTok[] {
 }
 /** "r", "r.k", "j.p": initials, which a period does not end. */
 const isInitials = (core: string): boolean => /^[a-z](?:\.[a-z]){0,3}$/.test(core);
+/**
+ * How long a name is, in words: initials together count as one ("R. K. Singh" is two), and a ji /
+ * bhai after a name not at all ("Rahul Kumar Sharma ji" is three). A greeting reads a name of this
+ * length whole however many words it is written in (review, 2026-12-04).
+ */
+function nameLength(words: readonly string[]): number {
+  let n = 0;
+  for (let j = 0; j < words.length; j++) {
+    if (j > 0 && (NAME_SUFFIX.has(words[j]) || (isInitials(words[j]) && isInitials(words[j - 1])))) continue;
+    n++;
+  }
+  return n;
+}
 /** A name's words as compared: initials joined ("R. K. Singh" and "R.K. Singh" are both "rk singh"). */
 function nameKey(words: string[]): string {
   const out: string[] = [];
@@ -1265,14 +1357,19 @@ function nameAt(toks: WordTok[], k: number, capsOnly: boolean, people: ReadonlyS
     if (!t.core || t.core === "and") return { words, at: k, closed: true, titled };
     if (HONORIFICS.has(t.core) && !(words.length === 0 && titleIsName(toks, k, people))) {
       titled = true;
+      // "Rahul sir, thanks Priya!": a mark after a title ends the name, as it does in salutationOf.
+      if (words.length && /[,!:;?]/.test(t.tail)) return { words, at: k, closed: true, titled };
       continue;
     }
+    // "Happy to help…", "Hope you're well": the sentence, not a name.
+    if (!words.length && startsSentence(toks, k, people)) return { words: [], at: k, closed: false, titled };
     // A word without a capital after a name starts a sentence ("Rahul and Priya referred us.",
     // "Rahul & Priya sent us."), unless it is ji / bhai, an initial, "team" … or a contact's name.
     const sentence = words.length > 0 && !t.cap && !NAME_SUFFIX.has(t.core) && !isInitials(t.core) && !GROUP_WORDS.has(t.core) && !people.has(t.core);
     if (sentence && sentenceEnds && firstCap) return { words, at: k, closed: true, titled };
-    // "Priya ji," after a comma: the ji / bhai after a name needs no capital.
-    if ((capsOnly && !t.cap && !(words.length && NAME_SUFFIX.has(t.core))) || words.length === 3 || sentence) return { words: [], at: k, closed: false, titled };
+    // "Priya ji," after a comma: the ji / bhai after a name needs no capital. A name is three words at
+    // most, counted as nameLength counts them ("Priya and R. K. Singh ji," reads R. K. Singh).
+    if ((capsOnly && !t.cap && !(words.length && NAME_SUFFIX.has(t.core))) || nameLength([...words, t.core]) > 3 || sentence) return { words: [], at: k, closed: false, titled };
     if (!words.length) firstCap = t.cap;
     words.push(t.core);
     if (SAL_MARK.test(t.tail) && !(isInitials(t.core) && /^\.+$/.test(t.tail))) return { words, at: k, closed: true, titled };
@@ -1311,9 +1408,11 @@ function joinedNames(toks: WordTok[], from: number, people: ReadonlySet<string>,
     const joined = (!c.core && /[&+]/.test(c.tail)) || c.core === "and";
     const comma = !joined && Boolean(c.core) && c.tail.startsWith(",");
     if (!joined && !comma) break;
-    if (!pending.length) afterComma = comma;
     const rest = toks.slice(at + 1);
     const skip = greetingLength(rest, people) || openerLength(rest.map((t) => t.core));
+    // A mark between the join and the name, on the join itself ("&, Priya …") or after a greeting
+    // in front of the name ("& Happy Singh, Priya from your team …"), makes the name a comma's.
+    if (!pending.length) afterComma = comma || (joined && SAL_MARK.test(c.tail.replace(/[&+]/g, ""))) || (skip > 0 && SAL_MARK.test(toks[at + skip].tail));
     const more = nameAt(toks, at + 1 + skip, comma, people, straight && !afterComma);
     if (!more.words.length || !more.closed || SELF_INTRO.has(more.words[0])) {
       pending = [];
@@ -1376,6 +1475,7 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
   const toks = line.slice(s);
   const g = greetingLength(toks, people);
   let opener = g ? 0 : openerLength(toks.map((t) => t.core));
+  if (opener) opener += fillerLength(toks, opener);
   let i = g || opener;
   const greeted = i > 0;
   let marked = greeted && SAL_MARK.test(toks[i - 1].tail);
@@ -1394,21 +1494,57 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
     const o2 = g2 ? 0 : openerLength(rest.map((t) => t.core));
     if (!(g2 || o2)) break;
     i += g2 || o2;
+    if (o2) i += fillerLength(toks, i);
     marked = SAL_MARK.test(toks[i - 1].tail);
     opener = o2;
   }
   const words: string[] = [];
   let titled = false;
   let cut = false;
-  for (; i < toks.length && words.length < 4; i++) {
+  // Every word read so far could be part of a name (written with a capital, an initial, ji / bhai,
+  // "team" … or a contact's word). Only then is a name joined by "and" / "&" read straight on: "Hi
+  // Rahul hope you and Priya are well", "Thanks to you and Priya" and "Hello from Kapil & Priya" greet
+  // nobody after the "and" (review, 2026-12-03).
+  let nameLike = true;
+  // Names that end the sentence a sentence opener starts (see vocativeAfter).
+  let late: string[] = [];
+  // How much has been read: a name counts as nameLength counts it ("Dear R. K. Singh ji and Priya ji,"
+  // reaches Priya), anything else word by word.
+  const size = () => (nameLike ? nameLength(words) : words.length);
+  for (; i < toks.length && size() < 4; i++) {
     const t = toks[i];
     if (!t.core) {
       if (words.length) {
+        // Without a greeting word, "&" sets the name off only when a name set off itself follows
+        // ("Rahul & Priya, loved your reel"): "Rahul & Priya referred us." is a sentence, as "Rahul and
+        // Priya referred us." is (review, 2026-12-04).
+        if (!greeted && /[&+]/.test(t.tail) && !SAL_MARK.test(t.tail)) {
+          const ahead = nameAt(toks, i + 1, false, people);
+          if (!(ahead.words.length && ahead.closed && !SELF_INTRO.has(ahead.words[0]))) {
+            words.push("and");
+            nameLike = false;
+            continue;
+          }
+        }
         cut = true;
         break;
       }
       marked = true;
       continue;
+    }
+    // "Happy to help…", "Hope you're well": the sentence starts, and only a name that ends it follows
+    // (see vocativeAfter). A carried-on greeting after a set-off name keeps it: "Hi, Rahul hope you're well".
+    if (startsSentence(toks, i, people) && (!words.length || (greeted && !marked))) {
+      const after = vocativeAfter(toks, i, people);
+      if (after.names.length) late = after.names;
+      else if (after.comma >= 0) {
+        // "Hope you're well, Priya!": the names set off after the comma, as after any comma.
+        const more = joinedNames(toks, after.comma, people);
+        late = more.names;
+        titled ||= more.titled;
+      }
+      titled ||= after.titled;
+      break;
     }
     // A title, wherever it is ("Dear Mr. Mehta and Ms. Shah"): "Dear Sir," ends the greeting; the period of "Mr." does not.
     if (HONORIFICS.has(t.core) && !(words.length === 0 && titleIsName(toks, i, people))) {
@@ -1427,13 +1563,14 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
     // name written with a capital joins up to the sentence: "Hi R. K. Singh and Priya referred us."
     // greets Priya, as "Hi Rahul and Priya referred us." does (review, 2026-12-03).
     if (t.core === "and" && words.length) {
-      const ahead = nameAt(toks, i + 1, false, people, greeted && !marked);
+      const ahead = nameAt(toks, i + 1, false, people, greeted && !marked && nameLike && !SAL_MARK.test(t.tail));
       if (ahead.words.length && ahead.closed && !SELF_INTRO.has(ahead.words[0])) {
         cut = true;
         break;
       }
     }
     words.push(t.core);
+    if (!(t.cap || isInitials(t.core) || NAME_SUFFIX.has(t.core) || GROUP_WORDS.has(t.core) || people.has(t.core))) nameLike = false;
     // A period after an initial ("R.") is not the end of the name; any other mark is.
     if (SAL_MARK.test(t.tail) && !(isInitials(t.core) && /^\.+$/.test(t.tail))) {
       cut = true;
@@ -1441,7 +1578,7 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
     }
   }
   // Set off: ended by a mark, a dash, an emoji or "and", or by the end of the line.
-  const setOff = (cut || i >= toks.length) && words.length <= 3;
+  const setOff = (cut || i >= toks.length) && size() <= 3;
   let named: string[] = [];
   let atStart = true;
   if (greeted && !marked) {
@@ -1456,16 +1593,17 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
     if (NAME_SUFFIX.has(words[k] ?? "")) k++;
     if (words.length > k && GREETING_GOES_ON.has(words[k])) named = words.slice(0, k);
   }
+  if (!named.length && late.length) return { groups: late.map((text) => ({ text, atStart: true })), titled };
   if (!named.length || SELF_INTRO.has(named[0])) return none;
   // "Kapil here", "Kapil Sharma here from …", "Kapil this side": the sender, not the reader.
   const here = named.indexOf("here");
   if (here >= 1 && here <= 2 && (here === named.length - 1 || named[here + 1] === "from")) return none;
   if (named[1] === "this" && named[2] === "side") return none;
-  const groups: Greeted[] = [{ text: nameKey(named), atStart }];
+  const groups: Greeted[] = [{ text: nameKey(named), atStart }, ...late.map((text) => ({ text, atStart: true }))];
   // More names joined by "&", "and" or a comma ("Hi Rahul & Priya,", "Hi Rahul, Priya,"): see joinedNames.
   if (cut) {
     // Straight after the greeting word, no mark between ("Hi Rahul & Priya …"): see joinedNames.
-    const more = joinedNames(toks, i, people, greeted && !marked);
+    const more = joinedNames(toks, i, people, greeted && !marked && nameLike);
     titled ||= more.titled;
     for (const text of more.names) groups.push({ text, atStart: true });
   }
@@ -1477,7 +1615,10 @@ function salutationOf(body: string, people: ReadonlySet<string>): Salutation {
  * the name ("Rahul", "Rahul ji", "Rahul-ji"): "Rahul's team" and "Rahul's suggestion:" mention Rahul,
  * they don't greet him (review, 2026-12-03).
  */
-const greetsName = (g: Greeted, n: string): boolean => (g.atStart ? g.text === n || g.text.startsWith(`${n} `) || g.text.startsWith(`${n}-`) : containsWord(g.text, n));
+const greetsName = (g: Greeted, n: string): boolean =>
+  g.atStart ? !POSSESSIVE.test(g.text) && (g.text === n || g.text.startsWith(`${n} `) || g.text.startsWith(`${n}-`)) : containsWord(g.text, n);
+/** A possessive anywhere in a name makes it a mention: "Priya Shah's team", "Rahul Sharma's suggestion:" (review, 2026-12-04). */
+const POSSESSIVE = /'s(?: |$)/;
 
 /** A name's words, lowercase, without titles ("Shree Saini" keeps "shree": see SOFT_TITLES). */
 const nameWords = (full: string): string[] => {
@@ -1499,7 +1640,11 @@ function greetedNames(full: string, titled: boolean, recipientName: string): str
   // Compared with the recipient's name as a name too: "A. R. Rahman" is "ar rahman", so a creator
   // greeted by their own name in a DM to their account is not one of their contacts (review, 2026-12-03).
   const recipientKey = recipientName ? nameKey(wordToks(recipientName).map((t) => t.core).filter(Boolean)) : "";
-  return [first, titled ? last : ""].filter((n) => n.length >= 3 && !(recipientName && (containsWord(recipientName, n) || containsWord(recipientKey, n))));
+  // Initials and the surname: "Mr. A. Sharma" is Amit Sharma, "R. K. Sharma" and "R. Sharma" are
+  // Rahul Kumar Sharma (review, 2026-12-04).
+  const given = last ? words.slice(0, -1) : [];
+  const initials = given.length && !given.some(isInitials) ? [nameKey([...given.map((w) => w[0]), last]), nameKey([given[0][0], last])] : [];
+  return [first, titled ? last : "", ...initials].filter((n) => n.length >= 3 && !(recipientName && (containsWord(recipientName, n) || containsWord(recipientKey, n))));
 }
 
 /** Does a text name this party: its name (by the same rule the checks use) or its @handle? */

@@ -103,7 +103,16 @@ A message may state only what a person has confirmed.
   starts a sentence ("Hi Drools Team, Rahul and Priya referred us." greets nobody by name). A name
   joined by "and" or "&" straight after a greeting word is greeted up to that sentence, however
   long the first name is ("Hi R. K. Singh and Priya referred us." greets both, as "Hi Rahul and
-  Priya referred us." does). A
+  Priya referred us." does), as long as every word before the join could be a name ("Hi Rahul hope
+  you and Priya are well" and "Thanks to you and Priya" greet nobody after it) and no mark stands
+  between the join and the name. A name is read whole however it is written: "R. K. Singh ji" is
+  two words, "Dr.Priya" is "Dr. Priya", and initials with a surname are the contact ("Mr. A.
+  Sharma" is Amit Sharma); a possessive anywhere in it is a mention ("Priya Shah's team"). "Hope
+  you're well", "Happy to help", "Trust…" and "Wishing…" start the sentence: a name it mentions is
+  not greeted ("Hi hope you and Priya are well"), a name that ends it is ("Hi hope you're well
+  Priya!", "Hope you're well, Priya"), and after "Happy to help" only one set off by a comma.
+  "Thanks so much Rahul!", "Thanks again Rahul" and "Welcome back Rahul!" greet Rahul; "Rahul &
+  Priya referred us to you." and "Hello from Kapil and Priya" greet nobody. A
   contact called Happy is told from "Happy Diwali" by the party's own contact names. A festival
   whose second word is a fixed part of it greets nobody ("Happy Durga Puja!", "Happy Christmas
   Eve!" beside a contact called Puja or Eve); "Happy Navratri Utsav!" may greet a contact called

@@ -1004,6 +1004,27 @@ router.post("/admin/auto-teams/create", authenticate, requirePermission("teams",
 
 // ===== Assigned Devices =====
 
+/** Optional text field from the device form: trimmed, "" → null, undefined → undefined (left as is on edit). */
+function deviceText(v: unknown): string | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  const s = String(v).trim();
+  return s ? s.slice(0, 120) : null;
+}
+
+/** The detail fields from HR's device sheet (model number, IMEIs, storage) plus serial / tag / notes. */
+function deviceDetails(body: any) {
+  return {
+    serialNumber: deviceText(body.serialNumber),
+    assetTag: deviceText(body.assetTag),
+    modelNumber: deviceText(body.modelNumber),
+    imei1: deviceText(body.imei1),
+    imei2: deviceText(body.imei2),
+    storage: deviceText(body.storage),
+    notes: body.notes === undefined ? undefined : (String(body.notes ?? "").trim() || null),
+  };
+}
+
 router.get("/admin/devices", authenticate, requirePermission("employees", "view"), requireAdminOrHrRole, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { employeeId, type } = req.query as { employeeId?: string; type?: string };
@@ -1037,10 +1058,8 @@ router.post("/admin/devices", authenticate, requirePermission("employees", "edit
         type: req.body.type,
         brand: req.body.brand,
         model: req.body.model,
-        serialNumber: req.body.serialNumber,
-        assetTag: req.body.assetTag,
         condition: req.body.condition || "Good",
-        notes: req.body.notes,
+        ...deviceDetails(req.body),
       },
       include: { employee: { select: { id: true, name: true } } },
     });
@@ -1056,16 +1075,21 @@ router.post("/admin/devices", authenticate, requirePermission("employees", "edit
 
 router.put("/admin/devices/:id", authenticate, requirePermission("employees", "edit"), async (req: Request, res: Response, next: NextFunction) => {
   try {
+    // Reassigning a device to another employee: the employee must exist (else a FK error became a 500).
+    const employeeId = typeof req.body.employeeId === "string" && req.body.employeeId ? req.body.employeeId : undefined;
+    if (employeeId) {
+      const exists = await prisma.user.findUnique({ where: { id: employeeId }, select: { id: true } });
+      if (!exists) return next(new AppError(400, "EMPLOYEE_NOT_FOUND", "That employee could not be found."));
+    }
     const device = await prisma.assignedDevice.update({
       where: { id: req.params.id },
       data: {
+        employeeId,
         type: req.body.type,
         brand: req.body.brand,
         model: req.body.model,
-        serialNumber: req.body.serialNumber,
-        assetTag: req.body.assetTag,
         condition: req.body.condition,
-        notes: req.body.notes,
+        ...deviceDetails(req.body),
       },
     });
     return success(res, device);

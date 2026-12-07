@@ -1273,6 +1273,13 @@ model AssignedDevice {
   model        String
   serialNumber String?    @map("serial_number")
   assetTag     String?    @map("asset_tag")
+  /// Manufacturer part number, e.g. "MLPH3HN/A" (from HR's Employee Device Information sheet).
+  modelNumber  String?    @map("model_number")
+  /// Phones only. Two slots for dual-SIM / eSIM handsets.
+  imei1        String?    @map("imei_1")
+  imei2        String?    @map("imei_2")
+  /// Free text as written on the box, e.g. "256 GB", "1 TB".
+  storage      String?
   condition    String     @default("Good")
   notes        String?    @db.Text
   assignedAt   DateTime   @default(now()) @map("assigned_at")

@@ -41,12 +41,17 @@ function Icon({ d, className = "h-4 w-4" }: { d: string; className?: string }) {
   );
 }
 
-const BLANK = { employeeId: "", type: "LAPTOP", brand: "", model: "", serialNumber: "", assetTag: "", condition: "Good", notes: "" };
+const BLANK = {
+  employeeId: "", type: "LAPTOP", brand: "", model: "", serialNumber: "", assetTag: "",
+  modelNumber: "", imei1: "", imei2: "", storage: "", condition: "Good", notes: "",
+};
+// Phones and tablets carry IMEI numbers; other devices don't, so the fields are hidden for them.
+const HAS_IMEI = new Set(["PHONE", "TABLET"]);
 const LABEL = "flex flex-col gap-[7px] text-[10.5px] text-ds-t3 font-semibold tracking-[.1em] uppercase min-w-0";
 const FIELD =
   "h-[42px] w-full px-3 rounded-[10px] border border-ds-line2 bg-ds-inset text-ds-text text-[16px] sm:text-[13px] tracking-normal normal-case font-normal outline-none focus:border-ds-gold placeholder:text-ds-t4 [color-scheme:dark] min-w-0";
 const GRID =
-  "grid gap-x-3 items-center [grid-template-columns:minmax(180px,22fr)_minmax(140px,18fr)_minmax(130px,16fr)_minmax(76px,9fr)_minmax(92px,11fr)_minmax(110px,12fr)_128px]";
+  "grid gap-x-3 items-center [grid-template-columns:minmax(180px,22fr)_minmax(140px,17fr)_minmax(200px,20fr)_minmax(76px,9fr)_minmax(92px,11fr)_minmax(110px,12fr)_128px]";
 const ROUND_BTN = "h-9 w-9 rounded-full border border-ds-line2 text-ds-t2 grid place-items-center shrink-0 transition-colors";
 
 export default function DevicesPage() {
@@ -65,11 +70,22 @@ export default function DevicesPage() {
   const [confirm, setConfirm] = useState<{ kind: "return" | "delete"; device: any } | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [search, setSearch] = useState("");
 
+  // Search across the employee, the device and every identifier HR looks devices up by.
+  const q = search.trim().toLowerCase();
+  const compact = (s: string) => s.replace(/\s+/g, "");
+  const matches = (d: any) => {
+    if (!q) return true;
+    const hay = [d.employee?.name, d.brand, d.model, d.modelNumber, d.serialNumber, d.assetTag, d.imei1, d.imei2, d.storage]
+      .filter(Boolean).join(" ").toLowerCase();
+    // IMEIs are written with spaces ("35 694228 699760 9"); match them with or without.
+    return hay.includes(q) || compact(hay).includes(compact(q));
+  };
   const filteredDevices = devices.filter((d: any) => {
-    if (filter === "active") return !d.returnedAt;
-    if (filter === "returned") return !!d.returnedAt;
-    return true;
+    if (filter === "active" && d.returnedAt) return false;
+    if (filter === "returned" && !d.returnedAt) return false;
+    return matches(d);
   });
 
   const activeCount = devices.filter((d: any) => !d.returnedAt).length;
@@ -133,6 +149,10 @@ export default function DevicesPage() {
       model: device.model,
       serialNumber: device.serialNumber || "",
       assetTag: device.assetTag || "",
+      modelNumber: device.modelNumber || "",
+      imei1: device.imei1 || "",
+      imei2: device.imei2 || "",
+      storage: device.storage || "",
       condition: device.condition || "Good",
       notes: device.notes || "",
     });
@@ -143,7 +163,14 @@ export default function DevicesPage() {
 
   // Brand is title-cased; the model is shown exactly as entered ("iPad Air (M2)", "WH-1000XM5").
   const deviceName = (d: any) => `${toTitleCase(d.brand)} ${d.model ?? ""}`.trim();
+  const showImei = HAS_IMEI.has(form.type) || !!form.imei1 || !!form.imei2;
+  // /employees leaves out deleted (left) employees. When editing a device still on one of them,
+  // keep that person in the list so the form can save without silently reassigning the device.
   const editingDevice = editingId ? devices.find((d) => d.id === editingId) : null;
+  const employeeOptions =
+    editingDevice?.employee && !employees.some((e: any) => e.id === editingDevice.employeeId)
+      ? [...employees, { ...editingDevice.employee, id: editingDevice.employeeId, email: "no longer active", __left: true }]
+      : employees;
 
   const stats = [
     { label: "Active Devices", value: activeCount, color: "var(--hx-00D7A0)", d: DICON.OTHER },
@@ -211,6 +238,14 @@ export default function DevicesPage() {
             );
           })}
         </div>
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search name, model, serial, IMEI…"
+          aria-label="Search devices"
+          className={`${FIELD} !h-[46px] !rounded-full !px-[18px] flex-[1_1_240px] max-w-[360px]`}
+        />
         {loaded && (
           <span className="ml-auto text-[12px] text-ds-t3 whitespace-nowrap">
             {filteredDevices.length} {filteredDevices.length === 1 ? "device" : "devices"}
@@ -228,9 +263,9 @@ export default function DevicesPage() {
       {/* Devices List */}
       <section className="mt-[18px] rounded-[16px] border border-[color:var(--hx-2A4658)] bg-ds-card overflow-hidden shadow-[0_12px_32px_rgba(0,0,0,.35)]">
         <div className="overflow-x-auto">
-          <div className="min-w-[960px]">
+          <div className="min-w-[1020px]">
             <div className={`${GRID} h-[52px] px-5 bg-ds-inset border-b border-ds-line2 text-[10.5px] font-semibold tracking-[.08em] uppercase text-ds-t3 whitespace-nowrap`}>
-              <span>Device</span><span>Employee</span><span>Serial / Tag</span><span>Condition</span><span>Assigned</span><span>Status</span>
+              <span>Device</span><span>Employee</span><span>Serial / IMEI</span><span>Condition</span><span>Assigned</span><span>Status</span>
               <span className="text-right">Actions</span>
             </div>
             {isLoading && !data ? (
@@ -265,7 +300,9 @@ export default function DevicesPage() {
                       </span>
                       <span className="flex flex-col gap-0.5 min-w-0 leading-[1.25]">
                         <span className="text-[14.5px] font-semibold text-ds-text truncate" title={deviceName(device)}>{deviceName(device)}</span>
-                        <span className="text-[11px] font-semibold tracking-[.08em] text-ds-t3">{device.type}</span>
+                        <span className="text-[11px] font-semibold tracking-[.08em] text-ds-t3 truncate">
+                          {[device.type, device.storage, device.modelNumber].filter(Boolean).join(" · ")}
+                        </span>
                       </span>
                     </span>
                     <span className="flex flex-col gap-0.5 min-w-0 leading-[1.25]">
@@ -287,7 +324,13 @@ export default function DevicesPage() {
                       {device.assetTag && (
                         <span className="truncate"><span className="text-ds-t3">Tag</span> <span className="font-mono text-ds-t5">{device.assetTag}</span></span>
                       )}
-                      {!device.serialNumber && !device.assetTag && <span className="text-[color:var(--hx-4A6275)]">—</span>}
+                      {device.imei1 && (
+                        <span className="truncate"><span className="text-ds-t3">IMEI</span> <span className="font-mono text-ds-t5">{device.imei1}</span></span>
+                      )}
+                      {device.imei2 && (
+                        <span className="truncate"><span className="text-ds-t3">IMEI 2</span> <span className="font-mono text-ds-t5">{device.imei2}</span></span>
+                      )}
+                      {!device.serialNumber && !device.assetTag && !device.imei1 && !device.imei2 && <span className="text-[color:var(--hx-4A6275)]">—</span>}
                     </span>
                     <span>
                       <span className="inline-flex items-center h-[26px] px-[11px] rounded-full text-[11.5px] font-semibold whitespace-nowrap" style={{ background: rgba(cc, 0.12), color: cc }}>
@@ -345,19 +388,13 @@ export default function DevicesPage() {
                     <X className="h-4 w-4" />
                   </button>
                 </div>
-                {editingId ? (
-                  <div className="text-[12.5px] text-ds-t2">
-                    Assigned to <b className="text-ds-text font-semibold">{editingDevice?.employee ? toTitleCase(editingDevice.employee.name) : "—"}</b>
-                  </div>
-                ) : (
-                  <label className={LABEL}>
-                    <span>Employee<span className="text-ds-gold ml-[3px]">*</span></span>
-                    <select value={form.employeeId} onChange={(e) => setForm({ ...form, employeeId: e.target.value })} required className={`${FIELD} cursor-pointer`}>
-                      <option value="" className="bg-ds-card">Select Employee</option>
-                      {employees.map((emp: any) => <option key={emp.id} value={emp.id} className="bg-ds-card">{emp.name} — {emp.email}</option>)}
-                    </select>
-                  </label>
-                )}
+                <label className={LABEL}>
+                  <span>{editingId ? "Assigned to" : "Employee"}<span className="text-ds-gold ml-[3px]">*</span></span>
+                  <select value={form.employeeId} onChange={(e) => setForm({ ...form, employeeId: e.target.value })} required className={`${FIELD} cursor-pointer`}>
+                    <option value="" className="bg-ds-card">Select Employee</option>
+                    {employeeOptions.map((emp: any) => <option key={emp.id} value={emp.id} className="bg-ds-card">{emp.name} — {emp.email}</option>)}
+                  </select>
+                </label>
                 <div className="grid grid-cols-2 gap-3">
                   <label className={LABEL}>
                     <span>Type</span>
@@ -380,6 +417,17 @@ export default function DevicesPage() {
                     <input type="text" placeholder='e.g., MacBook Pro 14"' value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} required className={FIELD} />
                   </label>
                   <label className={LABEL}>
+                    <span>Model Number</span>
+                    <input type="text" placeholder="e.g., MLPH3HN/A" value={form.modelNumber} onChange={(e) => setForm({ ...form, modelNumber: e.target.value })} className={FIELD} />
+                  </label>
+                  <label className={LABEL}>
+                    <span>Storage</span>
+                    <input type="text" placeholder="e.g., 256 GB" list="device-storage-options" value={form.storage} onChange={(e) => setForm({ ...form, storage: e.target.value })} className={FIELD} />
+                    <datalist id="device-storage-options">
+                      {["64 GB", "128 GB", "256 GB", "512 GB", "1 TB", "2 TB"].map((s) => <option key={s} value={s} />)}
+                    </datalist>
+                  </label>
+                  <label className={LABEL}>
                     <span>Serial Number</span>
                     <input type="text" placeholder="Optional" value={form.serialNumber} onChange={(e) => setForm({ ...form, serialNumber: e.target.value })} className={FIELD} />
                   </label>
@@ -387,6 +435,18 @@ export default function DevicesPage() {
                     <span>Asset Tag</span>
                     <input type="text" placeholder="Optional" value={form.assetTag} onChange={(e) => setForm({ ...form, assetTag: e.target.value })} className={FIELD} />
                   </label>
+                  {showImei && (
+                    <>
+                      <label className={LABEL}>
+                        <span>IMEI Number</span>
+                        <input type="text" inputMode="numeric" placeholder="Optional" value={form.imei1} onChange={(e) => setForm({ ...form, imei1: e.target.value })} className={FIELD} />
+                      </label>
+                      <label className={LABEL}>
+                        <span>IMEI Number 2</span>
+                        <input type="text" inputMode="numeric" placeholder="Optional" value={form.imei2} onChange={(e) => setForm({ ...form, imei2: e.target.value })} className={FIELD} />
+                      </label>
+                    </>
+                  )}
                 </div>
                 <label className={LABEL}>
                   <span>Notes</span>

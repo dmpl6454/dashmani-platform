@@ -71,6 +71,8 @@ export default function DevicesPage() {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [search, setSearch] = useState("");
+  // The device whose full details are open (clicking a device in the list opens them).
+  const [detail, setDetail] = useState<any | null>(null);
 
   // Search across the employee, the device and every identifier HR looks devices up by.
   const q = search.trim().toLowerCase();
@@ -108,15 +110,16 @@ export default function DevicesPage() {
   const loaded = !!data;
 
   useEffect(() => {
-    if (!showForm && !confirm) return;
+    if (!showForm && !confirm && !detail) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (confirm && !busy) setConfirm(null);
       else if (showForm && !saving) setShowForm(false);
+      else if (detail) setDetail(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showForm, confirm, busy, saving]);
+  }, [showForm, confirm, detail, busy, saving]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -313,7 +316,6 @@ export default function DevicesPage() {
                           <Link href={`/employees/${group.employee.id}`} className="font-semibold text-[color:var(--hx-E3E8EE)] truncate hover:text-ds-gold">
                             {toTitleCase(group.employee.name)}
                           </Link>
-                          <span className="text-[11.5px] text-ds-t3">ID: {group.employee.id.slice(0, 8)}</span>
                           {n > 1 && (
                             <span className="mt-1 self-start inline-flex items-center h-[22px] px-2.5 rounded-full bg-[rgba(233,189,98,.1)] border border-[rgba(233,189,98,.28)] text-ds-gold text-[11px] font-semibold whitespace-nowrap">
                               {n} devices
@@ -332,29 +334,40 @@ export default function DevicesPage() {
                 return (
                   <Fragment key={device.id}>
                     {i > 0 && <span aria-hidden="true" className="h-px bg-[color:var(--hx-132430)]" style={{ gridColumn: "2 / -1" }} />}
-                    <span className={`flex items-center gap-3 min-w-0 min-h-[56px] ${dim}`}>
+                    <button
+                      type="button"
+                      onClick={() => setDetail(device)}
+                      title="View device details"
+                      className={`group/dev flex items-center gap-3 min-w-0 min-h-[56px] text-left rounded-[10px] -mx-1.5 px-1.5 py-1 hover:bg-[color:var(--hx-0F1E2A)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-ds-gold ${dim}`}
+                    >
                       <span className="h-10 w-10 rounded-[11px] bg-[rgba(233,189,98,.1)] border border-[rgba(233,189,98,.28)] text-ds-gold grid place-items-center shrink-0">
                         <Icon d={DICON[device.type] ?? DICON.OTHER} className="h-[18px] w-[18px]" />
                       </span>
                       <span className="flex flex-col gap-0.5 min-w-0 leading-[1.25]">
-                        <span className="text-[14.5px] font-semibold text-ds-text truncate" title={deviceName(device)}>{deviceName(device)}</span>
-                        <span className="text-[11px] font-semibold tracking-[.08em] text-ds-t3 truncate">
-                          {[device.type, device.storage, device.modelNumber].filter(Boolean).join(" · ")}
+                        <span className="text-[14.5px] font-semibold text-ds-text break-words group-hover/dev:text-ds-gold">{deviceName(device)}</span>
+                        <span className="text-[11px] font-semibold tracking-[.08em] text-ds-t3">
+                          {[TYPE_LABEL[device.type] ?? device.type, device.storage].filter(Boolean).join(" · ")}
                         </span>
+                        {/* Model numbers are shown in full (they used to be cut off at the column edge). */}
+                        {device.modelNumber && (
+                          <span className="text-[11.5px] text-ds-t3 break-all">
+                            Model <span className="font-mono text-ds-t5">{device.modelNumber}</span>
+                          </span>
+                        )}
                       </span>
-                    </span>
+                    </button>
                     <span className={`flex flex-col gap-[3px] min-w-0 leading-[1.25] text-[12px] text-ds-t2 ${dim}`}>
                       {device.serialNumber && (
-                        <span className="truncate"><span className="text-ds-t3">S/N</span> <span className="font-mono text-ds-t5">{device.serialNumber}</span></span>
+                        <span className="break-all"><span className="text-ds-t3">S/N</span> <span className="font-mono text-ds-t5">{device.serialNumber}</span></span>
                       )}
                       {device.assetTag && (
-                        <span className="truncate"><span className="text-ds-t3">Tag</span> <span className="font-mono text-ds-t5">{device.assetTag}</span></span>
+                        <span className="break-all"><span className="text-ds-t3">Tag</span> <span className="font-mono text-ds-t5">{device.assetTag}</span></span>
                       )}
                       {device.imei1 && (
-                        <span className="truncate"><span className="text-ds-t3">IMEI</span> <span className="font-mono text-ds-t5">{device.imei1}</span></span>
+                        <span className="break-all"><span className="text-ds-t3">IMEI</span> <span className="font-mono text-ds-t5">{device.imei1}</span></span>
                       )}
                       {device.imei2 && (
-                        <span className="truncate"><span className="text-ds-t3">IMEI 2</span> <span className="font-mono text-ds-t5">{device.imei2}</span></span>
+                        <span className="break-all"><span className="text-ds-t3">IMEI 2</span> <span className="font-mono text-ds-t5">{device.imei2}</span></span>
                       )}
                       {!device.serialNumber && !device.assetTag && !device.imei1 && !device.imei2 && <span className="text-[color:var(--hx-4A6275)]">—</span>}
                     </span>
@@ -497,6 +510,119 @@ export default function DevicesPage() {
           </div>
         </ModalPortal>
       )}
+
+      {/* Device details */}
+      {detail && (() => {
+        const d = detail;
+        const returned = !!d.returnedAt;
+        const sc = returned ? "var(--hx-738395)" : "var(--hx-00D7A0)";
+        const cc = COND_COLOR[d.condition] ?? "var(--hx-A7B3C2)";
+        const rows: { label: string; value?: string | null; mono?: boolean }[] = [
+          { label: "Type", value: TYPE_LABEL[d.type] ?? d.type },
+          { label: "Brand", value: d.brand ? toTitleCase(d.brand) : null },
+          { label: "Model", value: d.model },
+          { label: "Model Number", value: d.modelNumber, mono: true },
+          { label: "Storage", value: d.storage },
+          { label: "Serial Number", value: d.serialNumber, mono: true },
+          { label: "Asset Tag", value: d.assetTag, mono: true },
+          ...(HAS_IMEI.has(d.type) || d.imei1 || d.imei2
+            ? [
+                { label: "IMEI Number", value: d.imei1, mono: true },
+                { label: "IMEI Number 2", value: d.imei2, mono: true },
+              ]
+            : []),
+          { label: "Assigned On", value: d.assignedAt ? fdY(d.assignedAt) : null },
+          ...(returned ? [{ label: "Returned On", value: fdY(d.returnedAt) }] : []),
+        ];
+        return (
+          <ModalPortal>
+            <div className="ds-root contents">
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[rgba(2,6,10,.7)]" onClick={() => setDetail(null)}>
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`${deviceName(d)} details`}
+                  className="relative w-full max-w-[520px] max-h-full overflow-y-auto bg-ds-card border border-ds-line2 rounded-[16px] p-6 shadow-[0_20px_50px_rgba(0,0,0,.6)]"
+                >
+                  <span aria-hidden="true" className="absolute left-0 right-0 top-0 h-px bg-[linear-gradient(90deg,transparent,var(--hx-E9BD62)_30%,var(--hx-E9BD62)_70%,transparent)]" />
+                  <div className="flex items-start gap-3">
+                    <span className="h-11 w-11 rounded-[12px] bg-[rgba(233,189,98,.1)] border border-[rgba(233,189,98,.28)] text-ds-gold grid place-items-center shrink-0">
+                      <Icon d={DICON[d.type] ?? DICON.OTHER} className="h-5 w-5" />
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[17px] font-semibold text-ds-text break-words leading-tight">{deviceName(d)}</div>
+                      <div className="mt-1.5 flex items-center gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5 h-[24px] px-2.5 rounded-full border text-[11.5px] font-semibold" style={{ background: rgba(sc, 0.1), borderColor: rgba(sc, 0.3), color: sc }}>
+                          <i className="h-[5px] w-[5px] rounded-full" style={{ background: sc }} />
+                          {returned ? "Returned" : "Active"}
+                        </span>
+                        <span className="inline-flex items-center h-[24px] px-2.5 rounded-full text-[11.5px] font-semibold" style={{ background: rgba(cc, 0.12), color: cc }}>
+                          {d.condition || "—"}
+                        </span>
+                      </div>
+                    </div>
+                    <button type="button" onClick={() => setDetail(null)} aria-label="Close" className="text-ds-t3 hover:text-ds-text shrink-0">
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="mt-5 px-4 py-3 rounded-[12px] bg-ds-inset border border-ds-line2">
+                    <div className="text-[10.5px] font-semibold tracking-[.1em] uppercase text-ds-t3">Assigned to</div>
+                    {d.employee ? (
+                      <div className="mt-1 min-w-0">
+                        <Link href={`/employees/${d.employee.id}`} className="text-[14px] font-semibold text-ds-text hover:text-ds-gold break-words">
+                          {toTitleCase(d.employee.name)}
+                        </Link>
+                        {d.employee.email && <div className="text-[12px] text-ds-t3 break-all">{d.employee.email}</div>}
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-[13px] text-ds-t3">—</div>
+                    )}
+                  </div>
+
+                  <dl className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3.5">
+                    {rows.map((r) => (
+                      <div key={r.label} className="min-w-0">
+                        <dt className="text-[10.5px] font-semibold tracking-[.1em] uppercase text-ds-t3">{r.label}</dt>
+                        <dd className={`mt-1 text-[13.5px] break-all ${r.value ? "text-ds-text" : "text-[color:var(--hx-4A6275)]"} ${r.mono && r.value ? "font-mono" : ""}`}>
+                          {r.value || "—"}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+
+                  {d.notes && (
+                    <div className="mt-4">
+                      <div className="text-[10.5px] font-semibold tracking-[.1em] uppercase text-ds-t3">Notes</div>
+                      <p className="mt-1 text-[13px] text-ds-t2 whitespace-pre-wrap break-words">{d.notes}</p>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 mt-6">
+                    {!returned && (
+                      <button
+                        type="button"
+                        onClick={() => { setDetail(null); setActionError(""); setConfirm({ kind: "return", device: d }); }}
+                        className="h-10 px-[18px] rounded-full border border-ds-line2 text-ds-t2 text-[13px] font-semibold hover:text-ds-text"
+                      >
+                        Mark Returned
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => { setDetail(null); startEdit(d); }}
+                      className="h-10 px-5 rounded-full bg-ds-gold text-[color:var(--hx-060D14)] text-[13px] font-bold hover:bg-[color:var(--hx-F4D58C)]"
+                    >
+                      Edit Device
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </ModalPortal>
+        );
+      })()}
 
       {/* Return / delete confirmation */}
       {confirm && (() => {

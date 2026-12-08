@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import useSWR from "swr";
 import { Plus, X, RotateCcw, Trash2, Pencil } from "lucide-react";
@@ -51,7 +51,7 @@ const LABEL = "flex flex-col gap-[7px] text-[10.5px] text-ds-t3 font-semibold tr
 const FIELD =
   "h-[42px] w-full px-3 rounded-[10px] border border-ds-line2 bg-ds-inset text-ds-text text-[16px] sm:text-[13px] tracking-normal normal-case font-normal outline-none focus:border-ds-gold placeholder:text-ds-t4 [color-scheme:dark] min-w-0";
 const GRID =
-  "grid gap-x-3 items-center [grid-template-columns:minmax(180px,22fr)_minmax(140px,17fr)_minmax(200px,20fr)_minmax(76px,9fr)_minmax(92px,11fr)_minmax(110px,12fr)_128px]";
+  "grid gap-x-3 items-center [grid-template-columns:minmax(150px,16fr)_minmax(180px,22fr)_minmax(200px,20fr)_minmax(76px,9fr)_minmax(92px,11fr)_minmax(110px,12fr)_128px]";
 const ROUND_BTN = "h-9 w-9 rounded-full border border-ds-line2 text-ds-t2 grid place-items-center shrink-0 transition-colors";
 
 export default function DevicesPage() {
@@ -87,6 +87,20 @@ export default function DevicesPage() {
     if (filter === "returned" && !d.returnedAt) return false;
     return matches(d);
   });
+  // One block per employee: someone with two devices is listed once, with both devices beside
+  // their name. Groups keep the API's order (the first device of each person decides it).
+  const groups: { key: string; employee: any; devices: any[] }[] = [];
+  const groupIndex = new Map<string, number>();
+  for (const d of filteredDevices) {
+    const key = d.employeeId || "none";
+    let i = groupIndex.get(key);
+    if (i === undefined) {
+      i = groups.length;
+      groupIndex.set(key, i);
+      groups.push({ key, employee: d.employee, devices: [] });
+    }
+    groups[i].devices.push(d);
+  }
 
   const activeCount = devices.filter((d: any) => !d.returnedAt).length;
   const laptopCount = devices.filter((d: any) => d.type === "LAPTOP" && !d.returnedAt).length;
@@ -248,7 +262,7 @@ export default function DevicesPage() {
         />
         {loaded && (
           <span className="ml-auto text-[12px] text-ds-t3 whitespace-nowrap">
-            {filteredDevices.length} {filteredDevices.length === 1 ? "device" : "devices"}
+            {filteredDevices.length} {filteredDevices.length === 1 ? "device" : "devices"} · {groups.length} {groups.length === 1 ? "person" : "people"}
           </span>
         )}
       </section>
@@ -265,7 +279,7 @@ export default function DevicesPage() {
         <div className="overflow-x-auto">
           <div className="min-w-[1020px]">
             <div className={`${GRID} h-[52px] px-5 bg-ds-inset border-b border-ds-line2 text-[10.5px] font-semibold tracking-[.08em] uppercase text-ds-t3 whitespace-nowrap`}>
-              <span>Device</span><span>Employee</span><span>Serial / IMEI</span><span>Condition</span><span>Assigned</span><span>Status</span>
+              <span>Employee</span><span>Device</span><span>Serial / IMEI</span><span>Condition</span><span>Assigned</span><span>Status</span>
               <span className="text-right">Actions</span>
             </div>
             {isLoading && !data ? (
@@ -285,16 +299,40 @@ export default function DevicesPage() {
                 No devices found
               </div>
             ) : (
-              filteredDevices.map((device: any) => {
+              groups.map((group) => {
+                const n = group.devices.length;
+                return (
+                  <div
+                    key={group.key}
+                    className={`${GRID} gap-y-3 py-3 px-5 border-b border-[color:var(--hx-132430)] last:border-b-0 text-[13.5px] tabular-nums hover:bg-[color:var(--hx-0A1620)] transition-colors`}
+                  >
+                    {/* The employee cell spans every device row and the dividers between them. */}
+                    <span className="flex flex-col gap-0.5 min-w-0 leading-[1.25] self-start pt-2.5" style={{ gridRow: `span ${2 * n - 1}` }}>
+                      {group.employee ? (
+                        <>
+                          <Link href={`/employees/${group.employee.id}`} className="font-semibold text-[color:var(--hx-E3E8EE)] truncate hover:text-ds-gold">
+                            {toTitleCase(group.employee.name)}
+                          </Link>
+                          <span className="text-[11.5px] text-ds-t3">ID: {group.employee.id.slice(0, 8)}</span>
+                          {n > 1 && (
+                            <span className="mt-1 self-start inline-flex items-center h-[22px] px-2.5 rounded-full bg-[rgba(233,189,98,.1)] border border-[rgba(233,189,98,.28)] text-ds-gold text-[11px] font-semibold whitespace-nowrap">
+                              {n} devices
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-[color:var(--hx-4A6275)]">—</span>
+                      )}
+                    </span>
+                    {group.devices.map((device: any, i: number) => {
                 const cc = COND_COLOR[device.condition] ?? "var(--hx-A7B3C2)";
                 const returned = !!device.returnedAt;
                 const sc = returned ? "var(--hx-738395)" : "var(--hx-00D7A0)";
+                const dim = returned ? "opacity-[.78]" : "";
                 return (
-                  <div
-                    key={device.id}
-                    className={`${GRID} min-h-[80px] py-3 px-5 border-b border-[color:var(--hx-132430)] last:border-b-0 text-[13.5px] tabular-nums hover:bg-[color:var(--hx-0A1620)] transition-colors ${returned ? "opacity-[.78]" : ""}`}
-                  >
-                    <span className="flex items-center gap-3 min-w-0">
+                  <Fragment key={device.id}>
+                    {i > 0 && <span aria-hidden="true" className="h-px bg-[color:var(--hx-132430)]" style={{ gridColumn: "2 / -1" }} />}
+                    <span className={`flex items-center gap-3 min-w-0 min-h-[56px] ${dim}`}>
                       <span className="h-10 w-10 rounded-[11px] bg-[rgba(233,189,98,.1)] border border-[rgba(233,189,98,.28)] text-ds-gold grid place-items-center shrink-0">
                         <Icon d={DICON[device.type] ?? DICON.OTHER} className="h-[18px] w-[18px]" />
                       </span>
@@ -305,19 +343,7 @@ export default function DevicesPage() {
                         </span>
                       </span>
                     </span>
-                    <span className="flex flex-col gap-0.5 min-w-0 leading-[1.25]">
-                      {device.employee ? (
-                        <>
-                          <Link href={`/employees/${device.employee.id}`} className="font-semibold text-[color:var(--hx-E3E8EE)] truncate hover:text-ds-gold">
-                            {toTitleCase(device.employee.name)}
-                          </Link>
-                          <span className="text-[11.5px] text-ds-t3">ID: {device.employee.id.slice(0, 8)}</span>
-                        </>
-                      ) : (
-                        <span className="text-[color:var(--hx-4A6275)]">—</span>
-                      )}
-                    </span>
-                    <span className="flex flex-col gap-[3px] min-w-0 leading-[1.25] text-[12px] text-ds-t2">
+                    <span className={`flex flex-col gap-[3px] min-w-0 leading-[1.25] text-[12px] text-ds-t2 ${dim}`}>
                       {device.serialNumber && (
                         <span className="truncate"><span className="text-ds-t3">S/N</span> <span className="font-mono text-ds-t5">{device.serialNumber}</span></span>
                       )}
@@ -332,13 +358,13 @@ export default function DevicesPage() {
                       )}
                       {!device.serialNumber && !device.assetTag && !device.imei1 && !device.imei2 && <span className="text-[color:var(--hx-4A6275)]">—</span>}
                     </span>
-                    <span>
+                    <span className={dim}>
                       <span className="inline-flex items-center h-[26px] px-[11px] rounded-full text-[11.5px] font-semibold whitespace-nowrap" style={{ background: rgba(cc, 0.12), color: cc }}>
                         {device.condition || "—"}
                       </span>
                     </span>
-                    <span className="text-ds-t5 whitespace-nowrap">{device.assignedAt ? fdY(device.assignedAt) : "—"}</span>
-                    <span>
+                    <span className={`text-ds-t5 whitespace-nowrap ${dim}`}>{device.assignedAt ? fdY(device.assignedAt) : "—"}</span>
+                    <span className={dim}>
                       <span
                         className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[12px] font-semibold whitespace-nowrap"
                         style={{ background: rgba(sc, 0.1), borderColor: rgba(sc, 0.3), color: sc }}
@@ -360,6 +386,9 @@ export default function DevicesPage() {
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </span>
+                  </Fragment>
+                );
+                    })}
                   </div>
                 );
               })

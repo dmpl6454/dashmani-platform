@@ -282,6 +282,10 @@ export function useMetaChannels(params?: {
          *  null in today mode. Prefer this over dataThrough for any "through <date>"
          *  copy — dataThrough is the boundary INSTANT, whose date is a day late. */
         dataThroughDay?: string | null;
+        /** Range mode only: the oldest / newest stored day of daily history across these
+         *  channels, whatever the range — null when there is none at all. Lets the page
+         *  explain an empty range instead of showing a table of dashes. */
+        history?: { firstDay: string; lastDay: string } | null;
         /** Live windows only: dataThroughDay per platform — Facebook's last closed Pacific
          *  day, Instagram's last closed UTC day (they differ ~7 hours a day). Null for a
          *  platform with no healthy row and in today mode; absent in range mode. */

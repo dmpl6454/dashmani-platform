@@ -261,3 +261,20 @@ export function shiftDay(day: string, days: number): string {
 export function coveredDayOf(periodEnd: Date): string {
   return shiftDay(periodEnd.toISOString().slice(0, 10), -1);
 }
+
+/**
+ * The first and last stored day of daily history across the given assets, or null when
+ * none of them has a single stored day. One aggregate over the (asset_id, date) unique
+ * index — the Account Growth page uses it to explain an empty range ("history here starts
+ * on 1 Mar 2025") rather than leaving a year like 2024 as a table of dashes.
+ */
+export async function getHistoryStart(assetIds: string[]): Promise<{ firstDay: string; lastDay: string } | null> {
+  if (assetIds.length === 0) return null;
+  const agg = await prisma.metaAssetDaily.aggregate({
+    where: { assetId: { in: assetIds } },
+    _min: { date: true },
+    _max: { date: true },
+  });
+  if (!agg._min.date || !agg._max.date) return null;
+  return { firstDay: agg._min.date.toISOString().slice(0, 10), lastDay: agg._max.date.toISOString().slice(0, 10) };
+}

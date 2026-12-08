@@ -24,6 +24,11 @@ import {
   fmtMetric, fmtMoney, fmtWatchTime, useMetaDemographics, CHANNEL_WINDOWS, windowSuffix, type MetaChannel, type MetaConnection, type ChannelWindowKey,
 } from "@/lib/hooks/use-meta";
 import { FollowerTrend } from "./_follower-trend";
+// ⚠️ By path, never the @dashmani/shared barrel (scripts/ci/guards.sh, no-shared-barrel-growth).
+import {
+  checkRange, currentAndPreviousMonth, lastCompletedDay, lastTwelveMonths, monthRange,
+  presetYears, rangeLabel, yearRange, type DayRange,
+} from "@dashmani/shared/src/growth/periods";
 
 /** Per-browser preference for masking revenue while presenting. */
 const REVENUE_HIDDEN_KEY = "meta-growth:hide-revenue";
@@ -390,32 +395,17 @@ function SortTh({ label, colKey, sort, onSort, align = "right", pad = "px-2", ti
   );
 }
 
-const isoDayUTC = (d: Date) => d.toISOString().slice(0, 10);
-const yesterdayIso = () => isoDayUTC(new Date(Date.now() - 86_400_000));
+/** A selected span. `kind` says which control picked it, so exactly that control lights up. */
+type SelectedRange = DayRange & { kind: "month" | "year" | "last12" | "custom" };
 
-/**
- * A calendar month as an inclusive [start, end] range, capped at yesterday —
- * daily history only exists for COMPLETED days, and a range that includes today
- * would count a day that is still accumulating. Returns null for a month with
- * no completed days yet (i.e. "this month" on the 1st).
- */
-function monthRange(ym: string): { start: string; end: string; label: string } | null {
-  if (!/^\d{4}-\d{2}$/.test(ym)) return null;
-  const [y, m] = ym.split("-").map(Number);
-  const start = `${ym}-01`;
-  const lastDay = isoDayUTC(new Date(Date.UTC(y, m, 0)));
-  const yday = yesterdayIso();
-  if (start > yday) return null;
-  const end = lastDay < yday ? lastDay : yday;
-  const label = new Date(`${start}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", year: "numeric", timeZone: "UTC" })
-    + (end < lastDay ? " (to date)" : "");
-  return { start, end, label };
-}
-
+/** Day-key label with the year printed whenever it is not obvious (see rangeLabel). */
 function customLabel(start: string, end: string): string {
-  const f = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
-  return `${f(start)} – ${f(end)}`;
+  return rangeLabel(start, end, new Date());
 }
+
+/** One day key, always with its year: "1 Mar 2025". */
+const fullDay = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 export function MetaPanel() {
   const { data: conns, isLoading: connLoading, mutate: mutateConns } = useMetaConnections();
@@ -425,7 +415,7 @@ export function MetaPanel() {
   const [tableSort, setTableSort] = useState<{ key: ColKey; dir: "asc" | "desc" }>({ key: "followers", dir: "desc" });
   const [q, setQ] = useState("");
   // Custom range / calendar month. null = the native window pills drive the view.
-  const [range, setRange] = useState<{ start: string; end: string; label: string } | null>(null);
+  const [range, setRange] = useState<SelectedRange | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
@@ -525,6 +515,29 @@ export function MetaPanel() {
       return next;
     });
   };
+
+  // ── Period selection ────────────────────────────────────────────────────
+  // Read once per render: every preset and the picker's limit come from the same instant.
+  const now = new Date();
+  // ⚠️ THE CUSTOM PICKER'S LIMIT IS THE LAST COMPLETED IST DAY — NEVER ch.dataThroughDay.
+  // It used to be `ch?.dataThroughDay ?? yesterday`, but in range mode the server's
+  // dataThroughDay is "the newest stored day INSIDE THE RANGE YOU ALREADY PICKED". So once
+  // any month or custom range was applied, both date pickers capped at that range's end:
+  // after "Last month" no December day could be chosen, after 1 Nov – 31 Jan nothing past
+  // 31 Jan. The server still clamps an end Meta has not closed and says so (clampedTo).
+  const maxDay = lastCompletedDay(now);
+  const customCheck = checkRange(customStart, customEnd, maxDay);
+  const pickRange = (r: SelectedRange) => { setCustomOpen(false); setRange(r); };
+  const toggleCustom = () => {
+    // Opening the picker starts from what is on screen, so "2025, but from March" is one edit.
+    if (!customOpen && range) { setCustomStart(range.start); setCustomEnd(range.end); }
+    setCustomOpen((v) => !v);
+  };
+  const pillClass = (active: boolean) =>
+    `h-[30px] inline-flex items-center gap-1.5 text-[11.5px] font-semibold whitespace-nowrap rounded-full px-[13px] border transition-colors ${
+      active
+        ? "bg-ds-blue text-white border-ds-blue"
+        : "border-ds-line2 bg-ds-card text-ds-t2 hover:text-ds-text hover:border-ds-line4"}`;
 
   const { data: ch, mutate: mutateCh } = useMetaChannels({
     platform: platform === "all" ? undefined : platform,
@@ -913,48 +926,82 @@ export function MetaPanel() {
                 history (reach excepted — see the footer). Native pills stay live
                 Meta windows; these two families deliberately coexist. */}
             {(["this", "last"] as const).map((which) => {
-              const now = new Date();
-              const ym = which === "this"
-                ? `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`
-                : isoDayUTC(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))).slice(0, 7);
-              const r = monthRange(ym);
+              const months = currentAndPreviousMonth(now);
+              const r = monthRange(which === "this" ? months.thisMonth : months.lastMonth, now);
               if (!r) return null; // "This month" on the 1st: no completed days yet
-              const active = range?.start === r.start && range?.end === r.end;
+              const active = range?.kind === "month" && range.start === r.start && range.end === r.end;
               return (
                 <button
                   key={which}
-                  onClick={() => { setCustomOpen(false); setRange(r); }}
+                  onClick={() => pickRange({ ...r, kind: "month" })}
                   aria-pressed={active}
-                  className={`h-[30px] inline-flex items-center gap-1.5 text-[11.5px] font-semibold whitespace-nowrap rounded-full px-[13px] border transition-colors ${
-                    active
-                      ? "bg-ds-blue text-white border-ds-blue"
-                      : "border-ds-line2 bg-ds-card text-ds-t2 hover:text-ds-text hover:border-ds-line4"}`}
+                  className={pillClass(active)}
                 >
                   {which === "this" ? "This month" : "Last month"}
+                </button>
+              );
+            })}
+            {/* Owner request 2026-12-08: a year at a glance. "Last year" is the ROLLING
+                twelve months ending on the last completed day (its tooltip names the exact
+                dates — it is not calendar last year, which has its own pill); the calendar
+                years run 1 Jan – 31 Dec, the current one "to date". Same exact-sum range
+                mode as a month — a year with no stored history explains itself below. */}
+            {(() => {
+              const r = lastTwelveMonths(now);
+              const active = range?.kind === "last12" && range.start === r.start && range.end === r.end;
+              return (
+                <button
+                  onClick={() => pickRange({ ...r, kind: "last12" })}
+                  aria-pressed={active}
+                  title={`Rolling 12 months: ${r.label}`}
+                  className={pillClass(active)}
+                >
+                  Last year
+                </button>
+              );
+            })()}
+            {presetYears(now).map((y) => {
+              const r = yearRange(y, now);
+              if (!r) return null; // 1 Jan: the new year has no completed day yet
+              const active = range?.kind === "year" && range.start === r.start && range.end === r.end;
+              return (
+                <button
+                  key={y}
+                  onClick={() => pickRange({ ...r, kind: "year" })}
+                  aria-pressed={active}
+                  title={r.label.endsWith("(to date)") ? `1 Jan – ${fullDay(r.end)} (to date)` : `1 Jan – 31 Dec ${y}`}
+                  className={pillClass(active)}
+                >
+                  {y}
                 </button>
               );
             })}
             <input
               type="month"
               value={monthPick}
-              max={yesterdayIso().slice(0, 7)}
+              max={maxDay.slice(0, 7)}
               onChange={(e) => {
                 setMonthPick(e.target.value);
-                const r = monthRange(e.target.value);
-                if (r) { setCustomOpen(false); setRange(r); }
+                const r = monthRange(e.target.value, new Date());
+                if (r) pickRange({ ...r, kind: "month" });
               }}
               title="Pick any calendar month"
+              aria-label="Pick any calendar month"
               className="h-[30px] text-[11.5px] border border-ds-line2 rounded-full px-2.5 bg-ds-card text-ds-t2 [color-scheme:dark]"
             />
             <button
-              onClick={() => setCustomOpen((v) => !v)}
+              onClick={toggleCustom}
               aria-expanded={customOpen}
-              className={`h-[30px] inline-flex items-center gap-1.5 text-[11.5px] font-semibold whitespace-nowrap rounded-full px-[13px] border transition-colors ${
-                customOpen
-                  ? "border-ds-blue text-ds-gold"
-                  : "border-ds-line2 bg-ds-card text-ds-t2 hover:text-ds-text hover:border-ds-line4"}`}
+              aria-pressed={range?.kind === "custom"}
+              title={range?.kind === "custom" ? `Custom range: ${range.label}` : "Pick any start and end date"}
+              className={range?.kind === "custom" && !customOpen
+                ? pillClass(true)
+                : `h-[30px] inline-flex items-center gap-1.5 text-[11.5px] font-semibold whitespace-nowrap rounded-full px-[13px] border transition-colors ${
+                  customOpen
+                    ? "border-ds-blue text-ds-gold"
+                    : "border-ds-line2 bg-ds-card text-ds-t2 hover:text-ds-text hover:border-ds-line4"}`}
             >
-              Custom…
+              {range?.kind === "custom" ? range.label : "Custom…"}
             </button>
           </div>
           <span className="hidden sm:block h-5 w-px bg-ds-line2 mx-1.5" />
@@ -1028,29 +1075,40 @@ export function MetaPanel() {
 
       {live.length > 0 && customOpen && (
         <div className="px-5 py-2 border-b border-[color:var(--hx-101E29)] flex flex-wrap items-center gap-2 text-[11px]">
-          <span className="text-ds-t2">From</span>
-          {/* `max` is the last day the estate is complete through when the server has
-              said so, falling back to the clock's yesterday before the first payload —
-              picking an unclosed day only earns a partial day averaged into the total. */}
-          <input type="date" value={customStart} max={ch?.dataThroughDay ?? yesterdayIso()}
+          {/* Both pickers allow any completed day (maxDay — see its comment). They are NOT
+              chained to each other: a start capped at the current end made "move the whole
+              range later" impossible from the start field. A reversed pair is caught by
+              checkRange and explained beside Apply instead. */}
+          <label htmlFor="growth-custom-start" className="text-ds-t2">From</label>
+          <input id="growth-custom-start" type="date" value={customStart} max={maxDay}
             onChange={(e) => setCustomStart(e.target.value)}
-            className="border border-ds-line2 rounded-[8px] px-2 py-1" />
-          <span className="text-ds-t2">to</span>
-          <input type="date" value={customEnd} max={ch?.dataThroughDay ?? yesterdayIso()}
+            aria-invalid={!!customStart && !!customEnd && !customCheck.ok}
+            aria-describedby="growth-custom-hint"
+            className="border border-ds-line2 rounded-[8px] px-2 py-1 bg-ds-card text-ds-text [color-scheme:dark]" />
+          <label htmlFor="growth-custom-end" className="text-ds-t2">to</label>
+          <input id="growth-custom-end" type="date" value={customEnd} max={maxDay}
             onChange={(e) => setCustomEnd(e.target.value)}
-            className="border border-ds-line2 rounded-[8px] px-2 py-1" />
+            aria-invalid={!!customStart && !!customEnd && !customCheck.ok}
+            aria-describedby="growth-custom-hint"
+            className="border border-ds-line2 rounded-[8px] px-2 py-1 bg-ds-card text-ds-text [color-scheme:dark]" />
           <button
-            disabled={!customStart || !customEnd || customStart > customEnd}
+            disabled={!customCheck.ok}
             onClick={() => {
-              setRange({ start: customStart, end: customEnd, label: customLabel(customStart, customEnd) });
-              setCustomOpen(false);
+              if (!customCheck.ok) return;
+              pickRange({ start: customCheck.start, end: customCheck.end, label: customLabel(customCheck.start, customCheck.end), kind: "custom" });
             }}
             className="rounded-full px-3 py-1 bg-ds-blue text-white disabled:opacity-40"
           >
             Apply
           </button>
-          <span className="text-[10px] text-ds-t3">
-            completed days only — history reaches back as far as each channel&apos;s stored daily data
+          {/* Say WHY Apply is off instead of a silently dead button — a half-typed year
+              (0002…) or a reversed pair used to leave no clue. Empty fields need no message. */}
+          <span id="growth-custom-hint" role="status" className={`text-[10px] ${!customCheck.ok && customCheck.reason !== "missing" ? "text-[color:var(--hx-FBBF24)]" : "text-ds-t3"}`}>
+            {!customCheck.ok && customCheck.reason !== "missing"
+              ? customCheck.message
+              : customCheck.ok
+                ? `${customCheck.days} day${customCheck.days === 1 ? "" : "s"} · completed days only, up to ${customLabel(maxDay, maxDay)}`
+                : `Completed days only, up to ${customLabel(maxDay, maxDay)} — history reaches back as far as each channel's stored daily data`}
           </span>
         </div>
       )}
@@ -1073,15 +1131,28 @@ export function MetaPanel() {
         </div>
       )}
 
+      {/* ⚠️ A range with NO stored day on any channel (2024 on an estate whose history
+          starts in 2025, say) is a fact to state, not a table of dashes to puzzle over. It
+          names where history does start, so the reader knows which years can be shown.
+          Keyed on the server's own coverage (coveredDays), never on a figure being 0. */}
+      {live.length > 0 && isRangeMode && allChannels.length > 0 && allChannels.every((c) => (c.coveredDays ?? 0) === 0) && (
+        <div role="status" className="mx-5 my-3 rounded-[10px] border border-ds-line2 bg-ds-card px-4 py-3 text-[12px] text-ds-t2 leading-snug">
+          <div className="font-semibold text-ds-text">No stored history for {sfx}</div>
+          {ch?.history
+            ? <>Daily history for these channels runs from {fullDay(ch.history.firstDay)} to {fullDay(ch.history.lastDay)} — pick a period inside it. Meta lets us backfill about two years of Facebook history and 90 days of Instagram, so older periods cannot be filled in.</>
+            : <>None of these channels has any stored daily history yet. It builds up from each channel&apos;s first sync (Meta lets us backfill about two years of Facebook and 90 days of Instagram).</>}
+        </div>
+      )}
+
       {live.length > 0 && isRangeMode && (
         <div className="px-5 py-2 border-b border-[color:var(--hx-101E29)] text-[10px] text-ds-t2 leading-snug">
           Exact sums of stored daily history for <strong className="font-medium">{sfx}</strong>
-          {throughDay && <> · data through {throughDay}</>}.
+          {throughDay && <> · data through {throughDay}</>}.{" "}
           {/* ⚠️ Disclose a clamp rather than silently summing fewer days than were asked
               for. The server shortens a range whose end Meta has not closed yet — the
               measured 7.2% understatement — and echoes the day it stopped at. */}
           {ch?.range?.clampedTo && (
-            <> <span className="text-[color:var(--hx-FBBF24)]">Range shortened to {customLabel(ch.range.clampedTo, ch.range.clampedTo).split(" – ")[0]}</span> — Meta has not published a complete day after that, so the unclosed day is left out instead of being counted as a full one.</>
+            <> <span className="text-[color:var(--hx-FBBF24)]">Range shortened to {customLabel(ch.range.clampedTo, ch.range.clampedTo).split(" – ")[0]}</span> — Meta has not published a complete day after that, so the unclosed day is left out instead of being counted as a full one.{" "}</>
           )}
           Reach shows a dash here: it counts unique people, days cannot be added without
           double-counting, and Meta publishes no unique-people figure for a custom span.

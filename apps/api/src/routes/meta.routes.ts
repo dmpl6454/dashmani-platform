@@ -19,7 +19,8 @@ import { metaOauthConfigured, metaOauthMissingEnv, metaTuning } from "../service
 import { discoverConnectionAssets } from "../services/meta-oauth/meta-discovery.service";
 import { runMetaPostsSync } from "../services/meta-oauth/meta-posts.service";
 import { runMetaChannelSync, resolveContestedOwners, resolveDuplicateAssetIds, CHANNEL_WINDOWS, type ChannelWindow } from "../services/meta-oauth/meta-channels.service";
-import { getRangeTotals, getRangeFollowerDeltas, previousRange, rangeDayCount, coveredDayOf, shiftDay, resolveClosedEnd } from "../services/meta-oauth/meta-range.service";
+import { getRangeTotals, getRangeFollowerDeltas, previousRange, rangeDayCount, coveredDayOf, shiftDay, resolveClosedEnd, getHistoryStart } from "../services/meta-oauth/meta-range.service";
+import { checkRange, MAX_RANGE_DAYS } from "@dashmani/shared/src/growth/periods";
 import { scrubSecrets } from "../utils/token-crypto";
 
 const router = Router();
@@ -461,17 +462,21 @@ router.get(
     const qStart = typeof req.query.start === "string" ? req.query.start : "";
     const qEnd = typeof req.query.end === "string" ? req.query.end : "";
     const isRange = qStart !== "" || qEnd !== "";
-    const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
     if (isRange) {
-      const todayIso = new Date().toISOString().slice(0, 10);
-      const bad =
-        !ISO_DAY.test(qStart) || !ISO_DAY.test(qEnd) ||
-        Number.isNaN(Date.parse(`${qStart}T00:00:00Z`)) || Number.isNaN(Date.parse(`${qEnd}T00:00:00Z`)) ||
-        qStart > qEnd || qEnd > todayIso || rangeDayCount(qStart, qEnd) > 731;
-      if (bad) {
+      // ⚠️ checkRange is the SAME check the portal's custom picker runs (packages/shared
+      // growth/periods.ts). It round-trips each date: "2026-02-31" used to pass a regex +
+      // NaN check, roll over to 3 March, and come back labelled 31 Feb. The latest end is
+      // the UTC today — the IST "yesterday" the portal caps at is never later than that —
+      // and resolveClosedEnd below shortens it to the last day Meta has closed.
+      const check = checkRange(qStart, qEnd, new Date().toISOString().slice(0, 10));
+      if (!check.ok) {
         return res.status(400).json({
           success: false,
-          error: { code: "BAD_RANGE", message: "start/end must be YYYY-MM-DD, start <= end <= today, span <= 731 days" },
+          error: {
+            code: "BAD_RANGE",
+            reason: check.reason,
+            message: `start/end must be real YYYY-MM-DD dates, start <= end <= today, span <= ${MAX_RANGE_DAYS} days — ${check.message}`,
+          },
         });
       }
     }
@@ -571,10 +576,11 @@ router.get(
       const effStart = qStart > effEnd ? effEnd : qStart;
       const span = rangeDayCount(effStart, effEnd);
       const prev = previousRange(effStart, effEnd);
-      const [sums, prevSums, fDeltas] = await Promise.all([
+      const [sums, prevSums, fDeltas, historyStart] = await Promise.all([
         getRangeTotals(effStart, effEnd),
         getRangeTotals(prev.start, prev.end),
         getRangeFollowerDeltas(effStart, effEnd),
+        getHistoryStart(rows.map((r) => r.id)),
       ]);
 
       const totals = { followers: 0, views: 0, engagements: 0, reach: 0, earningsCents: 0 };
@@ -650,6 +656,13 @@ router.get(
           dataThrough: dataThrough ? `${dataThrough}T00:00:00.000Z` : null,
           /** Last calendar day the sums are complete through (already a day key here). */
           dataThroughDay: dataThrough,
+          /**
+           * The oldest and newest stored day of daily history across the channels on this
+           * page, whatever the range. Lets the portal say "history here starts on 1 Mar
+           * 2025" when a whole year (2024, say) has no data, instead of a table of dashes.
+           * ⚠️ ADDITIVE, range mode only. Null when no channel has any stored day.
+           */
+          history: historyStart,
           dayStarts: null,
           items: rows.map((r) => {
             const t = sums.get(r.id);

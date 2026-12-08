@@ -25,6 +25,10 @@ import useSWR from "swr";
 import { apiFetch } from "@/lib/api";
 import { fmtMetric, type ChannelWindowKey } from "@/lib/hooks/use-meta";
 import { dateToIST } from "@dashmani/shared/src/utils/date";
+import { addDays, daysInRange } from "@dashmani/shared/src/growth/periods";
+
+/** The longest span /admin/overview will chart (MAX_RANGE_DAYS in overview.service.ts). */
+const TREND_MAX_DAYS = 366;
 
 type Audience = {
   days: number;
@@ -41,7 +45,21 @@ const DAY = 86_400_000;
 const isoDay = (d: Date) => dateToIST(d);
 
 function query(win: ChannelWindowKey, range: { start: string; end: string; label?: string } | null): { qs: string; label: string; note: string | null } {
-  if (range) return { qs: `days=30&start=${range.start}&end=${range.end}`, label: range.label ?? "selected range", note: null };
+  if (range) {
+    // ⚠️ /admin/overview serves at most TREND_MAX_DAYS (its MAX_RANGE_DAYS) and silently
+    // IGNORES a longer pair — it then answered with the default 30 days, drawn under this
+    // range's label. A longer custom range (the Meta board accepts two years) draws its
+    // final TREND_MAX_DAYS instead, and the caption says so.
+    if (daysInRange(range.start, range.end) > TREND_MAX_DAYS) {
+      const start = addDays(range.end, -(TREND_MAX_DAYS - 1));
+      return {
+        qs: `days=30&start=${start}&end=${range.end}`,
+        label: range.label ?? "selected range",
+        note: `The line covers at most a year, so it shows the last ${TREND_MAX_DAYS} days of this range.`,
+      };
+    }
+    return { qs: `days=30&start=${range.start}&end=${range.end}`, label: range.label ?? "selected range", note: null };
+  }
   if (win === "days_28") {
     const end = isoDay(new Date(Date.now() - DAY));
     const start = isoDay(new Date(Date.now() - 28 * DAY));

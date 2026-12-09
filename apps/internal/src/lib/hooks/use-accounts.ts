@@ -6,13 +6,29 @@ export function useAccounts(params?: { platformId?: string; status?: string; sea
   if (params?.platformId) query.set("platformId", params.platformId);
   if (params?.status) query.set("status", params.status);
   if (params?.search) query.set("search", params.search);
-  // Backend caps `limit` at 500 (apps/api/src/utils/pagination.ts). Prod has ~451
-  // accounts, so 500 returns the whole list in one request — no silent truncation.
-  // If the account count ever exceeds 500, the page surfaces a "narrow your search"
-  // warning off `meta.has_more`, and this should move to cursor pagination.
+  // Backend caps `limit` at 500 per page (apps/api/src/utils/pagination.ts). Prod passed
+  // 500 accounts on 2026-12-09 (522), and the page silently lost the oldest 22 — they
+  // could not be found or assigned. So follow the cursor until the server says there is
+  // no more, and hand back one combined list.
   query.set("limit", "500");
 
-  return useSWR(`/accounts?${query.toString()}`, (url) => apiFetch(url));
+  return useSWR(`/accounts?${query.toString()}`, fetchAllAccounts);
+}
+
+const MAX_ACCOUNT_PAGES = 20; // 10,000 accounts; a safety stop, never expected to be reached
+
+async function fetchAllAccounts(url: string) {
+  const all: any[] = [];
+  let cursor: string | undefined;
+  let hasMore = false;
+  for (let page = 0; page < MAX_ACCOUNT_PAGES; page++) {
+    const res: any = await apiFetch(cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url);
+    all.push(...(res?.data ?? []));
+    hasMore = res?.meta?.has_more === true;
+    cursor = res?.meta?.cursor;
+    if (!hasMore || !cursor) break;
+  }
+  return { success: true, data: all, meta: { has_more: hasMore && !!cursor } };
 }
 
 export function useAccount(id: string) {

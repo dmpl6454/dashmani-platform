@@ -276,6 +276,19 @@ function AssignModal({
       })
     : employees;
 
+  // The account picker is a search box too: with 500+ accounts a plain <select> was
+  // impossible to scroll through. Matches handle, display name, platform and client.
+  const [accSearch, setAccSearch] = useState("");
+  const [accOpen, setAccOpen] = useState(false);
+  const accountLabel = (a: any) =>
+    `${a.displayName || a.handle} (@${String(a.handle).replace(/^@/, "")})${a.platform?.name ? ` · ${a.platform.name}` : ""}`;
+  const accQ = accSearch.trim().toLowerCase().replace(/^@/, "");
+  const filteredAccounts = accQ
+    ? accounts.filter((a: any) =>
+        [a.handle, a.displayName, a.platform?.name, a.clientName]
+          .some((v) => String(v ?? "").toLowerCase().includes(accQ)))
+    : accounts;
+
   async function handleAssign() {
     if (!selectedEmployee || !selectedAccount) return;
     setSubmitting(true);
@@ -370,22 +383,44 @@ function AssignModal({
           <label className={`${labelCls} mt-3.5`}>
             Social Account
             <span className="relative">
-              <select
-                value={selectedAccount}
-                onChange={(e) => setSelectedAccount(e.target.value)}
-                className={`${inputCls} appearance-none pr-8 tracking-normal normal-case font-normal`}
-              >
-                <option value="">Select an account</option>
-                {accounts.map((a: any) => {
-                  const already = assignedAccountIds.has(a.id);
-                  return (
-                    <option key={a.id} value={a.id} disabled={already}>
-                      {a.platform?.name ? `[${a.platform.name}] ` : ""}{a.handle}{a.displayName ? ` — ${a.displayName}` : ""}{already ? " (already assigned)" : ""}
-                    </option>
-                  );
-                })}
-              </select>
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-ds-t3 pointer-events-none" />
+              <input
+                type="text"
+                value={accOpen ? accSearch : (selectedAccountData ? accountLabel(selectedAccountData) : accSearch)}
+                onChange={(e) => { setAccSearch(e.target.value); setAccOpen(true); if (selectedAccount) setSelectedAccount(""); }}
+                onFocus={() => { setAccOpen(true); setAccSearch(""); }}
+                onBlur={() => setTimeout(() => setAccOpen(false), 150)}
+                placeholder="Type a handle, name or platform…"
+                className={`${inputCls} pl-9 pr-8 tracking-normal normal-case font-normal`}
+                autoComplete="off"
+              />
               <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-ds-t3 pointer-events-none" />
+              {accOpen && (
+                <span className="absolute z-10 left-0 right-0 top-[42px] block max-h-60 overflow-y-auto rounded-[6px] border border-ds-line2 bg-ds-inset shadow-[0_12px_30px_rgba(0,0,0,.5)] tracking-normal normal-case font-normal">
+                  {filteredAccounts.length === 0 ? (
+                    <span className="block px-3 py-2.5 text-[12px] text-ds-t3">No accounts match &quot;{accSearch}&quot;</span>
+                  ) : (
+                    filteredAccounts.map((a: any) => {
+                      const already = assignedAccountIds.has(a.id);
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          disabled={already}
+                          onMouseDown={(ev) => { ev.preventDefault(); if (already) return; setSelectedAccount(a.id); setAccSearch(""); setAccOpen(false); }}
+                          className={`w-full text-left px-3 py-2 text-[12px] flex items-center justify-between gap-2 transition-colors ${already ? "opacity-50 cursor-not-allowed" : "hover:bg-ds-hover"} ${selectedAccount === a.id ? "bg-ds-gold/[.12]" : ""}`}
+                        >
+                          <span className="min-w-0">
+                            <span className="block text-ds-text truncate">{a.displayName || a.handle}</span>
+                            <span className="block text-[11px] text-ds-t3 truncate">@{String(a.handle).replace(/^@/, "")}</span>
+                          </span>
+                          <span className="text-[11px] text-ds-t3 shrink-0">{already ? "Already assigned" : a.platform?.name}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </span>
+              )}
             </span>
             {selectedAccountData && (
               <span className="text-[11px] text-ds-t3 tracking-normal normal-case font-normal">

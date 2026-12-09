@@ -46,6 +46,18 @@ export function istMidnight(yyyymmdd: string): Date {
 }
 
 /**
+ * Returns the INSTANT at which the given IST calendar day begins
+ * (00:00 IST = 18:30Z on the previous UTC day).
+ * Use this — not istMidnight() — when filtering TIMESTAMP columns
+ * (completedAt, publishedAt, scheduledAt…) by an IST day/week/month boundary.
+ * istMidnight() is a DATE-column key (00:00Z = 05:30 IST); comparing a timestamp
+ * against it silently drops everything between 00:00 and 05:30 IST.
+ */
+export function istDayStart(yyyymmdd: string): Date {
+  return new Date(Date.parse(`${yyyymmdd}T00:00:00.000Z`) - IST_OFFSET_MS);
+}
+
+/**
  * Returns the time-of-day of a Date as "HH:MM" (24h) in IST.
  * Used for "submit time" columns in exports. Returns "" for null/invalid.
  */

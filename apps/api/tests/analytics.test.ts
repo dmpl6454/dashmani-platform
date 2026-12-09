@@ -1,15 +1,27 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import request from "supertest";
 import app from "../src/app";
 import { createTestUser, createTestRole, generateToken } from "./helpers";
 import { prisma } from "@dashmani/db";
-import { todayIST, istMidnight } from "@dashmani/shared";
+import { todayIST, istMidnight, istDayStart } from "@dashmani/shared";
 import jwt from "jsonwebtoken";
 import "./setup";
+
+// Fake ONLY Date (timers, Prisma and supertest keep real time). setSystemTime is
+// explicit so it also wins when Date is already faked. Tokens minted in
+// beforeEach at real "now" stay valid: every pinned instant here is in the past.
+function pinClock(at: string) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(at));
+}
 
 describe("Analytics API", () => {
   let adminToken: string;
   let adminId: string;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   beforeEach(async () => {
     await createTestRole("Admin", [
@@ -252,7 +264,9 @@ describe("Analytics API", () => {
       // totalEmployees uses employeeWhere (needs a non-admin role), and the
       // service's "today" is the IST date-key (istMidnight(todayIST())) — a
       // local-midnight Date would land on the wrong DATE row between 12:00 AM
-      // and 5:30 AM IST. Mirror both conventions exactly.
+      // and 5:30 AM IST. Mirror both conventions exactly. The clock is pinned
+      // so seeding and the request can't straddle IST midnight.
+      pinClock("2026-11-15T06:30:00.000Z"); // 15 Nov, 12:00 IST
       await createTestRole("Employee", []);
       const emp = await createTestUser({ name: "Attending Emp", email: "attend@test.com", roleNames: ["Employee"] });
 
@@ -379,6 +393,101 @@ describe("Analytics API", () => {
     it("requires client authentication", async () => {
       const res = await request(app).get("/v1/client/analytics");
       expect(res.status).toBe(401);
+    });
+  });
+
+  // ── IST boundaries on TIMESTAMP columns (beyond the overview test above) ──
+  // 2026-11-30T19:30Z = 01:00 IST on 1 Dec; the IST month began 2026-11-30T18:30Z.
+  // The old comparisons used the DATE key 2026-12-01T00:00Z (05:30 IST).
+  describe("IST month/week boundaries on timestamp columns", () => {
+    const FIRST_OF_MONTH_0100_IST = "2026-11-30T19:30:00.000Z";
+    const JUST_AFTER_MONTH_START = new Date("2026-11-30T18:31:00.000Z"); // 00:01 IST, 1 Dec
+    const JUST_BEFORE_MONTH_START = new Date("2026-11-30T18:29:00.000Z"); // 23:59 IST, 30 Nov
+
+    async function seedProject(name: string) {
+      const { hash } = await import("bcrypt");
+      const client = await prisma.client.create({
+        data: { companyName: `${name} Co`, contactName: name, email: `${name.toLowerCase()}@co.com`, passwordHash: await hash("Pass123!", 4) },
+      });
+      const project = await prisma.project.create({ data: { name, clientId: client.id, status: "ACTIVE" } });
+      return { client, project };
+    }
+
+    it("istDayStart is the 00:00 IST instant", () => {
+      expect(istDayStart("2026-12-01").toISOString()).toBe("2026-11-30T18:30:00.000Z");
+    });
+
+    it("task analytics completedThisMonth uses the 00:00 IST month start", async () => {
+      pinClock(FIRST_OF_MONTH_0100_IST);
+      await prisma.task.create({
+        data: { title: "Just after", status: "DONE", completedAt: JUST_AFTER_MONTH_START, createdById: adminId },
+      });
+      await prisma.task.create({
+        data: { title: "Last month", status: "DONE", completedAt: JUST_BEFORE_MONTH_START, createdById: adminId },
+      });
+
+      const res = await request(app).get("/v1/analytics/tasks").set("Authorization", `Bearer ${adminToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.completedThisMonth).toBe(1);
+    });
+
+    it("content analytics publishedThisMonth uses the 00:00 IST month start", async () => {
+      pinClock(FIRST_OF_MONTH_0100_IST);
+      const { project } = await seedProject("Edge");
+      await prisma.contentPost.create({
+        data: { title: "After", projectId: project.id, createdById: adminId, status: "PUBLISHED", publishedAt: JUST_AFTER_MONTH_START },
+      });
+      await prisma.contentPost.create({
+        data: { title: "Before", projectId: project.id, createdById: adminId, status: "PUBLISHED", publishedAt: JUST_BEFORE_MONTH_START },
+      });
+
+      const res = await request(app).get("/v1/analytics/content").set("Authorization", `Bearer ${adminToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.publishedThisMonth).toBe(1);
+    });
+
+    it("client analytics liveThisWeek uses the 00:00 IST week start", async () => {
+      // 2026-11-29T20:00Z = 01:30 IST Mon 30 Nov; the IST week (Sun-start) began
+      // 00:00 IST Sun 29 Nov = 2026-11-28T18:30Z.
+      pinClock("2026-11-29T20:00:00.000Z");
+      const { client, project } = await seedProject("Week");
+      await prisma.contentPost.create({
+        data: { title: "Sun 00:30 IST", projectId: project.id, createdById: adminId, status: "PUBLISHED", publishedAt: new Date("2026-11-28T19:00:00.000Z") },
+      });
+      await prisma.contentPost.create({
+        data: { title: "Sat 23:30 IST", projectId: project.id, createdById: adminId, status: "PUBLISHED", publishedAt: new Date("2026-11-28T18:00:00.000Z") },
+      });
+      const clientToken = jwt.sign(
+        { userId: client.id, email: client.email, type: "client" },
+        process.env.JWT_SECRET || "dev-secret",
+        { expiresIn: "15m" },
+      );
+
+      const res = await request(app).get("/v1/client/analytics").set("Authorization", `Bearer ${clientToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.liveThisWeek).toBe(1);
+    });
+
+    it("client analytics scheduledThisWeek excludes 00:00–05:30 IST on the NEXT week's first day", async () => {
+      // Week (IST) = Sun 29 Nov 00:00 IST .. Sun 6 Dec 00:00 IST (= 2026-12-05T18:30Z).
+      // Old window ended at 2026-12-06T00:00Z (05:30 IST Sun 6 Dec) and leaked this post in.
+      pinClock("2026-11-29T20:00:00.000Z");
+      const { client, project } = await seedProject("Next");
+      await prisma.contentPost.create({
+        data: { title: "Thu", projectId: project.id, createdById: adminId, status: "SCHEDULED", scheduledAt: new Date("2026-12-03T06:30:00.000Z") },
+      });
+      await prisma.contentPost.create({
+        data: { title: "Next Sun 01:00 IST", projectId: project.id, createdById: adminId, status: "SCHEDULED", scheduledAt: new Date("2026-12-05T19:30:00.000Z") },
+      });
+      const clientToken = jwt.sign(
+        { userId: client.id, email: client.email, type: "client" },
+        process.env.JWT_SECRET || "dev-secret",
+        { expiresIn: "15m" },
+      );
+
+      const res = await request(app).get("/v1/client/analytics").set("Authorization", `Bearer ${clientToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.scheduledThisWeek).toBe(1);
     });
   });
 });

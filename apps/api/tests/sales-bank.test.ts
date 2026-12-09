@@ -527,7 +527,10 @@ describe("bank statements, matching and TDS", () => {
   });
 
   it("dashboard: this month's unmatched credits only, this company only; null without an account; no bank events in the feed (R→G)", async () => {
-    const [y, m] = today.split("-").map(Number);
+    // Re-read the IST date here, not the module-load `today`: the dashboard's
+    // "this month" is computed at request time, so a file that starts before IST
+    // midnight on the last day would otherwise seed last month's dates.
+    const [y, m] = todayIST().split("-").map(Number);
     const first = `${y}-${String(m).padStart(2, "0")}-01`;
     const lastPrev = new Date(Date.parse(`${first}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
     await api().put(`/v1/sales/bank/accounts/${accountId}`).set(auth(adminT)).send({ matchFrom: null });

@@ -44,6 +44,8 @@ function AddLead({ onClose }: { onClose: () => void }) {
     [f.caption, f.creatorHandle, f.paidLabelSeen, f.adLibraryUrl, parsed],
   );
   const lines = text.split(/\r?\n/).filter((l) => l.trim()).length;
+  // The link is optional: a lead needs the link, the brand's name or the brand's handle (the server's rule).
+  const nothingYet = !f.url.trim() && !f.brandName.trim() && !f.brandHandle.trim();
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -89,7 +91,7 @@ function AddLead({ onClose }: { onClose: () => void }) {
         </>
       ) : (
         <>
-          <Field label="Campaign link" hint={parsed && !parsed.ok ? <span className="text-danger">{parsed.reason}</span> : "The Instagram post or reel (or a YouTube video, or a press page about the campaign)."}>
+          <Field label="Campaign link (optional)" hint={parsed && !parsed.ok ? <span className="text-danger">{parsed.reason}</span> : "The Instagram post or reel, a YouTube video, or a press page about the campaign. No link? Leave this empty and give the brand's name or handle below."}>
             <input className="input w-full" value={f.url} onChange={(e) => set("url", e.target.value)} placeholder="https://www.instagram.com/reel/…" autoFocus />
           </Field>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -117,11 +119,12 @@ function AddLead({ onClose }: { onClose: () => void }) {
         </>
       )}
       {err && <p className="text-sm text-danger" role="alert">{err}</p>}
-      <div className="flex flex-wrap gap-2">
-        <button type="submit" className="btn" disabled={busy || (mode === "many" ? !lines || lines > OUTREACH_LIMITS.bulkLeads : (!f.url.trim() && !f.brandName.trim() && !f.brandHandle.trim()) || Boolean(parsed && !parsed.ok))} aria-live="polite">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="submit" className="btn" disabled={busy || (mode === "many" ? !lines || lines > OUTREACH_LIMITS.bulkLeads : nothingYet || Boolean(parsed && !parsed.ok))} aria-live="polite">
           {busy ? "Adding…" : mode === "many" ? `Add ${lines || ""} link${lines === 1 ? "" : "s"}` : "Add lead"}
         </button>
         <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Close</button>
+        {mode === "one" && nothingYet && <span className="text-sm text-ink-3">Add the campaign's link, or the brand's name or handle.</span>}
       </div>
     </form>
   );

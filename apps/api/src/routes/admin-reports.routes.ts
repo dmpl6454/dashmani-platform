@@ -204,6 +204,9 @@ router.get(
             roles: {
               some: { role: { name: { notIn: ["Super Admin", "Admin", "HR Manager"] } } },
             },
+            // Only people with a social account assigned are expected to submit links
+            // (owner decision 2026-12-10); everyone else never lands in "non-submitters".
+            assignedAccounts: { some: { unassignedAt: null } },
           },
           select: { id: true, name: true, orgUnitId: true },
         }),

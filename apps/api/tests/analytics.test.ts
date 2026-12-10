@@ -381,4 +381,50 @@ describe("Analytics API", () => {
       expect(res.status).toBe(401);
     });
   });
+  // Owner decision 2026-12-10: only employees with a social account assigned are expected
+  // to submit links. Someone with no account (their job has no links) must never be counted
+  // in the submission rate or listed as a non-submitter.
+  describe("link submitters = employees with an assigned account", () => {
+    it("counts and lists only employees who have an account assigned", async () => {
+      await createTestRole("Employee", []);
+      await createTestRole("Reporter", [
+        { resource: "reports", action: "view", scope: "global" },
+        { resource: "analytics", action: "view", scope: "global" },
+      ]);
+      const reporter = await createTestUser({ roleNames: ["Reporter"] });
+      const token = generateToken(reporter.id, reporter.email, ["Reporter"]);
+
+      const poster = await createTestUser({ name: "Poster", email: "poster@test.com", roleNames: ["Employee"] });
+      const quietPoster = await createTestUser({ name: "Quiet Poster", email: "quiet@test.com", roleNames: ["Employee"] });
+      const noLinksJob = await createTestUser({ name: "Designer", email: "designer@test.com", roleNames: ["Employee"] });
+      const leftAccount = await createTestUser({ name: "Ex Poster", email: "ex@test.com", roleNames: ["Employee"] });
+
+      const platform = await prisma.platform.create({ data: { name: "Instagram", slug: "instagram" } });
+      const acct = await prisma.socialAccount.create({ data: { handle: "page_one", displayName: "Page One", platformId: platform.id } });
+      await prisma.accountAssignment.createMany({
+        data: [
+          { accountId: acct.id, employeeId: poster.id, assignedBy: adminId },
+          { accountId: acct.id, employeeId: quietPoster.id, assignedBy: adminId },
+          // Unassigned: no longer expected to submit.
+          { accountId: acct.id, employeeId: leftAccount.id, assignedBy: adminId, unassignedAt: new Date() },
+        ],
+      });
+      await prisma.dailyReport.create({ data: { employeeId: poster.id, date: istMidnight(todayIST()) } });
+
+      const overview = await request(app).get("/v1/analytics/overview").set("Authorization", `Bearer ${adminToken}`);
+      expect(overview.status).toBe(200);
+      // Every employee still counts as an employee: the 4 above + the Reporter (a non-admin role).
+      expect(overview.body.data.totalEmployees).toBe(5);
+      expect(overview.body.data.linkSubmitterCount).toBe(2);
+      expect(overview.body.data.linkSubmittedTodayCount).toBe(1);
+      expect(overview.body.data.submissionRateToday).toBe(50);
+
+      const la = await request(app).get("/v1/admin/reports/links-analytics").set("Authorization", `Bearer ${token}`);
+      expect(la.status).toBe(200);
+      const names = la.body.data.nonSubmitters.map((e: any) => e.name);
+      expect(names).toEqual(["Quiet Poster"]);
+      expect(names).not.toContain(noLinksJob.name);
+      expect(names).not.toContain(leftAccount.name);
+    });
+  });
 });

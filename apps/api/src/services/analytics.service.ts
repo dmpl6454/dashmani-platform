@@ -34,6 +34,17 @@ export const employeeWhere = {
   roles: { some: { role: { name: { notIn: ["Super Admin", "Admin", "HR Manager"] } } } },
 };
 
+/**
+ * The people expected to submit links: employees (as above) who currently have at least
+ * one social account assigned. Owner decision 2026-12-10: staff whose job has no links
+ * (no account assigned) must not show up as "not submitted". The daily report reminder
+ * (`sendReportReminders`) already uses the same rule.
+ */
+export const linkSubmitterWhere = {
+  ...employeeWhere,
+  assignedAccounts: { some: { unassignedAt: null } },
+};
+
 export async function getOverviewStats(linkStartDate?: string, linkEndDate?: string) {
   const monthStart = startOfMonth();
   const today = todayDate();
@@ -71,6 +82,8 @@ export async function getOverviewStats(linkStartDate?: string, linkEndDate?: str
     submittedTodayCount,
     submittedInRangeCount,
     trendReports,
+    linkSubmitterCount,
+    linkSubmittedTodayCount,
   ] = await Promise.all([
     prisma.user.count({ where: employeeWhere }),
     // Count all non-deleted users (matches what the /employees page shows)
@@ -99,6 +112,9 @@ export async function getOverviewStats(linkStartDate?: string, linkEndDate?: str
       where: { date: { gte: trendStart, lte: rangeEnd } },
       select: { date: true, _count: { select: { links: true } } },
     }),
+    prisma.user.count({ where: linkSubmitterWhere }),
+    // One report per employee per day, so this is "how many expected submitters reported today".
+    prisma.dailyReport.count({ where: { date: today, employee: linkSubmitterWhere } }),
   ]);
 
   // Build trend with zeroes for missing days
@@ -113,8 +129,9 @@ export async function getOverviewStats(linkStartDate?: string, linkEndDate?: str
     linksTrend.push({ date: d, count: trendMap[d] || 0 });
   }
 
-  const submissionRateToday = totalEmployees > 0
-    ? Math.round((submittedTodayCount / totalEmployees) * 100)
+  // The rate is over the people expected to submit links, not every employee.
+  const submissionRateToday = linkSubmitterCount > 0
+    ? Math.round((linkSubmittedTodayCount / linkSubmitterCount) * 100)
     : 0;
 
   const isCustomRange = !!(linkStartDate || linkEndDate);
@@ -141,6 +158,8 @@ export async function getOverviewStats(linkStartDate?: string, linkEndDate?: str
     submittedTodayCount,
     submittedInRange: isCustomRange ? submittedInRangeCount : null,
     submissionRateToday,
+    linkSubmitterCount,
+    linkSubmittedTodayCount,
     linksTrend,
     rangeStart: dateToIST(rangeStart),
     rangeEnd: dateToIST(rangeEnd),

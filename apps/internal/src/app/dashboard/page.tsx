@@ -367,12 +367,16 @@ export default function DashboardPage() {
   const rangeDays = Math.max(1, Math.round((new Date(linkEnd).getTime() - new Date(linkStart).getTime()) / DAY) + 1);
   const inRange: number | null = isLoading ? null : (stats.linksInRange ?? linksTrend.reduce((a, d) => a + d.count, 0));
   const employeeBase: number = stats.totalEmployees ?? 0; // the submission-rate denominator (admins excluded)
-  const submittedToday: number = stats.submittedTodayCount ?? 0;
+  // Link submission figures count only the people expected to submit links: employees
+  // with a social account assigned (linkSubmitterCount). Falls back to every employee
+  // when the API predates that field.
+  const linkBase: number = stats.linkSubmitterCount ?? employeeBase;
+  const submittedToday: number = stats.linkSubmittedTodayCount ?? stats.submittedTodayCount ?? 0;
   const submissionRate: number = stats.submissionRateToday ?? 0;
   // Sunday is the only non-working day (IST): nobody is expected to submit, so the
   // "not submitted" figure is withheld rather than showing everyone as missing.
   const isSundayIST = new Date(Date.now() + 330 * 60_000).getUTCDay() === 0;
-  const notSubmitted: number | null = isSundayIST ? null : Math.max(0, employeeBase - submittedToday);
+  const notSubmitted: number | null = isSundayIST ? null : Math.max(0, linkBase - submittedToday);
   const openTotal = (stats.pendingApprovals ?? 0) + pendingEmployees;
 
   // Today vs yesterday (full day) and this week vs the same weekdays last week —
@@ -423,7 +427,7 @@ export default function DashboardPage() {
     },
     {
       key: "submittedTodayCount", label: "Submitted Today", icon: BarChart2, href: "/reports", color: C.pink,
-      trend: `${submissionRate}%`, tc: C.teal, note: `of ${fmtInt(employeeBase)} employees have reported`,
+      trend: `${submissionRate}%`, tc: C.teal, note: `of ${fmtInt(linkBase)} link submitters have reported`,
       spark: last14(la30Daily.map((d) => d.reportCount)),
     },
   ];
@@ -734,7 +738,7 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* Haven't submitted — active employees with no report in the last 30 days */}
+          {/* Haven't submitted — link submitters (employees with an assigned account) with no report in the last 30 days */}
           <div className="mt-3">
             <p className="text-[10px] font-semibold tracking-[.08em] uppercase text-ds-t3">
               Haven&apos;t submitted · 30 days{!perfLoading && nonSubmitters.length > 0 ? ` (${nonSubmitters.length})` : ""}
@@ -1064,7 +1068,7 @@ export default function DashboardPage() {
 
       <p className="mt-3.5 text-right text-[9.5px] text-ds-t4 tracking-[.04em] leading-normal">
         Link counts through {today.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
-        {!isLoading && employeeBase > 0 ? ` · ${fmtInt(submittedToday)} of ${fmtInt(employeeBase)} employees submitted today` : ""}
+        {!isLoading && linkBase > 0 ? ` · ${fmtInt(submittedToday)} of ${fmtInt(linkBase)} link submitters submitted today` : ""}
         {refreshedLabel ? ` · ${refreshedLabel}` : ""}
       </p>
     </div>

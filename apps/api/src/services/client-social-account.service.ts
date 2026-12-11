@@ -1,4 +1,4 @@
-import { prisma } from "@dashmani/db";
+import { prisma, type Prisma } from "@dashmani/db";
 import { todayIST, istMidnight, dateToIST } from "@dashmani/shared";
 import { AppError } from "../middleware/error-handler";
 import { thumbnailIfFresh } from "./top-posts.service";
@@ -15,8 +15,12 @@ import { thumbnailIfFresh } from "./top-posts.service";
  *     linked to two clients' projects never shows one client the other's briefs or bookings;
  *   - profile, follower history, channel metrics and published posts describe the page itself
  *     (public-facing numbers about the profile the client is linked to);
+ *   - "Published posts" (daily-report links) carry no client tag of their own. When the page is
+ *     linked ONLY to this client's projects they are all shown; when another client's project
+ *     also holds the page, only links that are this client's campaign deliverables (permalink
+ *     on one of their bookings) are shown, so one client never sees the other's posts;
  *   - nothing internal leaves: no staff names/emails, no assignment rows, no tokens, no sync
- *     error strings.
+ *     error strings, and no staff-written link notes (report_links.description).
  */
 
 export const CLIENT_ACCOUNT_HISTORY_DAYS = 90;
@@ -36,14 +40,21 @@ function dayKey(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Throws 404 unless the account is linked to one of the client's projects. Returns those projects. */
+/**
+ * Throws 404 unless the account is linked to one of the client's projects. Returns those
+ * projects, and whether another client's project also holds the account.
+ */
 async function assertClientOwnsAccount(clientId: string, accountId: string) {
   const links = await prisma.projectAccount.findMany({
-    where: { accountId, project: { clientId } },
-    select: { project: { select: { id: true, name: true, status: true } } },
+    where: { accountId },
+    select: { project: { select: { id: true, name: true, status: true, clientId: true } } },
   });
-  if (links.length === 0) throw new AppError(404, "NOT_FOUND", "Account not found");
-  return links.map((l) => l.project);
+  const own = links.filter((l) => l.project.clientId === clientId);
+  if (own.length === 0) throw new AppError(404, "NOT_FOUND", "Account not found");
+  return {
+    projects: own.map(({ project: { clientId: _c, ...p } }) => p),
+    sharedWithOtherClient: own.length < links.length,
+  };
 }
 
 /** The client's connected social accounts (every account linked to one of their projects). */
@@ -70,7 +81,7 @@ export async function listClientSocialAccounts(clientId: string) {
 }
 
 export async function getClientSocialAccountDetail(clientId: string, accountId: string) {
-  const projects = await assertClientOwnsAccount(clientId, accountId);
+  const { projects, sharedWithOtherClient } = await assertClientOwnsAccount(clientId, accountId);
 
   const account = await prisma.socialAccount.findUnique({
     where: { id: accountId },
@@ -101,7 +112,7 @@ export async function getClientSocialAccountDetail(clientId: string, accountId: 
   const dailySince = new Date(today.getTime() - DAILY_DAYS * 86_400_000);
   const isMeta = account.platform.slug === "instagram" || account.platform.slug === "facebook";
 
-  const [snapshots, assets, contentPosts, contentByStatus, campaignItems, reportLinks, totalReportLinks] =
+  const [snapshots, assets, contentPosts, contentByStatus, campaignItems] =
     await Promise.all([
       prisma.accountGrowthSnapshot.findMany({
         // ⚠️ For Instagram/Facebook only connected-Meta snapshots are comparable (the growth
@@ -180,19 +191,6 @@ export async function getClientSocialAccountDetail(clientId: string, accountId: 
         orderBy: { createdAt: "desc" },
         take: CONTENT_LIMIT,
       }),
-
-      prisma.reportLink.findMany({
-        where: { accountId, url: { not: null } },
-        select: {
-          id: true, url: true, platform: true, description: true, firstSeenAt: true,
-          isScheduled: true, scheduledFor: true,
-          latestMetric: { select: { views: true, likes: true, comments: true, shares: true, fetchedAt: true }, orderBy: { fetchedAt: "desc" }, take: 1 },
-        },
-        orderBy: { firstSeenAt: "desc" },
-        take: LINKS_LIMIT,
-      }),
-
-      prisma.reportLink.count({ where: { accountId, url: { not: null } } }),
     ]);
 
   const assetIds = assets.map((a) => a.id);
@@ -221,6 +219,36 @@ export async function getClientSocialAccountDetail(clientId: string, accountId: 
         take: CONTENT_LIMIT,
       })
     : [];
+
+  // Report links have no client of their own — see the header note on shared pages.
+  let linkWhere: Prisma.ReportLinkWhereInput = { accountId, url: { not: null } };
+  if (sharedWithOtherClient) {
+    const ownPermalinks = await prisma.campaignBookingItem.findMany({
+      where: {
+        booking: { clientId },
+        permalink: { not: null },
+        OR: [
+          { targetType: "social_account", targetId: accountId },
+          ...(assetIds.length ? [{ targetType: "meta_asset", targetId: { in: assetIds } }] : []),
+        ],
+      },
+      select: { permalink: true },
+    });
+    linkWhere = { accountId, url: { in: ownPermalinks.map((i) => i.permalink!) } };
+  }
+  const [reportLinks, totalReportLinks] = await Promise.all([
+    prisma.reportLink.findMany({
+      where: linkWhere,
+      select: {
+        id: true, url: true, platform: true, firstSeenAt: true,
+        isScheduled: true, scheduledFor: true,
+        latestMetric: { select: { views: true, likes: true, comments: true, shares: true, fetchedAt: true }, orderBy: { fetchedAt: "desc" }, take: 1 },
+      },
+      orderBy: { firstSeenAt: "desc" },
+      take: LINKS_LIMIT,
+    }),
+    prisma.reportLink.count({ where: linkWhere }),
+  ]);
 
   const now = Date.now();
   const followers = account.followerCount > 0 ? account.followerCount : null;
@@ -377,7 +405,6 @@ export async function getClientSocialAccountDetail(clientId: string, accountId: 
           id: l.id,
           url: l.url,
           platform: l.platform,
-          description: l.description,
           postedOn: dateToIST(l.firstSeenAt),
           postedAt: l.firstSeenAt.toISOString(),
           scheduledFor: l.isScheduled ? l.scheduledFor?.toISOString() ?? null : null,

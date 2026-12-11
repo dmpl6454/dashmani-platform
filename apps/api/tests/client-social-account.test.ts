@@ -150,4 +150,53 @@ describe("Client social account detail", () => {
     expect(b.status).toBe(200);
     expect(b.body.data.content.posts.map((p: any) => p.title)).toEqual(["Globex secret brief"]);
   });
+
+  it("never sends the staff-written note on a published link", async () => {
+    const report = await prisma.dailyReport.create({ data: { employeeId: staffId, date: istMidnight(todayIST()) } });
+    await prisma.reportLink.create({
+      data: { reportId: report.id, accountId: accountA.id, url: "https://instagram.com/p/n1", platform: "instagram", description: "internal: redo caption, client unhappy" },
+    });
+    const res = await request(app).get(`/v1/client/social-accounts/${accountA.id}`).set("Authorization", `Bearer ${tokenA}`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.links.items[0].url).toBe("https://instagram.com/p/n1");
+    expect(res.body.data.links.items[0]).not.toHaveProperty("description");
+    expect(JSON.stringify(res.body.data)).not.toContain("client unhappy");
+  });
+
+  it("on a shared account, shows each client only the published links that are their own campaign posts", async () => {
+    await prisma.projectAccount.create({ data: { projectId: projectB.id, accountId: accountA.id } });
+    const card = await prisma.campaignRateCard.create({
+      data: { targetType: "social_account", targetId: accountA.id, platform: "instagram", format: "reel", pricePaise: 100_000, active: true },
+    });
+    const booking = (clientId: string, name: string) =>
+      prisma.campaignBooking.create({ data: { clientId, name, brand: name, status: "live", format: "reel", totalPaise: 100_000 } });
+    const item = (bookingId: string, permalink: string) =>
+      prisma.campaignBookingItem.create({
+        data: { bookingId, rateCardId: card.id, targetType: "social_account", targetId: accountA.id, platform: "instagram", format: "reel", accountName: "Acme Official", pricePaise: 100_000, permalink },
+      });
+    await item((await booking(clientA.id, "Acme Drop")).id, "https://instagram.com/p/acme-reel");
+    await item((await booking(clientB.id, "Globex Drop")).id, "https://instagram.com/p/globex-reel");
+
+    const report = await prisma.dailyReport.create({ data: { employeeId: staffId, date: istMidnight(todayIST()) } });
+    for (const url of ["https://instagram.com/p/acme-reel", "https://instagram.com/p/globex-reel", "https://instagram.com/p/network-post"]) {
+      await prisma.reportLink.create({ data: { reportId: report.id, accountId: accountA.id, url, platform: "instagram" } });
+    }
+
+    const a = await request(app).get(`/v1/client/social-accounts/${accountA.id}`).set("Authorization", `Bearer ${tokenA}`);
+    expect(a.status).toBe(200);
+    expect(a.body.data.links.total).toBe(1);
+    expect(a.body.data.links.items.map((l: any) => l.url)).toEqual(["https://instagram.com/p/acme-reel"]);
+
+    const b = await request(app).get(`/v1/client/social-accounts/${accountA.id}`).set("Authorization", `Bearer ${tokenB}`);
+    expect(b.body.data.links.items.map((l: any) => l.url)).toEqual(["https://instagram.com/p/globex-reel"]);
+  });
+
+  it("on an account only this client holds, shows every published link", async () => {
+    const report = await prisma.dailyReport.create({ data: { employeeId: staffId, date: istMidnight(todayIST()) } });
+    for (const url of ["https://instagram.com/p/one", "https://instagram.com/p/two"]) {
+      await prisma.reportLink.create({ data: { reportId: report.id, accountId: accountA.id, url, platform: "instagram" } });
+    }
+    const res = await request(app).get(`/v1/client/social-accounts/${accountA.id}`).set("Authorization", `Bearer ${tokenA}`);
+    expect(res.body.data.links.total).toBe(2);
+  });
 });

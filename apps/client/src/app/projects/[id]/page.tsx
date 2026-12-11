@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useClientProject } from "@/lib/hooks/use-projects";
 import { Topstrip } from "@/components/portal-topstrip";
@@ -92,12 +93,19 @@ export default function ProjectDetailPage() {
               ) : (
                 <ul className="space-y-1">
                   {project.accounts.map((a: any) => (
-                    <li key={a.id} className="flex items-center gap-2.5 px-2 py-1.5 rounded-md hover:bg-muted/40 transition-colors">
-                      <Avatar initial={(a.account?.platform?.name || "?").charAt(0).toUpperCase()} size="sm" />
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-ink truncate">{a.account?.platform?.name}</div>
-                        <div className="text-[11px] text-ink-3 truncate">{a.account?.handle}</div>
-                      </div>
+                    <li key={a.id}>
+                      <Link
+                        href={`/accounts/${a.account?.id ?? a.accountId}`}
+                        className="flex items-center gap-2.5 px-2 py-1.5 rounded-md hover:bg-muted/40 transition-colors"
+                        aria-label={`Open ${a.account?.displayName || a.account?.handle} (${a.account?.platform?.name})`}
+                      >
+                        <Avatar initial={(a.account?.platform?.name || "?").charAt(0).toUpperCase()} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-medium text-ink truncate">{a.account?.platform?.name}</div>
+                          <div className="text-[11px] text-ink-3 truncate">{a.account?.handle}</div>
+                        </div>
+                        <Icon.ChevRight size={14} className="text-ink-4 shrink-0" />
+                      </Link>
                     </li>
                   ))}
                 </ul>

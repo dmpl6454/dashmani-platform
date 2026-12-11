@@ -12,6 +12,7 @@ import * as approvalService from "../services/approval.service";
 import * as contentService from "../services/content.service";
 import * as clientService from "../services/client.service";
 import * as analyticsService from "../services/analytics.service";
+import * as clientSocialAccountService from "../services/client-social-account.service";
 import { success } from "../utils/response";
 import { parsePagination } from "../utils/pagination";
 import { prisma } from "@dashmani/db";
@@ -442,6 +443,23 @@ router.get("/client/analytics", authenticateClient, async (req: Request, res: Re
     const clientId = (req as any).client.id;
     const data = await analyticsService.getClientContentAnalytics(clientId);
     return success(res, data);
+  } catch (err) { next(err); }
+});
+
+// GET /v1/client/social-accounts — the client's connected social accounts (linked to their projects)
+router.get("/client/social-accounts", authenticateClient, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const clientId = (req as any).client.id;
+    return success(res, await clientSocialAccountService.listClientSocialAccounts(clientId));
+  } catch (err) { next(err); }
+});
+
+// GET /v1/client/social-accounts/:id — everything held for ONE connected account.
+// 404 unless the account is linked to one of this client's projects (never confirms an id exists).
+router.get("/client/social-accounts/:id", authenticateClient, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const clientId = (req as any).client.id;
+    return success(res, await clientSocialAccountService.getClientSocialAccountDetail(clientId, req.params.id));
   } catch (err) { next(err); }
 });
 

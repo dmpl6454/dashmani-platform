@@ -79,7 +79,7 @@ export interface SocialAccountDetail {
   links: {
     total: number;
     items: {
-      id: string; url: string | null; platform: string; description: string | null;
+      id: string; url: string | null; platform: string;
       postedOn: string; postedAt: string; scheduledFor: string | null;
       views: Num; likes: Num; comments: Num; shares: Num; metricsAt: string | null;
     }[];

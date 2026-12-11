@@ -438,7 +438,7 @@ export default function SocialAccountPage() {
                     <tr key={l.id} className="border-b border-rule last:border-0 hover:bg-muted/40">
                       <td className="px-4 py-2 text-ink-3 whitespace-nowrap">{day(l.postedOn)}</td>
                       <td className="px-2 py-2 max-w-[340px]">
-                        <a href={l.url ?? undefined} target="_blank" rel="noopener noreferrer" className="text-ink hover:underline truncate block">{l.description || l.url}</a>
+                        <a href={l.url ?? undefined} target="_blank" rel="noopener noreferrer" className="text-ink hover:underline truncate block">{l.url}</a>
                       </td>
                       <td className="px-2 py-2 text-right tabular-nums text-ink">{n(l.views)}</td>
                       <td className="px-2 py-2 text-right tabular-nums text-ink">{n(l.likes)}</td>

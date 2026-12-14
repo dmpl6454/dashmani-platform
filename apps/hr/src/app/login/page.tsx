@@ -653,8 +653,8 @@ function CountUp({ value, decimals = 0 }: { value: number; decimals?: number }) 
 }
 
 /* ── Forgot password modal ── */
-function ForgotPasswordModal({ onClose }: { onClose: () => void }) {
-  const [email, setEmail] = useState("");
+function ForgotPasswordModal({ initialEmail = "", onClose }: { initialEmail?: string; onClose: () => void }) {
+  const [email, setEmail] = useState(initialEmail);
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState("");
@@ -897,6 +897,12 @@ export default function LoginPage() {
       const data = await res.json();
       // A 400 carries the field-level reason in details (the top-level message is the generic
       // "Invalid request data"), so show that when present.
+      if (!data.success && data.error?.code === "ALREADY_EXISTS") {
+        // Already registered: show the API's message with Sign in / Forgot password.
+        setErrs({ general: String(data.error.message).replace(/\.?$/, "."), exists: "1" });
+        setSubmitState("idle");
+        return;
+      }
       if (!data.success) throw new Error(data.error?.details?.[0]?.message || data.error?.message || "Registration failed");
       setSuccessMsg(data.data.message || "Account created. An admin needs to approve it before you can sign in.");
       setSubmitState("success");
@@ -1032,7 +1038,17 @@ export default function LoginPage() {
               {errs.general && (
                 <div className="mb-4 bg-[#FDECEA] border border-[#B83728]/25 rounded-[14px] px-4 py-3 flex items-center gap-2.5" style={{ animation: "auth-fadeUp .3s ease-out" }}>
                   <IcAlert className="text-[#B83728] flex-shrink-0" />
-                  <span className="text-[13px] text-[#B83728] font-semibold">{errs.general}</span>
+                  <span className="text-[13px] text-[#B83728] font-semibold">
+                    {errs.general}
+                    {errs.exists && tab === "signup" && (
+                      <>
+                        {" "}
+                        <button type="button" className="underline text-[#5D5FEF]" onClick={() => { setTab("signin"); setIdentifier(email); setPw(""); setErrs({}); }}>Sign in</button>
+                        {" "}or{" "}
+                        <button type="button" className="underline text-[#5D5FEF]" onClick={() => setForgotOpen(true)}>Forgot password?</button>
+                      </>
+                    )}
+                  </span>
                 </div>
               )}
 
@@ -1226,7 +1242,7 @@ export default function LoginPage() {
         </div>
       </footer>
 
-      {forgotOpen && <ForgotPasswordModal onClose={() => setForgotOpen(false)} />}
+      {forgotOpen && <ForgotPasswordModal initialEmail={tab === "signup" && emailOk(email) ? email : ""} onClose={() => setForgotOpen(false)} />}
     </main>
   );
 }

@@ -1,0 +1,185 @@
+// WhatsApp alert to the people assigned to a channel that has not posted for
+// POSTING_ALERT_GAP_MINUTES (default 105 = 1 h 45 min), inside the posting watch's
+// 07:00–23:00 IST window. Owner decisions 2026-12-16: only the assigned employees, ONE
+// message per gap (a new gap starts when the channel posts again, or at 07:00 the next day),
+// the dashboard keeps its own 2 h threshold.
+//
+// It rides on the posting watch: the same Meta reads decide it (no extra API besides one
+// confirming check at the alert deadline), and the same "silent only when confirmed" rule
+// applies, so a channel we can't read is never alerted.
+//
+// Dark unless POSTING_ALERT_ENABLED=1 and WhatsApp is configured (WHATSAPP_*). The message
+// is an approved WhatsApp template (business-initiated), WHATSAPP_POSTING_ALERT_TEMPLATE,
+// body parameters: {{1}} employee name, {{2}} channel name, {{3}} "no post since" time (IST).
+//
+// The record that an alert went out is a notifications row with a deterministic id
+// (user + channel + gap start), inserted ON CONFLICT DO NOTHING — so restarts and
+// overlapping ticks never send twice, and the employee also sees it in the bell. No DDL.
+
+import crypto from "crypto";
+import { prisma } from "@dashmani/db";
+import { whatsappConfig } from "../creator/creator-whatsapp-config";
+import { templateText, wa } from "../creator/creator-whatsapp.service";
+import { scrubSecrets } from "../../utils/token-crypto";
+import { classifyChannel, windowAt, type WatchRules, type WatchSnapshot } from "./posting-watch-rules";
+
+const MINUTE = 60_000;
+const IST_OFFSET_MS = 330 * MINUTE;
+/** At most this many WhatsApp messages per tick; the rest go on the next one. */
+const MAX_SENDS_PER_RUN = 30;
+
+export function postingAlertConfig() {
+  const raw = Number(process.env.POSTING_ALERT_GAP_MINUTES);
+  const gapMinutes = Number.isFinite(raw) && raw >= 15 && raw <= 12 * 60 ? Math.round(raw) : 105;
+  return {
+    enabled: process.env.POSTING_ALERT_ENABLED === "1" && whatsappConfig.enabled(),
+    gapMs: gapMinutes * MINUTE,
+    template: (process.env.WHATSAPP_POSTING_ALERT_TEMPLATE || "posting_reminder").trim(),
+  };
+}
+
+/** The watch rules with the alert's gap: what "silent" means for an alert. */
+export function alertRules(rules: WatchRules, gapMs = postingAlertConfig().gapMs): WatchRules {
+  return { ...rules, gapMs };
+}
+
+/** "98765 43210" → "919876543210"; "+91 98765 43210" stays; anything else → null (not sent). */
+export function whatsappTo(phone: string | null | undefined): string | null {
+  const d = (phone ?? "").replace(/\D/g, "");
+  if (d.length === 10) return `91${d}`;
+  if (d.length === 12 && d.startsWith("91")) return d;
+  return null;
+}
+
+/** One id per (person, channel, gap). Same inputs ⇒ same uuid. */
+export function alertId(userId: string, channelKey: string, silentSince: number): string {
+  const h = crypto.createHash("md5").update(`posting-alert:${userId}:${channelKey}:${silentSince}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+/** "2:05 PM" in IST. */
+export function istClock(ms: number): string {
+  const d = new Date(ms + IST_OFFSET_MS);
+  const h = d.getUTCHours();
+  const m = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${h % 12 || 12}:${m} ${h < 12 ? "AM" : "PM"}`;
+}
+
+export interface AlertChannel {
+  key: string;
+  name: string;
+  pageKeys: string[];
+  assignees: ReadonlyArray<{ id: string; name: string }>;
+}
+
+export interface DueAlert {
+  userId: string;
+  userName: string;
+  channelKey: string;
+  channelName: string;
+  silentSince: number;
+}
+
+/** Pure: who should be alerted now. Only CONFIRMED silence (never "verifying" or "can't check"). */
+export function alertsDue(
+  channels: AlertChannel[],
+  snapOf: (pageKey: string) => WatchSnapshot,
+  nowMs: number,
+  rules: WatchRules,
+): DueAlert[] {
+  const win = windowAt(nowMs, rules);
+  if (!win.active) return [];
+  const out: DueAlert[] = [];
+  for (const ch of channels) {
+    const st = classifyChannel(ch.pageKeys.map(snapOf), nowMs, rules, win);
+    if (st.state !== "silent") continue;
+    for (const a of ch.assignees) {
+      out.push({ userId: a.id, userName: a.name, channelKey: ch.key, channelName: ch.name, silentSince: st.silentSince });
+    }
+  }
+  return out;
+}
+
+const errText = (e: unknown) => scrubSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300);
+
+/**
+ * Record and send the alerts that are due. Never throws (a failure must not touch the
+ * posting watch). A transient WhatsApp failure removes the record so a later tick retries;
+ * a permanent one (bad number, template refused) keeps it, so nobody is retried every minute.
+ */
+export async function sendPostingAlerts(
+  channels: AlertChannel[],
+  snapOf: (pageKey: string) => WatchSnapshot,
+  nowMs: number,
+  watchRules: WatchRules,
+): Promise<{ recorded: number; sent: number; failed: number }> {
+  const res = { recorded: 0, sent: 0, failed: 0 };
+  const cfg = postingAlertConfig();
+  if (!cfg.enabled) return res;
+  try {
+    const due = alertsDue(channels, snapOf, nowMs, alertRules(watchRules, cfg.gapMs));
+    if (due.length === 0) return res;
+
+    const ids = due.map((d) => alertId(d.userId, d.channelKey, d.silentSince));
+    const already = new Set(
+      (await prisma.notification.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((r) => r.id),
+    );
+    const fresh = due.filter((_, i) => !already.has(ids[i])).slice(0, MAX_SENDS_PER_RUN);
+    if (fresh.length === 0) return res;
+
+    const users = await prisma.user.findMany({
+      where: { id: { in: [...new Set(fresh.map((d) => d.userId))] }, status: "ACTIVE", deletedAt: null },
+      select: { id: true, phone: true },
+    });
+    const phoneOf = new Map(users.map((u) => [u.id, u.phone]));
+
+    for (const d of fresh) {
+      if (!phoneOf.has(d.userId)) continue; // left or deactivated since the set was read
+      const id = alertId(d.userId, d.channelKey, d.silentSince);
+      const since = istClock(d.silentSince);
+      const to = whatsappTo(phoneOf.get(d.userId));
+      // Claim first: whoever inserts the row is the only one who sends.
+      const claimed = await prisma.notification.createMany({
+        data: [{
+          id,
+          userId: d.userId,
+          type: "GENERAL",
+          title: `No post on ${d.channelName}`,
+          message: `${d.channelName} has had no new post since ${since}. Please post now.`,
+          metadata: { kind: "posting_alert", channelKey: d.channelKey, silentSince: new Date(d.silentSince).toISOString(), whatsapp: to ? "sending" : "no_number" },
+        }],
+        skipDuplicates: true,
+      });
+      if (claimed.count === 0) continue;
+      res.recorded++;
+      if (!to) continue;
+      try {
+        await wa.sendJson({
+          to,
+          type: "template",
+          template: {
+            name: cfg.template,
+            language: { code: whatsappConfig.templateLang() },
+            components: [{
+              type: "body",
+              parameters: [templateText(d.userName, 60), templateText(d.channelName, 80), templateText(since, 20)].map((text) => ({ type: "text", text })),
+            }],
+          },
+        });
+        res.sent++;
+      } catch (e) {
+        res.failed++;
+        const permanent = (e as { permanent?: boolean })?.permanent === true;
+        console.warn(`[posting-alert] WhatsApp to user ${d.userId} failed (${permanent ? "not retried" : "will retry"}): ${errText(e)}`);
+        if (permanent) {
+          await prisma.notification.update({ where: { id }, data: { metadata: { kind: "posting_alert", channelKey: d.channelKey, silentSince: new Date(d.silentSince).toISOString(), whatsapp: "failed" } } }).catch(() => {});
+        } else {
+          await prisma.notification.delete({ where: { id } }).catch(() => {});
+        }
+      }
+    }
+  } catch (e) {
+    console.warn(`[posting-alert] skipped: ${errText(e)}`);
+  }
+  return res;
+}

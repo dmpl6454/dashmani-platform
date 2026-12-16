@@ -39,6 +39,7 @@ import { decryptToken, scrubSecrets } from "../../utils/token-crypto";
 import { recordApiUsage } from "../api-usage.service";
 import { createSingleFlightMemo } from "../../utils/single-flight-memo";
 import { warnThrottled } from "../../utils/throttled-warn";
+import { alertRules, postingAlertConfig, sendPostingAlerts } from "./posting-alert";
 import {
   DEFAULT_RULES,
   asErrorKind,
@@ -772,12 +773,20 @@ async function tickInner(opts: TickOptions): Promise<TickResult> {
 
   // Who is due, most urgent first. Each Page is judged against its channel's newest post.
   const candidates: Array<{ key: string; due: Due; page: PageAsset; snap: FoldedSnapshot }> = [];
+  // WhatsApp alert (posting-alert.ts): one extra CONFIRMING check at its earlier deadline.
+  const alert = postingAlertConfig();
+  const aRules = alert.enabled && alert.gapMs < cfg.rules.gapMs ? alertRules(cfg.rules, alert.gapMs) : null;
   for (const ch of set.channels) {
     const snaps = ch.pages.map((p) => snapshotOf(set.watch.get(p.key)));
     const channelLast = groupLastPostAt(snaps);
     ch.pages.forEach((page, i) => {
       if ((cooldownUntil.get(page.key) ?? 0) > nowMs) return;
-      const due = dueFor(effectiveSnapshot(snaps[i], channelLast), nowMs, cfg.rules, win);
+      const eff = effectiveSnapshot(snaps[i], channelLast);
+      let due = dueFor(eff, nowMs, cfg.rules, win);
+      if (!due && aRules) {
+        const early = dueFor(eff, nowMs, aRules, win);
+        if (early?.reason === "confirm") due = early;
+      }
       if (due) candidates.push({ key: page.key, due, page, snap: snaps[i] });
     });
   }
@@ -814,7 +823,9 @@ async function tickInner(opts: TickOptions): Promise<TickResult> {
     if (callsUsed + callsReserved + reserve > callBudget) return null;
     callsReserved += reserve;
     try {
-      const r = await checkPage(job, clock(), cfg);
+      // With the alert on, read Instagram Collabs from ITS earlier gap too, or a Collab could
+      // be missed at the alert's check and the employee alerted for a channel that posted.
+      const r = await checkPage(job, clock(), aRules ? { ...cfg, rules: aRules } : cfg);
       callsUsed += r.calls;
       // React to Meta's throttle telemetry at once, so the rest of this tick obeys it. Meta
       // throttles on calls, CPU or time — whichever is highest (usagePct) — and says how
@@ -881,6 +892,7 @@ async function tickInner(opts: TickOptions): Promise<TickResult> {
       await pwTx((tx) => writeSnapshots(tx, writes));
       wrote = true;
       invalidatePostingWatchCache();
+      if (aRules) queueAlerts(set, writes, nowMs, cfg.rules);
     } catch (err) {
       noteIfSchemaMissing(err, nowMs);
       dbBackoffUntil = Math.max(dbBackoffUntil, clock() + DB_WRITE_BACKOFF_MS);
@@ -895,6 +907,22 @@ async function tickInner(opts: TickOptions): Promise<TickResult> {
 }
 
 type SnapshotWrite = { kind: Kind; metaId: string; snap: FoldedSnapshot; error: string | null };
+
+/** One alert run at a time, off the tick (it never delays or fails the watch). */
+let alertRun: Promise<unknown> | null = null;
+function queueAlerts(set: MonitoredSet, writes: SnapshotWrite[], nowMs: number, rules: WatchRules): void {
+  if (alertRun) return; // the next tick that writes picks up whatever this one skipped
+  const fresh = new Map(writes.map((w) => [pageKey(w.kind, w.metaId), w.snap]));
+  const channels = set.channels.map((ch) => ({ key: ch.key, name: ch.pages[0].name, pageKeys: ch.pages.map((p) => p.key), assignees: ch.assignees }));
+  alertRun = sendPostingAlerts(channels, (k) => fresh.get(k) ?? snapshotOf(set.watch.get(k)), nowMs, rules).finally(() => {
+    alertRun = null;
+  });
+}
+
+/** Tests: wait for the alert run a tick started. */
+export async function postingAlertsSettled(): Promise<void> {
+  await alertRun;
+}
 
 /**
  * Store a tick's results in ONE statement — a single round trip however many Pages were

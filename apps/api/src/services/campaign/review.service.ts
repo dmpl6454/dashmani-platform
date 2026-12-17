@@ -12,6 +12,7 @@ import { checkEligibility, dueAtFor, planPublishing } from "./publish.service";
 import { queueWhatsappOffers } from "../creator/creator-whatsapp.service";
 import { CREATOR_ENGAGED_STATUSES, notifyCreatorsOfOffers, notifyCreatorsWithdrawn, offerCreatorItems, type OfferedItem } from "../creator/creator-offers.service";
 import { bookingTrackingView, ensureLinksInTx, invalidateLinkCache, itemLinkView, loadTrackingContext, trackingTextFor, withLazyLinks } from "./tracking.service";
+import { assertPostLinkFree } from "./post-link";
 import { loadItemStats, restartItemStats, statsViewOf } from "./item-stats.service";
 
 // Staff side: the review queue, booking detail, approve / reject / request changes, and the
@@ -190,10 +191,12 @@ export async function getBookingForStaff(id: string) {
     ...b,
     items: b.items.map((i) => {
       const s = stats.get(i.id);
+      // A failed post may still be posted by hand: its link and text are shown as they will be then.
+      const asPosted = i.status === "failed" ? { ...i, status: "posted_manual" } : i;
       return {
         ...i,
         // This account's tracked link, its clicks and code (null until it can be used).
-        link: itemLinkView(ctx, b, i),
+        link: itemLinkView(ctx, b, asPosted),
         // The post-results job's numbers for this post (staff also see why it couldn't measure).
         stats: s
           ? {
@@ -209,7 +212,7 @@ export async function getBookingForStaff(id: string) {
           : null,
         // What to post on this account: its caption with the tracking line ("Use code X" and, where
         // a link can be tapped, the tracked link — a placeholder until the link can be used).
-        postText: itemText(b, i, trackingTextFor(ctx, b, i, { placeholder: true })),
+        postText: itemText(b, i, trackingTextFor(ctx, b, asPosted, { placeholder: true })),
       };
     }),
     tracking: bookingTrackingView(ctx, b, b.items),
@@ -369,7 +372,10 @@ export async function markPosted(bookingId: string, itemId: string, staffId: str
     throw new AppError(409, "INVALID_STATE", "Approve the campaign before recording posts.");
   }
   const editingLink = item.status === "posted_manual" || item.status === "published";
-  const res = await prisma.campaignBookingItem.updateMany({
+  const res = await prisma.$transaction(async (tx) => {
+    // One post is one booking's: the same post already recorded on this page is refused.
+    await assertPostLinkFree(tx, item, url);
+    return tx.campaignBookingItem.updateMany({
     // Not "queued": the worker may be publishing it — staff switch it to "post by hand" first,
     // so a hand-made post and an API post can never both go out.
     where: { id: itemId, status: { in: ["manual_pending", "failed", "posted_manual", "published"] } },
@@ -379,13 +385,19 @@ export async function markPosted(bookingId: string, itemId: string, staffId: str
       postedAt: item.postedAt ?? new Date(),
       postedById: staffId,
       lastError: null,
+      // Another link is another post (e.g. the auto-post was deleted and posted again by hand):
+      // the platform id of the old one must not stand in for it in its numbers.
+      ...(editingLink && url !== item.permalink ? { remotePostId: null } : {}),
     },
-  });
+    });
+  }, { maxWait: 20_000, timeout: 20_000 });
   if (res.count !== 1) {
     throw new AppError(409, "INVALID_STATE", item.status === "queued"
       ? "This account is set to auto-publish. Choose \"Post by hand instead\" first."
       : "This item can't be marked posted (it may have been refunded).");
   }
+  // A failed item's link starts working now: the redirect must not keep its "inactive" answer.
+  if (item.status === "failed") invalidateLinkCache();
   await logBookingEvent(bookingId, staff(staffId), `${editingLink ? "Link updated" : "Posted"} on ${item.accountName} (${item.format}): ${url}`);
   // A different link is a different post: its numbers are read again from the new one.
   if (editingLink && url !== item.permalink) await restartItemStats(itemId);

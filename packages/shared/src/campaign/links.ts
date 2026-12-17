@@ -178,15 +178,17 @@ const RE_SPECIAL = /[.*+?^${}()|[\]\\]/g;
  * Whether the caption already tells people to use this code: "code NYKAA20", "Coupon: nykaa20",
  * "promo code – NYKAA20". Only such an instruction counts. A caption that merely holds the same
  * word ("Shop the Nykaa sale" for the code NYKAA, "This Diwali…" for DIWALI) still gets the line,
- * and so does a longer word that starts with the code (RIYA100 is not RIYA10).
+ * and so does a longer code that starts with this one: RIYA100 or RIYA10-APP is not RIYA10
+ * (codes may hold "-" and "_"), and neither is "codeword" for the code WORD.
  */
 export function captionHasCode(caption: string | null | undefined, code: string | null | undefined): boolean {
   const text = caption ?? "";
   if (!code || !text) return false;
   // Coupon codes are letters, digits, - and _ (couponProblem); escaped anyway. Linear: a fixed
-  // word, at most three marks, then the code, tried once per position.
+  // word, one to three marks, then the code, tried once per position. After the code: not a
+  // letter, digit or "_", and not a "-" that carries on into a longer code (no lookbehind used).
   const re = new RegExp(
-    `(?:^|[^\\p{L}\\p{N}_])(?:code|coupon|couponcode|promo|promocode|voucher)[^\\p{L}\\p{N}_]{0,3}${code.replace(RE_SPECIAL, "\\$&")}(?![\\p{L}\\p{N}_])`,
+    `(?:^|[^\\p{L}\\p{N}_])(?:code|coupon|couponcode|promo|promocode|voucher)[^\\p{L}\\p{N}_]{1,3}${code.replace(RE_SPECIAL, "\\$&")}(?![\\p{L}\\p{N}_]|-[\\p{L}\\p{N}_])`,
     "iu",
   );
   return re.test(text);
@@ -241,15 +243,24 @@ export interface PostCaption {
  */
 export function postCaption(caption: string | null | undefined, platform: string, format: string, t: TrackingText): PostCaption {
   const text = (caption ?? "").trimEnd();
-  let line = trackingLine(text, platform, format, t);
-  if (!line) return { text, line: null, shortened: false };
+  const needsCode = (s: string) => !!t.coupon && !captionHasCode(s, t.coupon);
+  const needsLink = (s: string) => !!t.link && linkTappable(platform, format) && !s.includes(t.link);
+  const lineOf = (code: boolean, link: boolean) => [code ? `Use code ${t.coupon}` : null, link ? t.link : null].filter(Boolean).join(" · ");
+  let code = needsCode(text);
+  let link = needsLink(text);
+  if (!code && !link) return { text, line: null, shortened: false };
+  let line = lineOf(code, link);
   if (!text) return { text: line, line, shortened: false };
   if (text.length + 2 + line.length <= POST_TEXT_MAX) return { text: `${text}\n\n${line}`, line, shortened: false };
+  // The cut can take away a code or link the caption held near its end: then the line carries it
+  // too. A part is only ever added, never dropped — the "…" after a cut can make a longer code
+  // ("RIYA100" cut to "RIYA10…") look like the coupon. Two parts at most, so this settles at once.
   let body = fitPostText(text, POST_TEXT_MAX - 2 - line.length);
-  // The cut can take away a code or link the caption held near its end: then the line carries it.
-  const again = trackingLine(body, platform, format, t);
-  if (again && again !== line) {
-    line = again;
+  for (let i = 0; i < 2; i++) {
+    const more = { code: code || needsCode(body), link: link || needsLink(body) };
+    if (more.code === code && more.link === link) break;
+    ({ code, link } = more);
+    line = lineOf(code, link);
     body = fitPostText(text, POST_TEXT_MAX - 2 - line.length);
   }
   return { text: `${body}\n\n${line}`, line, shortened: true };
@@ -279,4 +290,15 @@ export function postText(caption: string | null | undefined, hashtags: readonly 
     have.add(h.toLowerCase());
   }
   return out;
+}
+
+/**
+ * A YouTube description as we post it: YouTube refuses "<" and ">", so they are taken out, and a
+ * Short gets "#Shorts" at the end when it isn't there yet. The publisher and the brand's preview
+ * both use this, so the preview shows what is posted.
+ */
+export function youtubeDescriptionText(text: string, format: string): string {
+  let d = (text ?? "").replace(/[<>]/g, "");
+  if (format === "reel" && !/#shorts\b/i.test(d)) d = d ? `${d}\n\n#Shorts` : "#Shorts";
+  return d.slice(0, 5000);
 }

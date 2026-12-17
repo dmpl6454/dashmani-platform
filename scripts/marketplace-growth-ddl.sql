@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS "campaign_item_stats" (
     "remote_ref" VARCHAR(80),
     "resolved_at" TIMESTAMP(3),
     "resolve_attempts" INTEGER NOT NULL DEFAULT 0,
+    "relinked_at" TIMESTAMP(3),
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(3) NOT NULL,
 
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS "campaign_tracking" (
     "booking_id" VARCHAR(36) NOT NULL,
     "landing_url" VARCHAR(600),
     "coupon_code" VARCHAR(40),
+    "previous_landing_url" VARCHAR(600),
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(3) NOT NULL,
 

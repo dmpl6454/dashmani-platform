@@ -24,7 +24,7 @@ import { overlayKey } from "./render.service";
 import { priceFor, resolveCatalogueTargets } from "./rate-card.service";
 import { notifyStaffResubmitted, notifyStaffWithdrawn } from "./delivery.service";
 import { landingHost, postCaption, type TrackingText } from "@dashmani/shared/src/campaign/links";
-import { getTrackingMap, linkKey, linksEnabled, loadTrackingContext, trackingEditable, type TrackingContext } from "./tracking.service";
+import { getTrackingMap, linkKey, linksEnabled, loadTrackingContext, trackedLinkLength, trackingEditable, type TrackingContext } from "./tracking.service";
 import { expectedViewsOf } from "./item-stats.service";
 
 // Campaign bookings — the client's side of the lifecycle and the one state-transition helper
@@ -265,6 +265,9 @@ function shapeBooking(b: any, files?: Awaited<ReturnType<typeof resolveItemFiles
     // false while tracked links are switched off (production without TRACKED_LINK_BASE_URL):
     // the page then offers the coupon code only.
     linksAvailable: linksEnabled(),
+    // How long each account's tracked link will be (null while links are off): the preview fits
+    // the caption with a stand-in this long, so it is shortened where the post will be.
+    trackedLinkLength: trackedLinkLength(),
   };
 }
 

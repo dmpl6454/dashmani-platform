@@ -60,6 +60,12 @@ const SEED_WINDOW_DAYS = 30;
 const MAX_REAL_FAILURES = 6;
 const MAX_RESOLVE_ATTEMPTS = 3;
 const RETRY_MS = 6 * HOUR;
+/**
+ * A post paused for a fixable problem is asked again until this age, so a problem fixed shortly
+ * after day 14 still gets the 14-day read (the last successful read before day 14 always schedules
+ * the next one past it).
+ */
+const PAUSE_GRACE_DAYS = 21;
 const DUE_SCAN = 300;
 const SCAN_PAGES = 2;
 export const COULDNT_FIND = "We couldn't find this post on the page — check the link";
@@ -72,8 +78,9 @@ export const DELETED_ON_REQUEST = "The creator asked Meta to delete their data, 
  * we read through their login are that person's Platform Data, so they go with the request — and
  * reading stops for good. Every post booked on those pages gets a row with no numbers, no platform
  * id and no next read (also posts not measured or not live yet, so the job never seeds and reads
- * them later). Disconnecting a page in the portal is NOT a deletion request: those numbers stay as
- * the campaign's record. Runs inside the caller's transaction; a missing table is a no-op.
+ * them later). The typical views frozen in those bookings at checkout are removed as well.
+ * Disconnecting a page in the portal is NOT a deletion request: those numbers stay as the
+ * campaign's record. Runs inside the caller's transaction; a missing table is a no-op.
  */
 export async function clearCreatorPostNumbers(assetIds: string[], tx: Prisma.TransactionClient = prisma): Promise<number> {
   const ids = [...new Set(assetIds.filter(Boolean))];
@@ -88,6 +95,12 @@ export async function clearCreatorPostNumbers(assetIds: string[], tx: Prisma.Tra
     data: items.map((i) => ({ itemId: i.id, bookingId: i.bookingId, ...cleared })),
     skipDuplicates: true,
   });
+  // The typical views frozen at checkout for these posts were read through the same login: the
+  // brand stops seeing "expected ~48K views" for them too.
+  for (const i of items) {
+    await tx.$executeRaw`UPDATE campaign_bookings SET pricing_snapshot = pricing_snapshot #- ARRAY['expectedViews', ${i.id}]::text[]
+                          WHERE id = ${i.bookingId} AND pricing_snapshot IS NOT NULL AND jsonb_exists(pricing_snapshot -> 'expectedViews', ${i.id})`;
+  }
   return updated.count + created.count;
 }
 /**
@@ -152,7 +165,7 @@ export async function restartItemStats(itemId: string): Promise<void> {
     await prisma.campaignItemStat.updateMany({
       // ⚠️ the explicit `error: null` arm: `not` alone leaves out NULL rows in SQL.
       where: { itemId, OR: [{ error: null }, { error: { not: DELETED_ON_REQUEST } }] },
-      data: { remoteRef: null, resolvedAt: null, resolveAttempts: 0, attempts: 0, error: null, views: null, likes: null, comments: null, source: null, fetchedAt: null, nextFetchAt: new Date() },
+      data: { remoteRef: null, resolvedAt: null, resolveAttempts: 0, attempts: 0, error: null, views: null, likes: null, comments: null, source: null, fetchedAt: null, nextFetchAt: new Date(), relinkedAt: new Date() },
     });
   } catch (err) {
     console.warn(`[item-stats] restart after a link change failed: ${scrubSecrets(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
@@ -307,14 +320,22 @@ const objectMissing = (r: OauthGraphResult<unknown>) =>
 function stepDown(r: OauthGraphResult<unknown>, strikeKey: string): boolean {
   const kind = classifyGraph(r);
   if (kind === "server") return noteServerStrike(strikeKey);
-  return !isTransientGraphFailure(kind) && kind !== "auth" && !objectMissing(r);
+  return !isTransientGraphFailure(kind) && kind !== "auth" && !lostPageAccess(r) && !objectMissing(r);
 }
+
+/**
+ * Meta 190/492: the person behind the Page token lost their Page role or turned off two-factor
+ * sign-in. Every call with that token fails the same way until a person fixes it, so no poorer
+ * field set is tried and the post is paused, not failed.
+ */
+const lostPageAccess = (r: OauthGraphResult<unknown>) => r.errorCode === 190 && r.errorSubcode === 492;
 
 /** A failed Graph answer → what it means for the post. */
 function failureOutcome(r: OauthGraphResult<unknown>, what: string, ref?: string): Outcome {
   const kind = classifyGraph(r);
   if (isTransientGraphFailure(kind)) return { kind: "transient", regainMinutes: r.usage?.regainMinutes ?? null, ref };
   if (kind === "auth") return { kind: "paused", error: "The page's connection needs reconnecting.", ref };
+  if (lostPageAccess(r)) return { kind: "paused", error: "Facebook no longer gives us access to this Page (its admin needs the Page role and two-factor sign-in).", ref };
   return { kind: "failed", error: clip(`${what}: ${r.error ?? `HTTP ${r.status}`}`), ref };
 }
 
@@ -353,8 +374,19 @@ interface DueRow {
   attempts: number;
   resolveAttempts: number;
   fetchedAt: Date | null;
+  views: number | null;
+  relinkedAt: Date | null;
   createdAt: Date;
+  /** As read at the start of the run: every write is conditional on it (a link correction meanwhile wins). */
+  updatedAt: Date;
 }
+
+/**
+ * The time a hand-recorded post is looked for around: when its link was last corrected (the new
+ * post was made then, or shortly before), else when it went live.
+ */
+const findAnchor = (item: DueItem, row: DueRow): Date | null =>
+  row.relinkedAt && (!item.postedAt || row.relinkedAt > item.postedAt) ? row.relinkedAt : item.postedAt;
 
 /**
  * Where and how one post is read. `error` set = it can't be read at all (a real failure);
@@ -461,19 +493,19 @@ async function igMediaIdFromMetaPosts(item: DueItem): Promise<string | null> {
   return p?.metaPostId ?? null;
 }
 
-async function resolveIg(ctx: RunCtx, t: MetaTarget, item: DueItem): Promise<{ ref: string } | Outcome> {
+async function resolveIg(ctx: RunCtx, t: MetaTarget, item: DueItem, anchor: Date | null): Promise<{ ref: string } | Outcome> {
   if (item.remotePostId) return { ref: item.remotePostId };
   if (t.source === "staff_graph") {
     const id = await igMediaIdFromMetaPosts(item);
     if (id) return { ref: id };
   }
   const code = shortcodeOf(item.permalink);
-  if (!code || !item.postedAt) return { kind: "unresolved" };
+  if (!code || !anchor) return { kind: "unresolved" };
   let path = `${t.metaId}/media`;
   let params: Record<string, string | number | undefined> = {
     fields: "id,shortcode,timestamp",
-    since: unix(item.postedAt.getTime() - 3 * DAY),
-    until: unix(item.postedAt.getTime() + HOUR),
+    since: unix(anchor.getTime() - 3 * DAY),
+    until: unix(anchor.getTime() + HOUR),
     limit: 50,
   };
   const found: string[] = [];
@@ -602,7 +634,7 @@ function samePostLink(a: string | null | undefined, b: string | null | undefined
   return x != null && x === norm(b);
 }
 
-async function resolveFb(ctx: RunCtx, t: MetaTarget, item: DueItem): Promise<{ ref: string } | Outcome> {
+async function resolveFb(ctx: RunCtx, t: MetaTarget, item: DueItem, anchor: Date | null): Promise<{ ref: string } | Outcome> {
   const page = t.metaId;
   const fromUrl = facebookIdsFromUrl(item.permalink);
   if (item.remotePostId?.includes("_")) return { ref: item.remotePostId };
@@ -631,12 +663,12 @@ async function resolveFb(ctx: RunCtx, t: MetaTarget, item: DueItem): Promise<{ r
     const video = await resolveOpaqueFacebookUrl(item.permalink);
     if (video) return { ref: video };
   }
-  if (!item.postedAt) return { kind: "unresolved" };
+  if (!anchor) return { kind: "unresolved" };
   // The Page's own posts around the time the link was recorded, matched on the link itself.
   const r = await graph<{ data?: Array<{ id?: string; permalink_url?: string }> }>(ctx, t.pool, `${page}/published_posts`, {
     fields: "id,permalink_url,created_time",
-    since: unix(item.postedAt.getTime() - 3 * DAY),
-    until: unix(item.postedAt.getTime() + HOUR),
+    since: unix(anchor.getTime() - 3 * DAY),
+    until: unix(anchor.getTime() + HOUR),
     limit: 50,
   }, t.token!, keysOf(t, "item-stats-fb-find"));
   if (isRefused(r)) return { kind: "skip" };
@@ -713,7 +745,8 @@ function youtubeIdOf(item: DueItem, row: DueRow): string | null {
 type YtVideoStats = { views: number | null; likes: number | null; comments: number | null; channelId: string | null };
 type YtAnswer =
   | { ok: true; stats: Map<string, YtVideoStats> }
-  | { ok: false; quota: boolean; transient: boolean; error: string };
+  /** refused: the key or its settings were refused (400/401/403) — about our setup, not the videos. */
+  | { ok: false; quota: boolean; transient: boolean; refused?: boolean; error: string };
 
 async function ytVideos(ids: string[], key: string): Promise<YtAnswer> {
   try {
@@ -731,7 +764,12 @@ async function ytVideos(ids: string[], key: string): Promise<YtAnswer> {
     }
     // Google sometimes reports a spent quota with HTTP 200: the body decides.
     if (youtubeQuotaRefusal(body)) return { ok: false, quota: true, transient: true, error: "YouTube quota spent" };
-    if (!res.ok || body?.error) return { ok: false, quota: false, transient: res.status >= 500 || res.status === 429, error: `YouTube refused the request (HTTP ${res.status})` };
+    if (!res.ok || body?.error) {
+      const transient = res.status >= 500 || res.status === 429;
+      // videos.list names our own ids: a 400/401/403 is about the key (invalid, restricted to
+      // another IP) — never one video's fault, so it must not count against every post.
+      return { ok: false, quota: false, transient, refused: !transient && [400, 401, 403].includes(res.status), error: `YouTube refused the request (HTTP ${res.status})` };
+    }
     const stats = new Map<string, YtVideoStats>();
     for (const it of body?.items ?? []) {
       if (!it.id) continue;
@@ -774,9 +812,10 @@ async function measureYoutube(ctx: RunCtx, work: Array<{ item: DueItem; row: Due
     if (id) withId.push({ itemId: w.item.id, videoId: id });
     else out.set(w.item.id, { kind: "unresolved" });
   }
+  let keyRefused = false;
   for (let i = 0; i < withId.length; i += 50) {
     const chunk = withId.slice(i, i + 50);
-    if (!key || ytBlocked() || ctx.ytUsed >= ctx.ytUnits || ytUnitsLeft() < 1) {
+    if (!key || keyRefused || ytBlocked() || ctx.ytUsed >= ctx.ytUnits || ytUnitsLeft() < 1) {
       for (const c of chunk) out.set(c.itemId, { kind: "skip" });
       continue;
     }
@@ -785,8 +824,15 @@ async function measureYoutube(ctx: RunCtx, work: Array<{ item: DueItem; row: Due
     ytNoteUnits(1);
     if (!ans.ok) {
       if (ans.quota) ytMarkQuotaSpent();
+      if (ans.refused) {
+        keyRefused = true;
+        console.warn(`[item-stats] ${ans.error}: YouTube posts are left for the next run (no attempt counted)`);
+      }
       for (const c of chunk) {
-        out.set(c.itemId, ans.quota ? { kind: "skip", ref: c.videoId } : ans.transient ? { kind: "transient", regainMinutes: null, ref: c.videoId } : { kind: "failed", error: ans.error, ref: c.videoId });
+        out.set(
+          c.itemId,
+          ans.quota || ans.refused ? { kind: "skip", ref: c.videoId } : ans.transient ? { kind: "transient", regainMinutes: null, ref: c.videoId } : { kind: "failed", error: ans.error, ref: c.videoId },
+        );
       }
       continue;
     }
@@ -823,7 +869,8 @@ async function measureMeta(ctx: RunCtx, item: DueItem, row: DueRow, t: MetaTarge
   const ourFbVideo = (ref: string | null) => t.source === "staff_graph" && t.platform === "facebook" && !!ref && !ref.includes("_");
   let ref = ourFbVideo(row.remoteRef) ? null : row.remoteRef;
   if (!ref) {
-    const resolved = t.platform === "instagram" ? await resolveIg(ctx, t, item) : await resolveFb(ctx, t, item);
+    const anchor = findAnchor(item, row);
+    const resolved = t.platform === "instagram" ? await resolveIg(ctx, t, item, anchor) : await resolveFb(ctx, t, item, anchor);
     if (!("ref" in resolved) || "kind" in resolved) return resolved as Outcome;
     ref = resolved.ref;
   }
@@ -842,51 +889,43 @@ function nextAfterSuccess(postedAt: Date | null, now: Date): Date | null {
 
 async function applyOutcome(row: DueRow, item: DueItem, o: Outcome, now: Date): Promise<keyof ItemStatsOutcome | null> {
   const refData = (ref?: string) => (ref && ref !== row.remoteRef ? { remoteRef: ref.slice(0, 80), resolvedAt: now } : {});
-  const where = { itemId: row.itemId };
+  // Only the row as this run read it: a link corrected meanwhile (restartItemStats) wins, and the
+  // old post's id and numbers are not written over it.
+  const where = { itemId: row.itemId, updatedAt: row.updatedAt };
+  const age = now.getTime() - (item.postedAt ?? row.createdAt).getTime();
+  const write = async (data: Prisma.CampaignItemStatUpdateManyMutationInput, k: keyof ItemStatsOutcome) =>
+    (await prisma.campaignItemStat.updateMany({ where, data })).count === 1 ? k : null;
   switch (o.kind) {
-    case "ok":
-      await prisma.campaignItemStat.updateMany({
-        where,
-        data: { views: o.views, likes: o.likes, comments: o.comments, source: o.source, fetchedAt: now, attempts: 0, error: null, nextFetchAt: nextAfterSuccess(item.postedAt, now), ...refData(o.ref) },
-      });
-      return "measured";
+    case "ok": {
+      // A read that didn't ask for views (a step-down) keeps the stored views and their time:
+      // it can't be the final read either, or older views would read as final. Asked again in
+      // 6 h until the grace age; past it, they stay as they are, with the time they were read.
+      const keptViews = o.views === undefined && row.views != null;
+      let next = nextAfterSuccess(item.postedAt, now);
+      if (keptViews && next == null && age < PAUSE_GRACE_DAYS * DAY) next = new Date(now.getTime() + RETRY_MS);
+      return write(
+        { views: o.views, likes: o.likes, comments: o.comments, source: o.source, ...(keptViews ? {} : { fetchedAt: now }), attempts: 0, error: null, nextFetchAt: next, ...refData(o.ref) },
+        "measured",
+      );
+    }
     case "failed": {
       const attempts = row.attempts + 1;
-      await prisma.campaignItemStat.updateMany({
-        where,
-        data: { attempts, error: clip(o.error), nextFetchAt: o.stop || attempts >= MAX_REAL_FAILURES ? null : new Date(now.getTime() + RETRY_MS), ...refData(o.ref) },
-      });
-      return "failed";
+      return write({ attempts, error: clip(o.error), nextFetchAt: o.stop || attempts >= MAX_REAL_FAILURES ? null : new Date(now.getTime() + RETRY_MS), ...refData(o.ref) }, "failed");
     }
-    case "paused": {
-      // Asked again every 6 h until the post is 14 days old (when its numbers would be final);
-      // past that, stopped with the reason kept (so its last numbers never read as final).
-      const since = (item.postedAt ?? row.createdAt).getTime();
-      await prisma.campaignItemStat.updateMany({
-        where,
-        data: { error: clip(o.error), nextFetchAt: now.getTime() - since < 14 * DAY ? new Date(now.getTime() + RETRY_MS) : null, ...refData(o.ref) },
-      });
-      return "paused";
-    }
+    case "paused":
+      // Asked again every 6 h until the grace age (past the 14-day read); then stopped with the
+      // reason kept (so its last numbers never read as final).
+      return write({ error: clip(o.error), nextFetchAt: age < PAUSE_GRACE_DAYS * DAY ? new Date(now.getTime() + RETRY_MS) : null, ...refData(o.ref) }, "paused");
     case "transient":
-      await prisma.campaignItemStat.updateMany({
-        where,
-        data: { nextFetchAt: new Date(now.getTime() + Math.max(30, o.regainMinutes ?? 0) * MIN), ...refData(o.ref) },
-      });
-      return "transient";
+      return write({ nextFetchAt: new Date(now.getTime() + Math.max(30, o.regainMinutes ?? 0) * MIN), ...refData(o.ref) }, "transient");
     case "unresolved": {
       const tries = row.resolveAttempts + 1;
-      await prisma.campaignItemStat.updateMany({
-        where,
-        data: { resolveAttempts: tries, error: COULDNT_FIND, nextFetchAt: tries >= MAX_RESOLVE_ATTEMPTS ? null : new Date(now.getTime() + RETRY_MS) },
-      });
-      return "unresolved";
+      return write({ resolveAttempts: tries, error: COULDNT_FIND, nextFetchAt: tries >= MAX_RESOLVE_ATTEMPTS ? null : new Date(now.getTime() + RETRY_MS) }, "unresolved");
     }
     case "skip":
       // Nothing was asked (a pause, a spent budget or quota): no attempt counted, nothing stored —
       // only moved behind the posts that are due, so it never holds the head of the queue.
-      await prisma.campaignItemStat.updateMany({ where, data: { nextFetchAt: new Date(now.getTime() + 30 * MIN), ...refData(o.ref) } });
-      return "skipped";
+      return write({ nextFetchAt: new Date(now.getTime() + 30 * MIN), ...refData(o.ref) }, "skipped");
   }
 }
 
@@ -955,7 +994,7 @@ export async function refreshItemStats(opts: { now?: Date } = {}): Promise<ItemS
       where: { nextFetchAt: { lte: now } },
       orderBy: { nextFetchAt: "asc" },
       take: DUE_SCAN,
-      select: { itemId: true, remoteRef: true, attempts: true, resolveAttempts: true, fetchedAt: true, createdAt: true },
+      select: { itemId: true, remoteRef: true, attempts: true, resolveAttempts: true, fetchedAt: true, views: true, relinkedAt: true, createdAt: true, updatedAt: true },
     });
     if (!dueRows.length) return out;
     const items = await prisma.campaignBookingItem.findMany({

@@ -359,25 +359,33 @@ export async function notifyStaffWithdrawn(bookingId: string) {
  */
 
 /**
- * A post's numbers for the brand, field by field from the post-results job and (our own pages) the
- * Meta posts sync. The job's final figure (14 days after posting, what the expected views are
- * compared with) always wins; before that, the newer reading does. A read that didn't give a
- * number (a video read, a Page that can't) never hides the other source's.
+ * A post's numbers for the brand, from the post-results job and (our own pages) the Meta posts
+ * sync, each number from the source that has it best:
+ *  • views: the job's, unless the sync read views later than the job (its insights pass re-reads
+ *    a new post every 12 h) — never once the job's figure is final — or the job has none;
+ *  • likes and comments: the job's (it reads them by id on every read); the sync's freeze once a
+ *    post leaves its newest-25 window, so they only fill a number the job lacks.
+ * `measuredAt` is the time of the views shown, and `final` is true only when every number shown
+ * came from the job's final read (a number filled from the sync is never "final").
  */
-function mergedMetrics(
+export function mergedMetrics(
   measured: { views: number | null; likes: number | null; comments: number | null; measuredAt: Date; final: boolean } | null,
   synced: { views: number | null; likes: number | null; comments: number | null; metricsFetchedAt: Date | null } | null,
 ) {
   if (!measured && !synced) return null;
-  const sync = synced ? { views: synced.views, likes: synced.likes, comments: synced.comments, measuredAt: synced.metricsFetchedAt } : null;
-  const syncFirst = !!sync?.measuredAt && !!measured && !measured.final && sync.measuredAt.getTime() > measured.measuredAt.getTime();
-  const [a, b] = syncFirst ? [sync, measured] : [measured ?? sync, measured ? sync : null];
+  if (!measured) return { views: synced!.views, likes: synced!.likes, comments: synced!.comments, measuredAt: synced!.metricsFetchedAt, final: false };
+  if (!synced) return { views: measured.views, likes: measured.likes, comments: measured.comments, measuredAt: measured.measuredAt, final: measured.final };
+  const syncAt = synced.metricsFetchedAt;
+  const viewsFromSync =
+    synced.views != null && (measured.views == null || (!measured.final && !!syncAt && syncAt.getTime() > measured.measuredAt.getTime()));
+  const likesFromSync = measured.likes == null && synced.likes != null;
+  const commentsFromSync = measured.comments == null && synced.comments != null;
   return {
-    views: a?.views ?? b?.views ?? null,
-    likes: a?.likes ?? b?.likes ?? null,
-    comments: a?.comments ?? b?.comments ?? null,
-    measuredAt: a?.measuredAt ?? b?.measuredAt ?? null,
-    final: measured?.final ?? false,
+    views: viewsFromSync ? synced.views : measured.views,
+    likes: likesFromSync ? synced.likes : measured.likes,
+    comments: commentsFromSync ? synced.comments : measured.comments,
+    measuredAt: viewsFromSync ? syncAt : measured.measuredAt,
+    final: measured.final && !viewsFromSync && !likesFromSync && !commentsFromSync,
   };
 }
 

@@ -20,8 +20,10 @@
  *    the creator's invoice, the account paid (hint + encrypted copy) and the link paid for. History,
  *    the CSV, the creator's Earnings page and the emails read only these frozen columns.
  *  • Privacy: the creator never sees the client's price, the client, the margin, the booking's
- *    internal name or staff's void reason (they get a fixed sentence). Full account and tax numbers
- *    appear only on the admin desk and in the admin CSV, and each reveal / export is audit-logged.
+ *    internal name or staff's void reason (they get a fixed sentence). Full account numbers appear
+ *    only on the admin desk and in the admin CSV, and each desk reveal / export is audit-logged.
+ *    Full tax numbers also appear on the admin creator page (owner decision, 2026-11-12: admins
+ *    pay the creator), which is not audit-logged.
  *  • Emails never block a record or a void; `emailed_at` is stamped only after a send went out.
  */
 import { randomBytes } from "crypto";
@@ -38,6 +40,7 @@ import { createAuditLog } from "../audit.service";
 import { logBookingEvent, type Actor } from "../campaign/booking.service";
 import { getSellerOrDefaults } from "../sales/settings.service";
 import { csvDocument, csvMoney } from "../sales/csv";
+import { sameLinkIds } from "../campaign/post-link";
 import { hintFor, readCreatorTaxRecord, taxSummary } from "./creator-tax.service";
 import { changedRecently, getPayoutAccountView, readPayoutAccountForAdmin, readPayoutAccountRow } from "./creator-payout-account.service";
 import { CREATOR_SUPPORT_EMAIL, PAYOUT_VOIDED_SENTENCE, sendPayoutCancelledEmail, sendPayoutRecordedEmail } from "./creator-email";
@@ -97,7 +100,7 @@ export async function payoutDaysSetting(): Promise<number | null> {
 // ── Which posts are what ─────────────────────────────────────────────────────────────────────
 
 export type EarningStatus = "upcoming" | "waiting" | "checking" | "paid" | "not_paid";
-export type DecisionReason = "booking_closed" | "declined_before_live" | "no_link" | "no_amount";
+export type DecisionReason = "booking_closed" | "declined_before_live" | "no_link" | "no_amount" | "same_link";
 
 export interface ClassifyInput {
   status: string;
@@ -129,6 +132,26 @@ export function decisionReasonText(code: DecisionReason, bookingStatus: string):
       return "no post link yet";
     case "no_amount":
       return "no payout amount";
+    case "same_link":
+      return "the same post link as another booking on this page";
+  }
+}
+
+/**
+ * The creator's live posts that share their post link with another live post on the same page
+ * (one post can't be paid as two bookings): each needs a decision. Bounded; a read failure reads
+ * as none (the record-time check in post-link.ts is the main guard).
+ */
+async function sameLinkPosts(db: Tx | typeof prisma, creatorId: string): Promise<Set<string>> {
+  try {
+    const rows = await db.campaignBookingItem.findMany({
+      where: { creatorId, targetType: "creator_asset", status: { in: LIVE }, permalink: { not: null } },
+      select: { id: true, targetType: true, targetId: true, permalink: true },
+      take: 2000,
+    });
+    return sameLinkIds(rows);
+  } catch {
+    return new Set();
   }
 }
 
@@ -467,8 +490,9 @@ export async function getPayoutDesk(creatorId: string, staff: { id: string; ip?:
   };
   const items: Array<ReturnType<typeof view>> = [];
   const needsDecision: Array<ReturnType<typeof view> & { reasonCode: DecisionReason; reason: string }> = [];
+  const sameLink = await sameLinkPosts(prisma, creatorId);
   for (const i of rows) {
-    const reason = decisionReason({ ...i, bookingStatus: i.booking.status });
+    const reason = decisionReason({ ...i, bookingStatus: i.booking.status }) ?? (sameLink.has(i.id) ? "same_link" : null);
     if (reason) needsDecision.push({ ...view(i), reasonCode: reason, reason: decisionReasonText(reason, i.booking.status) });
     else items.push(view(i));
   }
@@ -600,6 +624,7 @@ async function recordInTx(tx: Tx, input: RecordPayoutInput, staffId: string, cod
   const paidIds = new Set(standing.map((s) => s.activeItemId));
   const byId = new Map(rows.map((r) => [r.id, r]));
   const confirmed = new Set(input.confirmItemIds ?? []);
+  const sameLink = await sameLinkPosts(tx, c.id);
   const lines: Line[] = [];
   for (const [idx, req] of input.items.entries()) {
     const it = byId.get(req.itemId);
@@ -609,7 +634,7 @@ async function recordInTx(tx: Tx, input: RecordPayoutInput, staffId: string, cod
     const label = itemLabel(it);
     if (!LIVE.includes(it.status)) throw new AppError(409, "NOT_PAYABLE", `${label} isn't live, so it can't be paid yet.`, fieldOf(idx));
     if (paidIds.has(it.id)) throw new AppError(409, "ALREADY_PAID", `${label} has already been paid. Reload the desk.`, fieldOf(idx));
-    const reason = decisionReason({ ...it, bookingStatus: it.booking.status });
+    const reason = decisionReason({ ...it, bookingStatus: it.booking.status }) ?? (sameLink.has(it.id) ? "same_link" : null);
     if (reason && !confirmed.has(it.id)) {
       throw new AppError(409, "NEEDS_DECISION", `${label} needs a decision first (${decisionReasonText(reason, it.booking.status)}). Tick it to confirm.`, fieldOf(idx));
     }
@@ -666,6 +691,13 @@ async function recordInTx(tx: Tx, input: RecordPayoutInput, staffId: string, cod
     const current = acc ? acc.updatedAt.getTime() : null;
     if (seen !== current) {
       throw new AppError(409, "PAYOUT_ACCOUNT_CHANGED", "The creator changed their payout details — reload and check them.");
+    }
+    // The same for the tax details: they are frozen on the record, and GST / TDS were worked out
+    // from the ones on screen (a GSTIN saved after the desk loaded must not be paid unseen).
+    const taxSeen = input.taxSeenAt ? new Date(input.taxSeenAt).getTime() : null;
+    const taxNow = taxRec.state === "ok" && taxRec.changedAt ? taxRec.changedAt.getTime() : null;
+    if (taxSeen !== taxNow) {
+      throw new AppError(409, "TAX_DETAILS_CHANGED", "The creator changed their tax details — reload and check them.");
     }
     if (input.mode === "bank_transfer" || input.mode === "upi") {
       const need = input.mode === "upi" ? "upi" : "bank";

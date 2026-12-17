@@ -44,12 +44,14 @@ import {
   __resetTrackingForTesting,
   ensureLinks,
   flushClicks,
+  flushForExit,
   invalidateLinkCache,
   linkActive,
   linkUrl,
   visitorKey,
 } from "../src/services/campaign/tracking.service";
-import { __resetItemStatsForTesting, COULDNT_FIND, facebookIdsFromUrl, itemStatsCovers, refreshItemStats, statsViewOf } from "../src/services/campaign/item-stats.service";
+import { __resetItemStatsForTesting, COULDNT_FIND, facebookIdsFromUrl, itemStatsCovers, refreshItemStats, restartItemStats, statsViewOf } from "../src/services/campaign/item-stats.service";
+import { mergedMetrics } from "../src/services/campaign/delivery.service";
 import { itemText } from "../src/services/campaign/booking.service";
 import { getBooking as getSalesBooking } from "../src/services/sales/bookings.service";
 import { dateToIST } from "@dashmani/shared";
@@ -558,6 +560,29 @@ describe("marketplace tracked links and post results", () => {
       expect((await visit(c, "2001:db8:bb:1::3")).status).toBe(503);
     });
 
+    it("on shutdown, clicks that came in during a flush are written too", async () => {
+      const { code } = await liveLink();
+      const linkId = (await prisma.campaignLink.findFirstOrThrow({ where: { code } })).id;
+      await visit(code, "198.51.100.20");
+      // Hold the first flush's write until we say so.
+      const real = prisma.$transaction.bind(prisma);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const spy = vi.spyOn(prisma, "$transaction").mockImplementationOnce((async (arg: never) => {
+        await gate;
+        return real(arg);
+      }) as never);
+      const inFlight = flushClicks();
+      await visit(code, "198.51.100.21"); // arrives while the first flush is writing
+      const exiting = flushForExit();
+      release();
+      await exiting;
+      await inFlight;
+      spy.mockRestore();
+      expect((await prisma.campaignLink.findUniqueOrThrow({ where: { id: linkId } })).clicks).toBe(2);
+      expect(__clickBufferForTesting()).toEqual({});
+    });
+
     it("a failed flush keeps its clicks for the next one (and writes nothing half-way)", async () => {
       const { code } = await liveLink();
       const linkId = (await prisma.campaignLink.findFirstOrThrow({ where: { code } })).id;
@@ -639,6 +664,115 @@ describe("marketplace tracked links and post results", () => {
       expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: "https://shop.brandq.test/diwali/other" })).status).toBe(200);
       const ev = await prisma.campaignBookingEvent.findFirstOrThrow({ where: { bookingId: b.id }, orderBy: { createdAt: "desc" } });
       expect(ev.note).toContain("Tracked links now open https://shop.brandq.test/diwali/other (was https://shop.brandq.test/diwali/secret-path");
+    });
+
+    it("links turned off can be turned back on after posts are up, and a removed code can be set again", async () => {
+      const b = await makeBooking({
+        items: [
+          { targetId: fbAssetId, platform: "facebook", status: "posted_manual", permalink: "https://www.facebook.com/filmeflicks/posts/1", postedAt: new Date() },
+          { targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "posted_manual", permalink: "https://www.facebook.com/ashaeats/posts/2", postedAt: new Date(), creator: true, accepted: true },
+        ],
+        tracking: { landingUrl: LANDING, couponCode: "DIWALI10" },
+      });
+      await ensureLinks(b.id);
+      const code = await codeOf(b.id, fbAssetId);
+      expect((await visit(code)).status).toBe(302);
+      // The kill switch: every link stops, but the campaign remembers where they went.
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      expect(await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: b.id } })).toMatchObject({ landingUrl: null, couponCode: "DIWALI10", previousLandingUrl: LANDING });
+      expect((await visit(code, "203.0.113.30")).status).toBe(404);
+      vi.mocked(sendEmail).mockClear();
+      // Back on: the posts carry these links, so this is not a "first" link.
+      const back = await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: LANDING });
+      expect(back.status).toBe(200);
+      expect((await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: b.id } })).previousLandingUrl).toBeNull();
+      expect((await visit(code, "203.0.113.31")).status).toBe(302);
+      // The creator who accepted is told their link works again.
+      await vi.waitFor(() => expect(vi.mocked(sendEmail).mock.calls.some((c) => String(c[0]?.subject ?? c[1] ?? "").includes("works again"))).toBe(true));
+      // Codes: removing the campaign code and setting it again is fine — the posts carry it.
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: LANDING, couponCode: null })).status).toBe(200);
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: LANDING, couponCode: "DIWALI10" })).status).toBe(200);
+      // Turned off with no code left: the row stays, holding only where the links went.
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: null, couponCode: null, disableLinks: true })).status).toBe(200);
+      expect(await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: b.id } })).toMatchObject({ landingUrl: null, couponCode: null, previousLandingUrl: LANDING });
+      expect((await asClient().get(`/client/campaigns/${b.id}`)).body.data.tracking).toBeNull();
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: LANDING })).status).toBe(200);
+    });
+
+    it("a first link or code is refused once a creator accepted a post to make by hand, or a post is being published", async () => {
+      const byHand = await makeBooking({ items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "manual_pending", creator: true, accepted: true }] });
+      const link = await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: LANDING });
+      expect(link.status).toBe(409);
+      expect(link.body.error.code).toBe("POSTS_ALREADY_LIVE");
+      expect(link.body.error.message).toContain("with a creator to post by hand");
+      expect((await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(409);
+      // An Instagram container already holds the caption: the post goes up without the code.
+      const publishing = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "queued" }] });
+      await prisma.campaignBookingItem.update({ where: { id: publishing.items[0].id }, data: { containerId: "17890000000000001" } });
+      expect((await asAdmin().put(`/admin/campaigns/${publishing.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(409);
+      // Queued but not started, or a creator whose post we publish: the new text reaches it. No email
+      // claims a link changed (there was none).
+      vi.mocked(sendEmail).mockClear();
+      const queued = await makeBooking({
+        items: [
+          { targetId: igAssetId, platform: "instagram", status: "queued" },
+          { targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true },
+        ],
+      });
+      expect((await asAdmin().put(`/admin/campaigns/${queued.id}/tracking`, { landingUrl: LANDING, couponCode: "EARLY10" })).status).toBe(200);
+      expect(await prisma.campaignLink.count({ where: { bookingId: queued.id, couponCode: "EARLY10" } })).toBe(2);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(vi.mocked(sendEmail).mock.calls.length).toBe(0);
+    });
+
+    it("the history names both full links of a same-site change, however long", async () => {
+      const a = `https://shop.brandq.test/p/${"a".repeat(540)}`;
+      const z = `https://shop.brandq.test/q/${"b".repeat(540)}`;
+      const b = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "manual_pending" }], tracking: { landingUrl: a } });
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: z })).status).toBe(200);
+      const stored = (await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: b.id } })).landingUrl!;
+      const ev = await prisma.campaignBookingEvent.findFirstOrThrow({ where: { bookingId: b.id }, orderBy: { createdAt: "desc" } });
+      expect(ev.note).toBe(`Tracked links now open ${stored} (was ${a})`);
+      expect(ev.note!.length).toBeGreaterThan(1000);
+    });
+
+    it("a failed post that staff post by hand shows its real tracked link, which works as soon as the post is recorded", async () => {
+      const b = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "failed" }], tracking: { landingUrl: LANDING, couponCode: "DIWALI10" } });
+      await ensureLinks(b.id);
+      const code = await codeOf(b.id, fbAssetId);
+      const page = await asAdmin().get(`/admin/campaigns/${b.id}`);
+      expect(page.status).toBe(200);
+      const item = page.body.data.items[0];
+      expect(item.postText.caption).toContain(linkUrl(code)!);
+      expect(item.postText.caption).not.toContain("[your tracked link]");
+      expect(item.link).toMatchObject({ url: linkUrl(code), coupon: "DIWALI10", tappable: true });
+      // Not working while the post is failed…
+      expect((await visit(code, "203.0.113.40")).status).toBe(404);
+      const posted = await asAdmin().post(`/admin/campaigns/${b.id}/items/${b.items[0].id}/posted`, { url: "https://www.facebook.com/filmeflicks/posts/987654321" });
+      expect(posted.status).toBe(200);
+      // …and working at once after it is recorded (no 60-second wait on the old answer).
+      expect((await visit(code, "203.0.113.41")).status).toBe(302);
+    });
+
+    it("one post can't be recorded for two bookings on the same page — by the creator or by staff", async () => {
+      const first = await makeBooking({ reviewed: false, items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "manual_pending", creator: true, accepted: true }] });
+      const second = await makeBooking({ reviewed: false, items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "manual_pending", creator: true, accepted: true }] });
+      const url = "https://www.facebook.com/ashaeats/posts/5550001";
+      expect((await asCreator().post(`/creator/offers/${first.items[0].id}/posted`, { url })).status).toBe(200);
+      const again = await asCreator().post(`/creator/offers/${second.items[0].id}/posted`, { url: `${url}/` });
+      expect(again.status).toBe(409);
+      expect(again.body.error.code).toBe("SAME_POST_LINK");
+      expect((await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: second.items[0].id } })).status).toBe("manual_pending");
+      // Its own post is fine.
+      expect((await asCreator().post(`/creator/offers/${second.items[0].id}/posted`, { url: "https://www.facebook.com/ashaeats/posts/5550002" })).status).toBe(200);
+      // Staff on our own pages: the same rule.
+      const a = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "manual_pending" }] });
+      const z = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "manual_pending" }] });
+      const ours = "https://www.facebook.com/filmeflicks/posts/7770001";
+      expect((await asAdmin().post(`/admin/campaigns/${a.id}/items/${a.items[0].id}/posted`, { url: ours })).status).toBe(200);
+      const dup = await asAdmin().post(`/admin/campaigns/${z.id}/items/${z.items[0].id}/posted`, { url: ours });
+      expect(dup.status).toBe(409);
+      expect(dup.body.error.code).toBe("SAME_POST_LINK");
     });
 
     it("an account's own code stays saved — and shown — when the campaign's link and code are cleared", async () => {
@@ -832,7 +966,7 @@ describe("marketplace tracked links and post results", () => {
       expect(await statOf(itemId)).toMatchObject({ views: 50_000, likes: 42 });
     });
 
-    it("a page whose connection needs reconnecting is paused, not failed: read again once it's fixed, stopped (not final) past 14 days", async () => {
+    it("a page whose connection needs reconnecting is paused, not failed: read again once it's fixed, stopped (not final) past 21 days", async () => {
       creatorPartOn();
       const b = await makeBooking({
         reviewed: false,
@@ -860,14 +994,172 @@ describe("marketplace tracked links and post results", () => {
         : graphError(100, "unexpected"));
       expect((await refreshItemStats()).measured).toBe(1);
       expect(await statOf(itemId)).toMatchObject({ views: 11_000, likes: 20, attempts: 0, error: null });
-      // A suspended creator past the post's 14 days: stopped, the reason kept — so its last numbers never read as final.
+      // A suspended creator just past the post's 14 days: still asked again (a fix within the grace
+      // still gets the 14-day read)…
       await prisma.campaignBookingItem.update({ where: { id: itemId }, data: { postedAt: new Date(Date.now() - 15 * 24 * H) } });
       await prisma.creator.update({ where: { id: creatorId }, data: { status: "suspended" } });
+      await due(itemId);
+      expect((await refreshItemStats()).paused).toBe(1);
+      expect((await statOf(itemId)).nextFetchAt).not.toBeNull();
+      // …and past 21 days: stopped, the reason kept — so its last numbers never read as final.
+      await prisma.campaignBookingItem.update({ where: { id: itemId }, data: { postedAt: new Date(Date.now() - 22 * 24 * H) } });
       await due(itemId);
       expect((await refreshItemStats()).paused).toBe(1);
       const st = await statOf(itemId);
       expect(st).toMatchObject({ views: 11_000, nextFetchAt: null, attempts: 0, error: "The creator's account isn't active." });
       expect(statsViewOf(st)?.final).toBe(false);
+    });
+
+    it("lost Page access (Meta 190/492) pauses the post after one call, and it is read again once fixed", async () => {
+      const b = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "posted_manual", permalink: "https://www.facebook.com/filmeflicks/posts/4921", postedAt: new Date(Date.now() - H) }] });
+      const itemId = b.items[0].id;
+      const ref = `${PAGE_ID}_4921`;
+      await prisma.campaignItemStat.create({ data: { itemId, bookingId: b.id, views: 700, likes: 7, comments: 1, source: "staff_graph", fetchedAt: new Date(Date.now() - 7 * H), remoteRef: ref, nextFetchAt: new Date(Date.now() - 1000) } });
+      handler = () => json({ error: { code: 190, error_subcode: 492, message: "The user must be an administrator, editor, or moderator of the page in order to impersonate it." } }, 400);
+      for (let run = 1; run <= 7; run++) {
+        expect((await refreshItemStats()).paused, `run ${run}`).toBe(1);
+        const st = await statOf(itemId);
+        expect(st).toMatchObject({ views: 700, attempts: 0 });
+        expect(st.error).toContain("two-factor");
+        expect(st.nextFetchAt).not.toBeNull();
+        await due(itemId);
+      }
+      // One call per read: no poorer field set is tried for a token that can't read the Page at all.
+      expect(graphCalls(`/${ref}`)).toHaveLength(7);
+      handler = (c) => (c.path === `/${ref}`
+        ? json({ id: ref, likes: { summary: { total_count: 9 } }, comments: { summary: { total_count: 2 } }, insights: { data: [{ name: "post_media_view", values: [{ value: 900 }] }] } })
+        : graphError(100, "unexpected"));
+      expect((await refreshItemStats()).measured).toBe(1);
+      expect(await statOf(itemId)).toMatchObject({ views: 900, attempts: 0, error: null });
+    });
+
+    it("a YouTube key refusal counts against no post: they are read again once the key works", async () => {
+      vi.stubEnv("YOUTUBE_API_KEY", "yt-key-test");
+      const ch = await prisma.socialAccount.findFirst({ where: { platform: { slug: "youtube" } } });
+      const b = await makeBooking({ format: "post", items: [{ targetType: "social_account", targetId: ch?.id ?? "00000000-0000-0000-0000-0000000000bb", platform: "youtube", status: "posted_manual", permalink: "https://youtu.be/abcdefghijk", postedAt: new Date(Date.now() - H) }] });
+      const itemId = b.items[0].id;
+      await prisma.campaignItemStat.create({ data: { itemId, bookingId: b.id, nextFetchAt: new Date(Date.now() - 1000) } });
+      handler = (c) => (c.host.includes("googleapis.com") ? json({ error: { code: 403, message: "Requests from this server are blocked.", errors: [{ reason: "ipRefererBlocked" }] } }, 403) : graphError(100, "unexpected"));
+      for (let run = 1; run <= 7; run++) {
+        expect((await refreshItemStats()).skipped, `run ${run}`).toBe(1);
+        const st = await statOf(itemId);
+        expect(st).toMatchObject({ attempts: 0, error: null });
+        expect(st.nextFetchAt).not.toBeNull();
+        await due(itemId);
+      }
+      handler = (c) => (c.host.includes("googleapis.com")
+        ? json({ items: [{ id: "abcdefghijk", statistics: { viewCount: "5000", likeCount: "70", commentCount: "4" }, snippet: { channelId: null } }] })
+        : graphError(100, "unexpected"));
+      expect((await refreshItemStats()).measured).toBe(1);
+      expect(await statOf(itemId)).toMatchObject({ views: 5000, likes: 70, attempts: 0, error: null });
+    });
+
+    it("a link corrected while the job is reading the old one wins: the old post's id and numbers are not written over it", async () => {
+      const b = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "posted_manual", permalink: "https://www.instagram.com/p/DOLDAA/", postedAt: new Date(Date.now() - H) }] });
+      const itemId = b.items[0].id;
+      await prisma.campaignItemStat.create({ data: { itemId, bookingId: b.id, nextFetchAt: new Date(Date.now() - 1000) } });
+      await prisma.metaPost.create({ data: { assetId: igAssetId, metaPostId: "MEDIA_OLD", matchId: "DOLDAA", permalink: "https://www.instagram.com/p/DOLDAA/", metricsStatus: "pending" } });
+      handler = async (c) => {
+        if (c.path === "/MEDIA_OLD") {
+          // The link is corrected while the old post's numbers are on their way back.
+          await prisma.campaignBookingItem.update({ where: { id: itemId }, data: { permalink: "https://www.instagram.com/p/DNEWBB/" } });
+          await restartItemStats(itemId);
+          return json({ id: "MEDIA_OLD", like_count: 5, comments_count: 1, insights: { data: [{ name: "views", values: [{ value: 400 }] }] } });
+        }
+        return graphError(100, "unexpected");
+      };
+      await refreshItemStats();
+      const st = await statOf(itemId);
+      expect(st).toMatchObject({ remoteRef: null, views: null, likes: null, fetchedAt: null });
+      expect(st.relinkedAt).not.toBeNull();
+    });
+
+    it("after a link is corrected the new post is looked for around the correction, not the first link's time", async () => {
+      creatorPartOn();
+      const igCreatorPage = await prisma.creatorAsset.create({
+        data: {
+          creatorId, connectionId: (await prisma.creatorAsset.findUniqueOrThrow({ where: { id: creatorPageId } })).connectionId, kind: "instagram_account", metaId: "17841400000000999", name: "Asha IG", username: "asha.ig",
+          canPublish: true, enabled: true,
+        },
+      });
+      const posted = new Date(Date.now() - 5 * 24 * H);
+      const b = await makeBooking({
+        reviewed: false,
+        items: [{ targetType: "creator_asset", targetId: igCreatorPage.id, platform: "instagram", status: "posted_manual", creator: true, accepted: true, permalink: "https://www.instagram.com/p/DFIRST1/", postedAt: posted }],
+      });
+      const itemId = b.items[0].id;
+      await prisma.campaignItemStat.create({ data: { itemId, bookingId: b.id, nextFetchAt: new Date(Date.now() - 1000) } });
+      const fixed = await asCreator().post(`/creator/offers/${itemId}/posted`, { url: "https://www.instagram.com/p/DSECOND2/" });
+      expect(fixed.status).toBe(200);
+      handler = (c) => (c.path === "/17841400000000999/media"
+        ? json({ data: [{ id: "MEDIA_SECOND", shortcode: "DSECOND2", timestamp: new Date().toISOString() }] })
+        : c.path === "/MEDIA_SECOND"
+          ? json({ id: "MEDIA_SECOND", like_count: 11, comments_count: 2, insights: { data: [{ name: "views", values: [{ value: 1300 }] }] } })
+          : graphError(100, "unexpected"));
+      await refreshItemStats();
+      const find = graphCalls("/17841400000000999/media")[0];
+      expect(find).toBeTruthy();
+      // The search window ends around now (the correction), not an hour after the first link's time.
+      expect(Number(find.query.get("until")) * 1000).toBeGreaterThan(Date.now() - 2 * H);
+      expect(await statOf(itemId)).toMatchObject({ remoteRef: "MEDIA_SECOND", views: 1300 });
+    });
+
+    it("staff recording another link for an auto-published post forget the old post's id", async () => {
+      const b = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "published", permalink: "https://www.instagram.com/p/DAUTO1/", postedAt: new Date(Date.now() - H) }] });
+      const itemId = b.items[0].id;
+      await prisma.campaignBookingItem.update({ where: { id: itemId }, data: { remotePostId: "MEDIA_AUTO" } });
+      const edited = await asAdmin().post(`/admin/campaigns/${b.id}/items/${itemId}/posted`, { url: "https://www.instagram.com/p/DHAND2/" });
+      expect(edited.status).toBe(200);
+      expect(await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: itemId } })).toMatchObject({ status: "published", permalink: "https://www.instagram.com/p/DHAND2/", remotePostId: null });
+      // The same link again keeps it.
+      await prisma.campaignBookingItem.update({ where: { id: itemId }, data: { remotePostId: "MEDIA_HAND" } });
+      expect((await asAdmin().post(`/admin/campaigns/${b.id}/items/${itemId}/posted`, { url: "https://www.instagram.com/p/DHAND2/" })).status).toBe(200);
+      expect((await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: itemId } })).remotePostId).toBe("MEDIA_HAND");
+    });
+
+    it("a final read that didn't ask for views doesn't finish the row: the older views never read as final", async () => {
+      const b = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "posted_manual", permalink: "https://www.instagram.com/p/DFINAL1/", postedAt: new Date(Date.now() - 14 * 24 * H - 2 * H) }] });
+      const itemId = b.items[0].id;
+      const viewsAt = new Date(Date.now() - 26 * H);
+      await prisma.campaignItemStat.create({ data: { itemId, bookingId: b.id, views: 3000, likes: 40, comments: 2, source: "staff_graph", fetchedAt: viewsAt, remoteRef: "MEDIA_FINAL", nextFetchAt: new Date(Date.now() - 1000) } });
+      // Views refused for this media (a permission answer steps down at once); likes and comments read.
+      handler = (c) => {
+        if (c.path === "/MEDIA_FINAL" && (c.query.get("fields") ?? "").includes("insights")) return graphError(10, "Application does not have permission for this action");
+        if (c.path === "/MEDIA_FINAL") return json({ id: "MEDIA_FINAL", like_count: 45, comments_count: 3 });
+        return graphError(100, "unexpected");
+      };
+      expect((await refreshItemStats()).measured).toBe(1);
+      let st = await statOf(itemId);
+      expect(st).toMatchObject({ views: 3000, likes: 45, comments: 3, attempts: 0, error: null });
+      expect(st.fetchedAt?.getTime()).toBe(viewsAt.getTime()); // the time of the views shown
+      expect(st.nextFetchAt).not.toBeNull(); // asked again, not final
+      expect(statsViewOf(st)?.final).toBe(false);
+      // A full read later finishes it.
+      await due(itemId);
+      handler = (c) => (c.path === "/MEDIA_FINAL" ? json({ id: "MEDIA_FINAL", like_count: 46, comments_count: 3, insights: { data: [{ name: "views", values: [{ value: 3400 }] }] } }) : graphError(100, "unexpected"));
+      await refreshItemStats();
+      st = await statOf(itemId);
+      expect(st).toMatchObject({ views: 3400, likes: 46, nextFetchAt: null });
+      expect(statsViewOf(st)?.final).toBe(true);
+    });
+
+    it("the brand's numbers say which source they came from: a number filled from the posts sync is never 'final'", () => {
+      const day1 = new Date("2026-12-01T10:00:00Z");
+      const day14 = new Date("2026-12-14T10:00:00Z");
+      // The job's final read had no views: the sync's day-1 views are shown with their own time.
+      expect(mergedMetrics({ views: null, likes: 120, comments: 10, measuredAt: day14, final: true }, { views: 8000, likes: 90, comments: 9, metricsFetchedAt: day1 }))
+        .toEqual({ views: 8000, likes: 120, comments: 10, measuredAt: day1, final: false });
+      // The sync read views later than the job (not final yet): its views, its time; the job's likes.
+      expect(mergedMetrics({ views: 5000, likes: 80, comments: 5, measuredAt: day1, final: false }, { views: 7000, likes: 60, comments: 4, metricsFetchedAt: day14 }))
+        .toEqual({ views: 7000, likes: 80, comments: 5, measuredAt: day14, final: false });
+      // The job's final figure wins, even over a newer sync.
+      expect(mergedMetrics({ views: 5000, likes: 80, comments: 5, measuredAt: day1, final: true }, { views: 7000, likes: 60, comments: 4, metricsFetchedAt: day14 }))
+        .toEqual({ views: 5000, likes: 80, comments: 5, measuredAt: day1, final: true });
+      // Likes the job couldn't read come from the sync — and then it isn't final.
+      expect(mergedMetrics({ views: 5000, likes: null, comments: 5, measuredAt: day14, final: true }, { views: 4000, likes: 60, comments: 4, metricsFetchedAt: day1 }))
+        .toEqual({ views: 5000, likes: 60, comments: 5, measuredAt: day14, final: false });
+      expect(mergedMetrics(null, { views: 1, likes: 2, comments: 3, metricsFetchedAt: day1 })).toEqual({ views: 1, likes: 2, comments: 3, measuredAt: day1, final: false });
+      expect(mergedMetrics(null, null)).toBeNull();
     });
 
     it("an Instagram 'retry later' keeps every number; only the third in a row reads without views, and the views stay", async () => {

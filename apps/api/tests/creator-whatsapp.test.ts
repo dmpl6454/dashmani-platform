@@ -222,6 +222,18 @@ describe("creator WhatsApp booking requests", () => {
       expect(whatsappCaption("", [], null)).toBe("(no caption)");
       expect(whatsappCaption("Use code RIYA10", [], "Use code RIYA10")).toBe("Use code RIYA10");
     });
+    it("never sends half an emoji, with or without the tracking line", () => {
+      const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
+      const noLine = whatsappCaption(`${"a".repeat(448)}😀😀 more text`, [], null);
+      expect(noLine.length).toBeLessThanOrEqual(450);
+      expect(lone.test(noLine)).toBe(false);
+      expect(noLine.endsWith("…")).toBe(true);
+      // Every template text is cut the same way (page names, brands…).
+      const name = templateText(`${"b".repeat(78)}😀😀`, 80);
+      expect(name.length).toBeLessThanOrEqual(80);
+      expect(lone.test(name)).toBe(false);
+      expect(templateText("Riya Eats", 80)).toBe("Riya Eats");
+    });
     it("keeps the video copy small and under WhatsApp's 16 MB limit", () => {
       const a = lowResArgs("/in.mp4", "/out.mp4", "video");
       expect(a.join(" ")).toContain("scale='min(480,iw)':-2");

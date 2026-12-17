@@ -3190,6 +3190,9 @@ model CampaignItemStat {
   resolvedAt  DateTime? @map("resolved_at")
   /// Tries at finding remoteRef (stops after 3).
   resolveAttempts Int   @default(0) @map("resolve_attempts")
+  /// When the post's link was last corrected: the new post is looked for around this time, not
+  /// around when the first link was recorded.
+  relinkedAt  DateTime? @map("relinked_at")
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
@@ -3203,6 +3206,9 @@ model CampaignTracking {
   bookingId  String   @id @map("booking_id") @db.VarChar(36)
   landingUrl String?  @map("landing_url") @db.VarChar(600)
   couponCode String?  @map("coupon_code") @db.VarChar(40)
+  /// The landing link in effect when staff turned the tracked links off. Posts already up carry
+  /// those links, so they may be turned back on (a FIRST link can't be added once posts are up).
+  previousLandingUrl String? @map("previous_landing_url") @db.VarChar(600)
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
 

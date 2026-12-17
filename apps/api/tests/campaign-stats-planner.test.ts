@@ -24,6 +24,8 @@ import {
   postText,
   trackingLine,
   withTrackingLine,
+  youtubeDescriptionText,
+  captionHasCode,
   TRACKED_LINK_PLACEHOLDER,
   linkCodeFrom,
   normalizeLandingUrl,
@@ -495,6 +497,18 @@ describe("the tracking line under a post", () => {
     // A longer word that starts with the code is not the code.
     expect(trackingLine("Use RIYA100 today", "instagram", "reel", { coupon: "RIYA10" })).toBe("Use code RIYA10");
   });
+  it("doesn't take a longer code after the keyword for this one, or a word glued to the keyword", () => {
+    // Codes may hold "-" and "_": GLOW-25 and SAVE10-APP are other codes.
+    expect(trackingLine("Extra 25% in the app with code GLOW-25.", "instagram", "reel", { coupon: "GLOW" })).toBe("Use code GLOW");
+    expect(captionHasCode("with code SAVE10-APP in the app", "SAVE10")).toBe(false);
+    expect(captionHasCode("code GLOW_25", "GLOW")).toBe(false);
+    expect(captionHasCode("Crack the codeword to win!", "WORD")).toBe(false);
+    expect(captionHasCode("#CodeSale is live", "SALE")).toBe(false);
+    // The code itself, followed by a mark, still counts — a hyphenated code included.
+    expect(captionHasCode("Use code GLOW-25.", "GLOW-25")).toBe(true);
+    expect(captionHasCode("code GLOW- now", "GLOW")).toBe(true);
+    expect(captionHasCode("promo code – NYKAA20", "NYKAA20")).toBe(true);
+  });
   it("keeps the code line whole when a long caption is cut at 2,200 characters", () => {
     const long = "Crunchy festive snacks. ".repeat(92).trim(); // 2,207 characters
     const out = withTrackingLine(long, "instagram", "reel", { coupon: "DIWALI10" });
@@ -518,6 +532,21 @@ describe("the tracking line under a post", () => {
     expect(fit.line).toBe(`Use code DIWALI10 · ${link}`);
     expect(fit.text.endsWith(`…\n\nUse code DIWALI10 · ${link}`)).toBe(true);
   });
+  it("never drops the code when the cut makes a longer code look like it", () => {
+    // The cut lands right after "promocode=RIYA10" inside "RIYA100&ref=fb", with no space to fall
+    // back to: the cut text then reads "…=RIYA10…", which looks like the code. The line keeps it.
+    const line1 = `Use code RIYA10 · ${link}`;
+    const cutEnd = 2200 - 2 - line1.length - 1;
+    const url = "https://www.brand.com/diwali?promocode=RIYA100&ref=fb";
+    const filler = "Crunchy festive snacks for the whole family. ".repeat(60).slice(0, cutEnd - (url.indexOf("RIYA100") + 6) - 1);
+    const caption = `${filler} ${url} Order today and share with friends!`;
+    expect(captionHasCode(caption, "RIYA10")).toBe(false);
+    const fit = postCaption(caption, "facebook", "post", { link, coupon: "RIYA10" });
+    expect(fit.shortened).toBe(true);
+    expect(fit.line).toBe(line1);
+    expect(fit.text.length).toBeLessThanOrEqual(2200);
+    expect(fit.text.endsWith(`\n\n${line1}`)).toBe(true);
+  });
   it("never cuts an emoji in half or a word in the middle", () => {
     const emoji = "😀".repeat(1200); // 2,400 UTF-16 units, no spaces
     // "Use code RIYA100" (16) leaves 2,182 for the caption: the plain cut would land between an emoji's halves.
@@ -534,6 +563,12 @@ describe("the tracking line under a post", () => {
     expect(postText("Glow up #Diwali", ["diwali", "sale", "sale"])).toBe("Glow up #Diwali\n\n#sale");
     expect(postText("", ["a", "b"])).toBe("#a #b");
     expect(postText("y".repeat(2300), ["a"]).length).toBe(2200);
+  });
+  it("builds a YouTube description as the publisher posts it", () => {
+    expect(youtubeDescriptionText("We <3 this\n\nUse code GLOW10", "reel")).toBe("We 3 this\n\nUse code GLOW10\n\n#Shorts");
+    expect(youtubeDescriptionText("Already #shorts", "reel")).toBe("Already #shorts");
+    expect(youtubeDescriptionText("A <b>video</b>", "post")).toBe("A bvideo/b");
+    expect(youtubeDescriptionText("", "reel")).toBe("#Shorts");
   });
   it("puts the line in its own paragraph, or leaves the caption alone", () => {
     expect(withTrackingLine("Crunchy!  ", "instagram", "reel", { coupon: "RIYA10" })).toBe("Crunchy!\n\nUse code RIYA10");

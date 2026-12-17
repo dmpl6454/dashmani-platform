@@ -145,7 +145,8 @@ export async function purgeCreatorPageData(now = new Date()) {
       const connections = await tx.creatorConnection.deleteMany({ where: goingConnections });
       return { assets: assets.count, connections: connections.count };
     },
-    { timeout: 30_000 },
+    // Waits for a connection as long as a plain statement would (the pool's 20 s), not Prisma's 2 s.
+    { maxWait: 20_000, timeout: 30_000 },
   );
 }
 

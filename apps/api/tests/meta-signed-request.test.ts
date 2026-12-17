@@ -159,9 +159,12 @@ describe("Meta platform callbacks", () => {
       const status = await request(app).get(`/v1/public/meta-data-deletion/${res.body.confirmation_code}`);
       expect(status.body.data.status).toBe("completed");
       expect(status.body.data.completedAt).not.toBeNull();
-      // The two timestamps are masked first: their milliseconds can read "555" by chance
-      // (it failed once on "…T13:53:27.555Z"), and a timestamp can hold no personal data.
-      const text = JSON.stringify(status.body).replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, "<time>");
+      // The timestamps and the confirmation code are masked first: either can read "555" by chance
+      // (it failed once on "…T13:53:27.555Z"; the code's alphabet holds 5), and neither can hold
+      // personal data — the code is random, the times are times.
+      const text = JSON.stringify(status.body)
+        .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, "<time>")
+        .replace(`"${res.body.confirmation_code}"`, '"<code>"');
       expect(text).not.toMatch(/555|@example\.com|creator|userHash|matched/i);
     });
 

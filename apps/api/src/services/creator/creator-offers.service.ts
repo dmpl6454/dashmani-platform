@@ -11,6 +11,7 @@ import { sendDeliveryEmail, sendItemLiveEmail, sendCreatorDeclinedEmail } from "
 import { adminAlert, button, creatorLink, CREATOR_SUPPORT_EMAIL, esc, sendCreatorEmail } from "./creator-email";
 import { loadTrackingContext, offerTrackingView, trackingTextFor, withLazyLinks, type TrackingContext } from "../campaign/tracking.service";
 import { loadItemStats, restartItemStats, statsViewOf, type ItemStatRow } from "../campaign/item-stats.service";
+import { assertPostLinkFree } from "../campaign/post-link";
 
 // Creator marketplace (creator portal Phase B): a client books a creator's page, our team
 // approves the campaign, and the post is OFFERED to the creator, who accepts or declines it.
@@ -469,10 +470,14 @@ export async function recordCreatorPost(creatorId: string, itemId: string, url: 
       : "This post can't be marked as posted.");
   }
   await assertStillTheirs(creatorId, o.targetId, { alreadyAccepted: true });
-  const res = await prisma.campaignBookingItem.updateMany({
-    where: { id: itemId, creatorId, status: "manual_pending", creatorDecidedAt: { not: null } },
-    data: { status: "posted_manual", permalink: url, postedAt: new Date(), lastError: null },
-  });
+  const res = await prisma.$transaction(async (tx) => {
+    // One post is one booking's: a post already recorded for another booking on this page is refused.
+    await assertPostLinkFree(tx, { id: itemId, targetType: "creator_asset", targetId: o.targetId }, url);
+    return tx.campaignBookingItem.updateMany({
+      where: { id: itemId, creatorId, status: "manual_pending", creatorDecidedAt: { not: null } },
+      data: { status: "posted_manual", permalink: url, postedAt: new Date(), lastError: null },
+    });
+  }, { maxWait: 20_000, timeout: 20_000 });
   if (res.count !== 1) throw new AppError(409, "INVALID_STATE", "This post changed — refresh.");
   await logBookingEvent(o.bookingId, creatorActor(creatorId), `Creator posted on ${o.accountName} (${o.format}): ${url}`);
   void sendItemLiveEmail(itemId).catch((err) => console.error("[creator-offers] live email failed", err));
@@ -489,10 +494,13 @@ export async function recordCreatorPost(creatorId: string, itemId: string, url: 
 async function correctCreatorPost(creatorId: string, o: OfferRow, url: string) {
   if (url === o.permalink) return getOffer(creatorId, o.id);
   await assertStillTheirs(creatorId, o.targetId, { alreadyAccepted: true });
-  const res = await prisma.campaignBookingItem.updateMany({
-    where: { id: o.id, creatorId, status: "posted_manual", permalink: o.permalink },
-    data: { permalink: url },
-  });
+  const res = await prisma.$transaction(async (tx) => {
+    await assertPostLinkFree(tx, { id: o.id, targetType: "creator_asset", targetId: o.targetId }, url);
+    return tx.campaignBookingItem.updateMany({
+      where: { id: o.id, creatorId, status: "posted_manual", permalink: o.permalink },
+      data: { permalink: url },
+    });
+  }, { maxWait: 20_000, timeout: 20_000 });
   if (res.count !== 1) throw new AppError(409, "INVALID_STATE", "This post changed — refresh.");
   // A different link is a different post: its numbers are read again from the new one.
   await restartItemStats(o.id);

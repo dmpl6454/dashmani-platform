@@ -207,7 +207,12 @@ export async function queueWhatsappOffers(offered: offers.OfferedItem[]) {
 export function templateText(s: string | null | undefined, max = 200): string {
   const t = (s ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
   if (!t) return "—";
-  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+  if (t.length <= max) return t;
+  // Never cut between the two halves of an emoji: WhatsApp would get a broken character.
+  let end = max - 1;
+  const unit = t.charCodeAt(end - 1);
+  if (unit >= 0xd800 && unit <= 0xdbff) end -= 1;
+  return `${t.slice(0, end).trimEnd()}…`;
 }
 
 /**
@@ -220,7 +225,8 @@ export function whatsappCaption(caption: string | null | undefined, hashtags: re
   let body = caption ?? "";
   if (line && body.trimEnd().endsWith(line)) body = body.trimEnd().slice(0, -line.length);
   const head = flat([body, hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ")].join(" "));
-  if (!line) return templateText(head || "(no caption)", max);
+  // fitPostText, not a plain slice: the cut never falls between the two halves of an emoji.
+  if (!line) return templateText(fitPostText(head || "(no caption)", max), max);
   const tail = flat(line);
   return head ? `${fitPostText(head, Math.max(0, max - tail.length - 3))} · ${tail}` : tail;
 }

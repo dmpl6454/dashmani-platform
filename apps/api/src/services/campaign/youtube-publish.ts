@@ -1,6 +1,7 @@
 import fsp from "fs/promises";
 import { prisma } from "@dashmani/db";
 import { todayIST } from "@dashmani/shared";
+import { youtubeDescriptionText } from "@dashmani/shared/src/campaign/links";
 import { campaignConfig } from "./config";
 import { renderPath } from "./media.service";
 import { forgetAccessToken, getAccessToken, YoutubeReauthError } from "./youtube.service";
@@ -51,11 +52,12 @@ export function youtubeTitle(caption: string, fallback: string): string {
   return t.length > 100 ? `${t.slice(0, 99).trimEnd()}…` : t;
 }
 
-/** Description: the full posted caption; a Short carries #Shorts. ≤5000 chars, no angle brackets. */
+/**
+ * Description: the full posted caption; a Short carries #Shorts. ≤5000 chars, no angle brackets.
+ * The shared rule, so the brand's preview shows the same text.
+ */
 export function youtubeDescription(text: string, format: string): string {
-  let d = (text ?? "").replace(/[<>]/g, "");
-  if (format === "reel" && !/#shorts\b/i.test(d)) d = d ? `${d}\n\n#Shorts` : "#Shorts";
-  return d.slice(0, 5000);
+  return youtubeDescriptionText(text, format);
 }
 
 export function youtubePermalink(videoId: string, format: string): string {

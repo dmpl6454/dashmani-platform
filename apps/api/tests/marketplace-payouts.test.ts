@@ -383,10 +383,11 @@ describe("creator payouts (F2)", () => {
       const d = (await desk(c.id)).body.data;
       expect(d.changedRecently).toBe(true);
       expect(d.warnings).toContain("Tax details changed in the last 7 days");
-      const refused = await record(recordBody(c.id, [p]));
+      // The desk sends back the tax details' time it showed (taxSeenAt), as it does for payout details.
+      const refused = await record(recordBody(c.id, [p], { taxSeenAt: d.taxChangedAt }));
       expect(refused.status).toBe(409);
       expect(refused.body.error.code).toBe("CONFIRM_DETAILS");
-      const ok = await record(recordBody(c.id, [p], { confirmedRecentChange: true }));
+      const ok = await record(recordBody(c.id, [p], { taxSeenAt: d.taxChangedAt, confirmedRecentChange: true }));
       expect(ok.status).toBe(201);
       expect(ok.body.data.accountChangeConfirmed).toBe(true);
     });
@@ -840,6 +841,47 @@ describe("creator payouts (F2)", () => {
       await prisma.creatorPayoutAccount.deleteMany({ where: { creatorId: c.id } });
       expect((await record(recordBody(c.id, [p2], { mode: "bank_transfer" }))).body.error.code).toBe("NO_PAYOUT_ACCOUNT");
       expect((await record(recordBody(c.id, [p2]))).status).toBe(201);
+    });
+
+    it("a tax change saved after the desk loaded is refused like a payout-details change, never frozen unseen", async () => {
+      const c = await seedCreator();
+      const b = await booking();
+      const p1 = await post(b, c.id, { payout: 100_000 });
+      await giveAccount(c.id, "bank");
+      await giveTax(c.id, "pan");
+      const before = (await desk(c.id)).body.data;
+      expect(before.taxChangedAt).toBeNull();
+      // The creator saves GST details while the admin has the desk open.
+      expect((await asCreator(c.token).put("/creator/me/tax", { route: "gst", gstin: "27ABCPE1234F1Z5", legalName: "Riya Sharma" })).status).toBe(200);
+      const stale = await record(recordBody(c.id, [p1], { mode: "bank_transfer", reference: "UTR1", payoutAccountSeenAt: before.payoutAccount.updatedAt, taxSeenAt: before.taxChangedAt, confirmedRecentChange: true }));
+      expect(stale.status).toBe(409);
+      expect(stale.body.error.code).toBe("TAX_DETAILS_CHANGED");
+      expect(await prisma.creatorPayout.count()).toBe(0);
+      // Reloaded: the admin saw the GSTIN, so the payment is recorded against it.
+      const after = (await desk(c.id)).body.data;
+      expect(after.taxChangedAt).not.toBeNull();
+      const ok = await record(recordBody(c.id, [p1], { mode: "bank_transfer", reference: "UTR1", payoutAccountSeenAt: after.payoutAccount.updatedAt, taxSeenAt: after.taxChangedAt, confirmedRecentChange: true }));
+      expect(ok.status).toBe(201);
+      expect(ok.body.data.taxRoute).toBe("gst");
+    });
+
+    it("two bookings carrying one post link need a decision before either is paid", async () => {
+      const c = await seedCreator();
+      const b1 = await booking();
+      const b2 = await booking();
+      const p1 = await post(b1, c.id, { payout: 500_000 });
+      const p2 = await post(b2, c.id, { payout: 600_000 });
+      // Same page, same post (a link written two ways), recorded on both (before the record-time check existed).
+      const one = await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: p1 } });
+      await prisma.campaignBookingItem.update({ where: { id: p2 }, data: { targetId: one.targetId, permalink: `${one.permalink}?igsh=abc123` } });
+      const d = (await desk(c.id)).body.data;
+      expect(d.items.map((i: { itemId: string }) => i.itemId)).toEqual([]);
+      expect(d.needsDecision.map((i: { itemId: string; reasonCode: string }) => [i.itemId, i.reasonCode]).sort()).toEqual([[p1, "same_link"], [p2, "same_link"]].sort());
+      const unconfirmed = await record(recordBody(c.id, [p1, p2]));
+      expect(unconfirmed.status).toBe(409);
+      expect(unconfirmed.body.error.code).toBe("NEEDS_DECISION");
+      const one2 = await record(recordBody(c.id, [p1], { confirmItemIds: [p1] }));
+      expect(one2.status).toBe(201);
     });
 
     it("refuses with TAX_DETAILS_UNREADABLE when saved tax details can't be read (never a silent 0% GST)", async () => {

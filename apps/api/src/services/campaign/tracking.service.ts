@@ -104,6 +104,15 @@ export function linkUrl(code: string): string | null {
   return base ? `${base}/${code}` : null;
 }
 
+/**
+ * How long a tracked link is (null while links are off). The brand's preview fits the caption
+ * with a stand-in this long, so it is shortened exactly where the published text will be.
+ */
+export function trackedLinkLength(): number | null {
+  const base = trackedLinkBase();
+  return base ? base.length + 1 + LINK_CODE_LENGTH : null;
+}
+
 /** The host of the configured link base (refused as a landing link: it would loop through /go). */
 function trackedHost(): string | null {
   const raw = (process.env.TRACKED_LINK_BASE_URL ?? "").trim();
@@ -247,7 +256,8 @@ export async function withLazyLinks(
     (b) =>
       hasTracking(ctx.tracking.get(b.id)) &&
       (LINK_BOOKING_STATUSES as readonly string[]).includes(b.status) &&
-      b.items.some((i) => !DEAD_ITEM_STATUSES.includes(i.status) && !ctx.links.has(linkKey(b.id, i.targetType, i.targetId))),
+      // Failed items too: they may still be posted by hand (only a refund is final).
+      b.items.some((i) => i.status !== "refunded" && !ctx.links.has(linkKey(b.id, i.targetType, i.targetId))),
   );
   if (!need.length) return ctx;
   const ids = need.slice(0, 5).map((b) => b.id);
@@ -384,7 +394,7 @@ export async function postTracking(itemId: string): Promise<TrackingText | null>
 const newCode = () => linkCodeFrom(randomBytes(LINK_CODE_LENGTH));
 
 /**
- * Create the missing link rows of a booking (one per account not refunded/failed) when it has a
+ * Create the missing link rows of a booking (one per account not refunded) when it has a
  * landing link or a coupon, and — once the booking is approved — freeze every row's code to the
  * code in effect (its own, else the campaign's). Returns how many rows were created.
  * ⚠️ Inside the approve transaction call it through ensureLinksInTx (savepoint).
@@ -394,8 +404,9 @@ async function ensureLinksTx(tx: Tx, bookingId: string): Promise<number> {
   if (!hasTracking(t)) return 0;
   const booking = await tx.campaignBooking.findUnique({ where: { id: bookingId }, select: { status: true } });
   if (!booking) return 0;
+  // Failed items get a row too: staff may still post them by hand, with this link in the text.
   const items = await tx.campaignBookingItem.findMany({
-    where: { bookingId, status: { notIn: DEAD_ITEM_STATUSES } },
+    where: { bookingId, status: { not: "refunded" } },
     select: { targetType: true, targetId: true, platform: true, accountHandle: true },
   });
   const wanted = new Map<string, (typeof items)[number]>();
@@ -489,8 +500,9 @@ async function lockClientBooking(tx: Tx, clientId: string, bookingId: string) {
   return b;
 }
 
-async function writeTracking(tx: Tx | typeof prisma, bookingId: string, data: TrackingInput) {
-  if (!data.landingUrl && !data.couponCode) await tx.campaignTracking.deleteMany({ where: { bookingId } });
+async function writeTracking(tx: Tx | typeof prisma, bookingId: string, data: TrackingInput & { previousLandingUrl?: string | null }) {
+  // A row that only remembers where turned-off links went is kept (readers treat it as no tracking).
+  if (!data.landingUrl && !data.couponCode && !data.previousLandingUrl) await tx.campaignTracking.deleteMany({ where: { bookingId } });
   else await tx.campaignTracking.upsert({ where: { bookingId }, create: { bookingId, ...data }, update: data });
 }
 
@@ -580,20 +592,39 @@ export async function setAdminTracking(
   const landing = cleanLanding(input.landingUrl);
   const couponSent = input.couponCode !== undefined;
   const coupon = couponSent ? cleanCoupon(input.couponCode) : undefined;
-  const cur = await prisma.campaignTracking.findUnique({ where: { bookingId }, select: { landingUrl: true, couponCode: true } });
+  const cur = await prisma.campaignTracking.findUnique({ where: { bookingId }, select: { landingUrl: true, couponCode: true, previousLandingUrl: true } });
+  const inLinkStatus = (LINK_BOOKING_STATUSES as readonly string[]).includes(b.status);
   if (landing && landing !== (cur?.landingUrl ?? null) && !linksEnabled()) throw linksOffError();
-  if (!landing && cur?.landingUrl && input.disableLinks !== true && (LINK_BOOKING_STATUSES as readonly string[]).includes(b.status)) {
+  if (!landing && cur?.landingUrl && input.disableLinks !== true && inLinkStatus) {
     throw new AppError(409, "LINKS_LIVE", "Clearing the link turns off every account's tracked link in this campaign at once. Tick “Turn the links off” to do that.");
   }
-  const next = { landingUrl: landing, couponCode: couponSent ? coupon ?? null : cur?.couponCode ?? null };
-  // A FIRST link or code can't reach posts that are already up: rows made now would report a link
-  // (with 0 clicks) or a code those posts never carried, and creators would be told their link changed.
-  const addsLink = !cur?.landingUrl && !!landing;
+  const next = {
+    landingUrl: landing,
+    couponCode: couponSent ? coupon ?? null : cur?.couponCode ?? null,
+    // Turning the links off remembers where they went: posts already up carry them, so they may
+    // be turned back on later. A link in effect again needs no memory.
+    previousLandingUrl: landing ? null : inLinkStatus && cur?.landingUrl ? cur.landingUrl : cur?.previousLandingUrl ?? null,
+  };
+  // A FIRST link or code can't reach posts that may already carry their text: rows made now would
+  // report a link (with 0 clicks) or a code those posts never had. Links that were only turned off
+  // are not first (the posts carry them), and an account whose code is already frozen keeps it.
+  const restoresLink = !cur?.landingUrl && !!cur?.previousLandingUrl && !!landing;
+  const addsLink = !cur?.landingUrl && !cur?.previousLandingUrl && !!landing;
   const addsCode = !cur?.couponCode && !!next.couponCode;
-  if ((addsLink || addsCode) && (LINK_BOOKING_STATUSES as readonly string[]).includes(b.status)) {
-    const live = await prisma.campaignBookingItem.count({ where: { bookingId, status: { in: [...LIVE_ITEM_STATUSES] } } });
-    if (live > 0) {
-      throw new AppError(409, "POSTS_ALREADY_LIVE", `${live === 1 ? "A post of this campaign is" : `${live} posts of this campaign are`} already live without ${addsLink ? "a link" : "a code"}, so one can't be added now.`);
+  if ((addsLink || addsCode) && inLinkStatus) {
+    const started = await startedItems(bookingId);
+    let blocked = addsLink ? started.length : 0;
+    if (!blocked && addsCode && started.length) {
+      const rows = await prisma.campaignLink.findMany({ where: { bookingId, couponCode: { not: null } }, select: { targetType: true, targetId: true } });
+      const coded = new Set(rows.map((r) => `${r.targetType}|${r.targetId}`));
+      blocked = started.filter((i) => !coded.has(`${i.targetType}|${i.targetId}`)).length;
+    }
+    if (blocked > 0) {
+      throw new AppError(
+        409,
+        "POSTS_ALREADY_LIVE",
+        `${blocked === 1 ? "A post of this campaign is" : `${blocked} posts of this campaign are`} already live, being published or with a creator to post by hand without ${addsLink ? "a link" : "a code"} — one added now wouldn't be in ${blocked === 1 ? "it" : "them"}.`,
+      );
     }
   }
   await writeTracking(prisma, bookingId, next);
@@ -616,19 +647,42 @@ export async function setAdminTracking(
   if (couponSent && (cur?.couponCode ?? null) !== next.couponCode) notes.push(next.couponCode ? `Campaign code set to ${next.couponCode}` : "Campaign code removed");
   if (notes.length) {
     try {
-      await prisma.campaignBookingEvent.create({ data: { bookingId, actorType: "staff", actorId: staffId, note: notes.join(" · ").slice(0, 1000) } });
+      // The column is TEXT: a same-site note names two links of up to 600 characters each.
+      await prisma.campaignBookingEvent.create({ data: { bookingId, actorType: "staff", actorId: staffId, note: notes.join(" · ").slice(0, 4000) } });
     } catch (err) {
       warnOnce("tracking event not logged", err);
     }
   }
-  if ((LINK_BOOKING_STATUSES as readonly string[]).includes(b.status)) await ensureLinks(bookingId);
-  if (oldHost !== newHost && (LINK_BOOKING_STATUSES as readonly string[]).includes(b.status)) {
-    void notifyCreatorsOfLinkChange(bookingId, b.brand, newHost).catch((err) => warnOnce("link change email failed", err));
+  if (inLinkStatus) await ensureLinks(bookingId);
+  // Creators who accepted are told when their link opens elsewhere, is turned off, or works again.
+  // A first link needs no email: no creator posts by hand yet (that is refused above), and the
+  // publisher puts the link into the posts it makes.
+  if (inLinkStatus) {
+    const change = restoresLink ? "restored" : oldHost && oldHost !== newHost ? (newHost ? "moved" : "off") : null;
+    if (change) void notifyCreatorsOfLinkChange(bookingId, b.brand, newHost, change).catch((err) => warnOnce("link change email failed", err));
   }
 }
 
-/** Creators who accepted a post of this booking: their link now opens elsewhere (or is off). */
-async function notifyCreatorsOfLinkChange(bookingId: string, brand: string, host: string | null) {
+/**
+ * Posts of a booking that may already carry the text they were given: live, being published (the
+ * platform already holds the caption), or with their creator to post by hand.
+ */
+async function startedItems(bookingId: string) {
+  return prisma.campaignBookingItem.findMany({
+    where: {
+      bookingId,
+      OR: [
+        { status: { in: [...LIVE_ITEM_STATUSES] } },
+        { status: "queued", containerId: { not: null } },
+        { status: "manual_pending", targetType: "creator_asset", creatorDecidedAt: { not: null }, creatorDeclineReason: null },
+      ],
+    },
+    select: { targetType: true, targetId: true },
+  });
+}
+
+/** Creators who accepted a post of this booking: their link now opens elsewhere, is off, or works again. */
+async function notifyCreatorsOfLinkChange(bookingId: string, brand: string, host: string | null, change: "moved" | "off" | "restored") {
   const items = await prisma.campaignBookingItem.findMany({
     where: { bookingId, targetType: "creator_asset", creatorId: { not: null }, creatorDecidedAt: { not: null }, creatorDeclineReason: null, status: { notIn: DEAD_ITEM_STATUSES } },
     select: { id: true, creatorId: true, accountName: true },
@@ -639,12 +693,16 @@ async function notifyCreatorsOfLinkChange(bookingId: string, brand: string, host
     const c = await prisma.creator.findUnique({ where: { id: creatorId }, select: { email: true, name: true, status: true } });
     if (!c || c.status === "closed") continue;
     const pages = [...new Set(rows.map((r) => r.accountName))].map((n) => esc(n)).join(", ");
-    const body = host
-      ? `<p style="margin:0 0 12px">Hi ${esc(c.name)},</p><p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} now opens <b>${esc(host)}</b>. You don't need to change anything — your link stays the same.</p>`
-      : `<p style="margin:0 0 12px">Hi ${esc(c.name)},</p><p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} has been turned off. If you added it to your bio or a story, you can take it down. The rest of the booking is unchanged.</p>`;
+    const hi = `<p style="margin:0 0 12px">Hi ${esc(c.name)},</p>`;
+    const body =
+      change === "restored"
+        ? `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} works again and opens <b>${esc(host ?? "the brand's page")}</b>. It is the same link: if you took it down from your bio or a story, you can put it back.</p>`
+        : change === "moved"
+          ? `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} now opens <b>${esc(host ?? "the brand's page")}</b>. You don't need to change anything — your link stays the same.</p>`
+          : `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} has been turned off. If you added it to your bio or a story, you can take it down. The rest of the booking is unchanged.</p>`;
     await sendCreatorEmail(
       c.email,
-      host ? `The link for ${brand} now opens ${host}` : `The link for ${brand} was turned off`,
+      change === "restored" ? `The link for ${brand} works again` : change === "moved" ? `The link for ${brand} now opens ${host}` : `The link for ${brand} was turned off`,
       "Your tracked link changed",
       `${body}<p style="margin:18px 0">${button(creatorLink(rows.length === 1 ? `/offers/view?id=${rows[0].id}` : "/offers"), "See your booking")}</p>`,
       { replyTo: CREATOR_SUPPORT_EMAIL },
@@ -950,6 +1008,15 @@ export async function flushClicks(): Promise<{ links: number; clicks: number; fa
   return flushing;
 }
 
+/**
+ * On shutdown: wait for a flush already under way (it covers only the clicks it took), then write
+ * the rest — clicks that came after it, and its own if it failed and put them back. Never throws.
+ */
+export async function flushForExit(): Promise<void> {
+  if (flushing) await flushing.catch(() => undefined);
+  await flushClicks().catch(() => undefined);
+}
+
 let flusherStarted = false;
 
 /**
@@ -965,12 +1032,10 @@ export function startClickFlusher(): void {
   const onSignal = () => {
     const exit = () => process.exit(0);
     const timer = setTimeout(exit, 1000);
-    flushClicks()
-      .catch(() => undefined)
-      .finally(() => {
-        clearTimeout(timer);
-        exit();
-      });
+    void flushForExit().finally(() => {
+      clearTimeout(timer);
+      exit();
+    });
   };
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);

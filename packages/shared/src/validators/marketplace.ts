@@ -104,6 +104,12 @@ export const recordPayoutSchema = z
      */
     payoutAccountSeenAt: z.string().datetime().nullable(),
     /**
+     * When the creator's tax details last changed, as the admin saw them on the desk (ISO;
+     * `taxChangedAt`), or null. The record is refused if they changed since: it freezes the tax
+     * route and number, and GST and TDS were worked out from the ones on screen.
+     */
+    taxSeenAt: z.string().datetime().nullable().optional(),
+    /**
      * Required (true) when the creator's payout or tax details changed in the last 7 days: the
      * admin confirmed the new details with the creator on a channel we already had.
      */

@@ -127,7 +127,9 @@ export async function handleDataDeletion(metaUserId: string): Promise<{ url: str
       await clearCreatorPostNumbers(pages.map((p) => p.id), tx);
       await tx.creatorAsset.deleteMany({ where: { connectionId: { in: ids } } });
       await tx.creatorConnection.deleteMany({ where: { id: { in: ids } } });
-    });
+      // Waits for a connection as long as the plain statements this replaced did (the pool's 20 s):
+      // Prisma's 2 s default would fail Meta's callback on a busy pool and delete nothing.
+    }, { maxWait: 20_000, timeout: 30_000 });
   }
   const staff = await flagStaffGrant(metaUserId, "deletion");
   const matched = ids.length > 0 ? "creator" : staff ? "staff_grant" : "none";

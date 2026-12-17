@@ -1291,6 +1291,9 @@ describe("marketplace stats (F1)", () => {
       for (const i of [measured, othersPost]) {
         await prisma.campaignItemStat.create({ data: { itemId: i.id, bookingId: booking.id, views: 61_000, likes: 2_400, comments: 80, source: "creator_grant", fetchedAt: ago(DAY), nextFetchAt: ago(-DAY), remoteRef: "123_456" } });
       }
+      // The typical views frozen at checkout for each post (read through the same login for this page).
+      const frozen = { views: 48_000, basis: "format", posts: 12 };
+      await prisma.campaignBooking.update({ where: { id: booking.id }, data: { pricingSnapshot: { gst: { totalPaise: 1 }, expectedViews: { [measured.id]: frozen, [othersPost.id]: frozen } } } });
 
       await handleDataDeletion("meta-user-to-delete");
       expect(await prisma.creatorAsset.findUnique({ where: { id: page.id } })).toBeNull();
@@ -1304,6 +1307,10 @@ describe("marketplace stats (F1)", () => {
         });
       }
       expect(await prisma.campaignItemStat.findUnique({ where: { itemId: othersPost.id } })).toMatchObject({ views: 61_000, source: "creator_grant" });
+      // The brand no longer sees the expected views of that creator's post; the rest of the snapshot stays.
+      const snap = (await prisma.campaignBooking.findUniqueOrThrow({ where: { id: booking.id } })).pricingSnapshot as Record<string, any>;
+      expect(snap.expectedViews).toEqual({ [othersPost.id]: { views: 48_000, basis: "format", posts: 12 } });
+      expect(snap.gst).toEqual({ totalPaise: 1 });
     });
   });
 });

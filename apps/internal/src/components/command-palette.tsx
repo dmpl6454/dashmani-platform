@@ -6,14 +6,14 @@ import { primaryNav, moreNav } from "@/components/sidebar";
 import { cn } from "@dashmani/ui";
 import { isDsRoute } from "@/lib/ds-routes";
 import { useAuth } from "@/lib/auth";
-import { canAccessPath, isHrOnly } from "@/lib/roles";
+import { canAccessPath, isAdminUser, isHrOnly } from "@/lib/roles";
 
 /* ── All navigable pages: derived from the sidebar's own data, so the two can never list
    different pages under different names (before 2026-11-06 this was a hand-kept copy that
    missed seven pages and renamed five). ── */
 const SEARCH_ITEMS = [
   { id: "overview", label: "Overview", group: "Pages", icon: LayoutGrid, href: "/overview" },
-  ...primaryNav.map((n) => ({ id: n.href.replace(/^\//, "").replace(/\//g, "-"), label: n.label, group: "Pages", icon: n.icon, href: n.href })),
+  ...primaryNav.map((n) => ({ id: n.href.replace(/^\//, "").replace(/\//g, "-"), label: n.label, group: "Pages", icon: n.icon, href: n.href, adminOnly: n.adminOnly })),
   ...moreNav.map((n) => ({ id: n.href.replace(/^\//, ""), label: n.label, group: "Tools", icon: n.icon, href: n.href })),
 ];
 
@@ -31,7 +31,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   // The HR-only portal lists only its own pages (lib/roles.ts), plus its home.
   const { user } = useAuth();
   const items = useMemo(() => {
-    if (!isHrOnly(user)) return SEARCH_ITEMS;
+    // Rows only Admin / Super Admin can use (the creator pages) are left out for everyone else.
+    if (!isHrOnly(user)) return SEARCH_ITEMS.filter((i) => !("adminOnly" in i && i.adminOnly) || isAdminUser(user));
     const hrHome = { id: "hr-home", label: "HR Home", group: "Pages", icon: LayoutDashboard, href: "/hr" };
     return [hrHome, ...SEARCH_ITEMS.filter((i) => canAccessPath(user, i.href))];
   }, [user]);

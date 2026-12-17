@@ -1,15 +1,25 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { mutate as mutateKey } from "swr";
-import { ChevronLeft, ExternalLink, Facebook, Instagram } from "lucide-react";
+import { AtSign, ChevronLeft, ExternalLink, Facebook, HandCoins, Instagram, Youtube } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { usePageTitle } from "@/lib/hooks/use-page-title";
-import { useCreatorDetail, type AdminAssetView, type AdminCreatorDetail } from "@/lib/hooks/use-creators";
+import { useCreatorDetail, useCreatorPricing, type AdminAssetView, type AdminCreatorDetail } from "@/lib/hooks/use-creators";
+import { formatLabelFor } from "@dashmani/shared/src/validators/campaign";
+import { ratioPct, typicalViewsBasisText, type TypicalViews } from "@dashmani/shared/src/campaign/stats";
+import { languagesText } from "@dashmani/shared/src/campaign/languages";
+import {
+  BUSINESS_DISCOVERY_NOTE, errorText, fmtInstantDay, saveTargetTags, type AdminAssetMarketplace, type TargetTagsResult,
+} from "@/lib/marketplace";
+import { LanguageChips } from "@/components/marketplace-ui";
 import { BTN_GHOST, BTN_GOLD, BTN_RED, CARD, INPUT, ErrorBar, PageHead, Pill, compact, fmtWhen } from "../../campaigns/_ds";
 import { ConnectionPill, CreatorStatusPill } from "../_status";
 import { CreatorPricing } from "../_pricing";
+
+/** A creator page as the staff API sends it, with the marketplace figures (all optional). */
+type AssetView = AdminAssetView & AdminAssetMarketplace;
 
 type Action = "approve" | "reject" | "suspend" | "reinstate";
 
@@ -132,8 +142,15 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 function AssetRow({
-  a, creatorId, onChanged,
-}: { a: AdminAssetView; creatorId: string; onChanged: (next: AdminAssetView) => void }) {
+  a, creatorId, staffCategory, onChanged, onTagsSaved,
+}: {
+  a: AssetView;
+  creatorId: string;
+  /** The category on the page's rate cards (from the Prices data, so it follows a margin save). */
+  staffCategory: string | null;
+  onChanged: (next: AdminAssetView) => void;
+  onTagsSaved: (assetId: string, result: TargetTagsResult, categoryChanged: boolean) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const toggle = async () => {
@@ -171,14 +188,15 @@ function AssetRow({
     }
   };
   return (
-    <tr className="border-b border-[#132430] last:border-0 align-top">
+    <Fragment>
+    <tr className="align-top">
       <td className="px-5 py-3">
         <div className="flex items-center gap-3 min-w-0">
           {a.pictureUrl ? (
             <img src={a.pictureUrl} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-9 w-9 rounded-full object-cover bg-ds-inset shrink-0" />
           ) : (
             <span className="h-9 w-9 rounded-full bg-ds-inset grid place-items-center text-ds-t3 shrink-0">
-              {isIg ? <Instagram className="h-4 w-4" /> : <Facebook className="h-4 w-4" />}
+              {isIg ? <Instagram className="h-4 w-4" /> : a.kind === "youtube_channel" ? <Youtube className="h-4 w-4" /> : a.kind === "x_account" ? <AtSign className="h-4 w-4" /> : <Facebook className="h-4 w-4" />}
             </span>
           )}
           <div className="min-w-0">
@@ -249,13 +267,154 @@ function AssetRow({
         {err && <div role="alert" className="mt-1.5 text-[11.5px] text-[#FB7185] max-w-[220px]">{err}</div>}
       </td>
     </tr>
+    <tr className="border-b border-[#132430] last:border-0">
+      <td colSpan={6} className="px-5 pb-4 pt-0">
+        <PageNumbers a={a} staffCategory={staffCategory} onTagsSaved={onTagsSaved} />
+      </td>
+    </tr>
+    </Fragment>
+  );
+}
+
+/** "median of 14 recent reels" — in YouTube's words on a YouTube channel (Shorts and videos), as the creator's Prices page says it. */
+function basisText(t: TypicalViews, format: string, platform: string): string {
+  if (platform !== "youtube") return typicalViewsBasisText(t, format);
+  const noun = t.basis === "all" ? "uploads" : format === "reel" && t.basis === "format" ? "Shorts" : "videos";
+  return `median of ${t.posts} recent ${noun}`;
+}
+
+/** 16.53 → "17", 4.27 → "4.3": an estimate needs no hundredths. */
+const pctText = (n: number) => String(n >= 10 ? Math.round(n) : n >= 1 ? Math.round(n * 10) / 10 : n);
+
+/** Typical views per kind of post, engagement, vetting hints and the page's languages (the category is shown; Prices edits it). Staff only. */
+function PageNumbers({
+  a, staffCategory, onTagsSaved,
+}: { a: AssetView; staffCategory: string | null; onTagsSaved: (assetId: string, result: TargetTagsResult, categoryChanged: boolean) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [langs, setLangs] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const platform = a.kind === "youtube_channel" ? "youtube" : a.kind === "facebook_page" ? "facebook" : a.kind === "instagram_account" ? "instagram" : "x";
+  const formats = platform === "youtube" ? (["reel", "post"] as const) : (["reel", "post", "carousel"] as const);
+  const stats = a.stats ?? null;
+  const languages = a.languages ?? [];
+  const note = a.statsNote ?? (stats?.source === "business_discovery" ? BUSINESS_DISCOVERY_NOTE : null);
+  const reach = stats ? ratioPct(stats.medianViews, a.followerCount) : null;
+  const hintText = a.hintText ?? [];
+
+  const startEdit = () => {
+    setLangs(languages);
+    setErr("");
+    setEditing(true);
+  };
+
+  const save = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      // Languages only: the category brands see has one editor, the Prices card (it is saved with
+      // the page's rate cards); a second one here could write back an old value.
+      const r = await saveTargetTags({ targetType: "creator_asset", targetId: a.id, languages: langs });
+      onTagsSaved(a.id, r, false);
+      setEditing(false);
+    } catch (e) {
+      setErr(errorText(e, "That didn't save."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (platform === "x") {
+    return <div className="text-[12px] text-ds-t4">X pages aren&apos;t bookable, so we don&apos;t measure their posts.</div>;
+  }
+
+  return (
+    // Sticky + capped at the screen: on a phone the pages table scrolls sideways, and this block
+    // stays readable in view instead of running 820px wide.
+    <div className="rounded-[10px] bg-ds-inset px-4 py-3 grid gap-2 text-[12.5px] sticky left-5 max-w-[min(100%,calc(100vw_-_80px))]">
+      <div className="grid gap-1">
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          <span className="text-ds-t3">Typical views</span>
+          {formats.map((f) => {
+            const t = stats?.typicalViews?.[f] ?? null;
+            return (
+              <span key={f} className="text-ds-text">
+                {formatLabelFor(platform, f)}{" "}
+                {t ? (
+                  <>
+                    <span className="font-semibold tabular-nums">~{compact(t.views)}</span>
+                    <span className="text-ds-t3"> ({basisText(t, f, platform)})</span>
+                  </>
+                ) : (
+                  <span className="text-ds-t4">—</span>
+                )}
+              </span>
+            );
+          })}
+        </div>
+        {stats ? (
+          <div className="text-ds-t3">
+            Engagement ~{compact(stats.medianEngagements)} likes and comments per post (median)
+            {reach != null ? ` · a typical post reaches ${pctText(reach)}% of followers` : ""}
+            {` · ${stats.postsSampled} recent post${stats.postsSampled === 1 ? "" : "s"} looked at`}
+            {` · as of ${fmtInstantDay(stats.fetchedAt)}`}
+            {!stats.fresh && <span className="text-ds-gold"> · older than 7 days, so brands see “—” until it is measured again</span>}
+          </div>
+        ) : (
+          <div className="text-ds-t4">Not measured yet. Figures are estimates from the page&apos;s recent posts, refreshed about once a day.</div>
+        )}
+        {note && <div className="text-[11.5px] text-ds-t4">{note}</div>}
+        {a.statsError && (
+          <div className="text-[11.5px] text-ds-t4">
+            Last try{a.statsAttemptedAt ? ` (${fmtWhen(a.statsAttemptedAt)})` : ""} didn&apos;t work: {a.statsError}
+            {stats ? " — the figures above are from the last good read." : ""}
+          </div>
+        )}
+      </div>
+
+      {hintText.length > 0 && (
+        <ul className="grid gap-1" aria-label="Check before listing">
+          {hintText.map((h) => (
+            <li key={h} className="px-2.5 py-1.5 rounded-[8px] bg-[rgba(233,189,98,.08)] border border-[rgba(233,189,98,.3)] text-ds-gold">{h}</li>
+          ))}
+        </ul>
+      )}
+
+      {!editing ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span><span className="text-ds-t3">Languages</span> <span className="text-ds-text">{languages.length ? languagesText(languages) : <span className="text-ds-t4">not set</span>}</span></span>
+          <span><span className="text-ds-t3">Category brands see</span> <span className="text-ds-text">{staffCategory ?? <span className="text-ds-t4">not set</span>}</span></span>
+          {a.profileCategory && <span><span className="text-ds-t3">Creator suggests</span> <span className="text-ds-text">{a.profileCategory}</span></span>}
+          {!a.disconnected && (
+            <button type="button" onClick={startEdit} className="text-[12px] text-ds-gold hover:underline">Edit languages</button>
+          )}
+        </div>
+      ) : (
+        <div className="grid gap-2.5 pt-1">
+          <div>
+            <div className="text-[12px] text-ds-t3 mb-1.5">Languages the page posts in (up to 4) — brands can filter by them</div>
+            <LanguageChips value={langs} onChange={setLangs} disabled={busy} idPrefix={`lang-${a.id}`} />
+          </div>
+          <p className="text-[11.5px] text-ds-t4">The category brands see is set in Prices above{a.profileCategory ? ` (the creator suggests “${a.profileCategory}”)` : ""}.</p>
+          {err && <ErrorBar message={err} onClose={() => setErr("")} />}
+          <div className="flex gap-2">
+            <button type="button" className={BTN_GOLD} disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>
+            <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
 export default function CreatorDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { data, error, mutate } = useCreatorDetail(id);
+  // Same SWR key as the Prices card: the category brands see lives on the rate cards it saves.
+  const { data: pricing } = useCreatorPricing(id);
   usePageTitle(data?.creator.name ?? "Creator");
+  /** Bumped after a category save here, so the Prices card re-reads its (now changed) category. */
+  const [pricingEpoch, setPricingEpoch] = useState(0);
   const [pending, setPending] = useState<Action | null>(null);
   const [busy, setBusy] = useState(false);
   const [dialogErr, setDialogErr] = useState("");
@@ -302,13 +461,33 @@ export default function CreatorDetailPage() {
     void mutateKey(`/admin/creators/${c.id}/pricing`);
   };
 
+  const onTagsSaved = async (assetId: string, r: TargetTagsResult, categoryChanged: boolean) => {
+    const patch: Partial<AdminAssetMarketplace> = { languages: r.languages, profileCategory: r.profileCategory, staffCategory: r.staffCategory };
+    mutate((prev) => (prev ? { ...prev, assets: prev.assets.map((a) => (a.id === assetId ? { ...a, ...patch } : a)) } : prev), { revalidate: false });
+    if (categoryChanged) {
+      // The Prices card keeps what it last loaded in its own form (and would save it back over
+      // this category with the next margin): reload its data, then start it afresh.
+      await mutateKey(`/admin/creators/${c.id}/pricing`);
+      setPricingEpoch((n) => n + 1);
+    }
+  };
+  const staffCategoryOf = (a: AssetView) => {
+    const p = pricing?.find((x) => x.assetId === a.id);
+    return p ? p.category : a.staffCategory ?? null;
+  };
+
   return (
     <div className="pb-10">
       <Link href="/creators" className="mt-6 inline-flex items-center gap-1 text-[12.5px] text-ds-t3 hover:text-ds-text"><ChevronLeft className="h-4 w-4" />All creators</Link>
       <PageHead
         title={c.name}
         sub={<>{c.email}{c.country ? ` · ${c.country}` : ""} · {live.length} page{live.length === 1 ? "" : "s"} · {publishable} publishable</>}
-        right={<CreatorStatusPill status={c.status} />}
+        right={
+          <div className="flex items-center gap-2">
+            <Link href={`/creators/payouts?creator=${c.id}`} className={BTN_GHOST}><HandCoins className="h-4 w-4" />Payouts</Link>
+            <CreatorStatusPill status={c.status} />
+          </div>
+        }
       />
 
       {info && (
@@ -389,7 +568,7 @@ export default function CreatorDetailPage() {
       </div>
 
       <div className="mb-4">
-        <CreatorPricing creatorId={c.id} creatorApproved={c.status === "approved"} />
+        <CreatorPricing key={pricingEpoch} creatorId={c.id} creatorApproved={c.status === "approved"} />
       </div>
 
       <section className={`${CARD} overflow-hidden`}>
@@ -397,6 +576,9 @@ export default function CreatorDetailPage() {
           <h2 className="text-[15px] font-semibold text-ds-text">Pages</h2>
           <p className="mt-1 text-[12.5px] text-ds-t3">
             A page can be turned on only when the creator is approved, it is connected, we can publish to it, and it isn&apos;t already on our network. A page that is on gets a card in Prices (above); once it has a margin it is listed to clients.
+          </p>
+          <p className="mt-1 text-[12.5px] text-ds-t3">
+            Typical views are the median of the page&apos;s recent posts of each kind — an estimate, not a promise. Brands see them next to the price; the hints in amber are for our team only.
           </p>
         </div>
         {assets.length === 0 ? (
@@ -415,7 +597,9 @@ export default function CreatorDetailPage() {
                 </tr>
               </thead>
               <tbody>
-                {assets.map((a) => <AssetRow key={a.id} a={a} creatorId={c.id} onChanged={onAssetChanged} />)}
+                {(assets as AssetView[]).map((a) => (
+                  <AssetRow key={a.id} a={a} creatorId={c.id} staffCategory={staffCategoryOf(a)} onChanged={onAssetChanged} onTagsSaved={onTagsSaved} />
+                ))}
               </tbody>
             </table>
           </div>

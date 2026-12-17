@@ -29,7 +29,7 @@ import { resendToCreator } from "../src/services/campaign/creator-resend.service
 import { encryptToken } from "../src/utils/token-crypto";
 import { invalidateCatalogueCache } from "../src/services/campaign/rate-card.service";
 import { renderTools } from "../src/services/campaign/render.service";
-import { lowResArgs, runWhatsappTick, templateText } from "../src/services/creator/creator-whatsapp.service";
+import { lowResArgs, runWhatsappTick, templateText, whatsappCaption } from "../src/services/creator/creator-whatsapp.service";
 import { normaliseWhatsappNumber } from "../src/services/creator/creator-whatsapp-config";
 import { generateToken, generateClientToken, generateCreatorToken } from "./helpers";
 
@@ -209,6 +209,18 @@ describe("creator WhatsApp booking requests", () => {
       expect(templateText("a\n\nb\tc     d")).toBe("a b c d");
       expect(templateText("   ")).toBe("—");
       expect(templateText("x".repeat(50), 10)).toHaveLength(10);
+    });
+    it("keeps the code line whole when a long caption is cut to fit the request", () => {
+      const caption = `${"Crunchy festive snacks for the whole family. ".repeat(14).trim()}\n\nUse code RIYA10`;
+      const out = whatsappCaption(caption, ["diwali"], "Use code RIYA10");
+      expect(out.length).toBeLessThanOrEqual(450);
+      expect(out.endsWith("… · Use code RIYA10")).toBe(true);
+      expect(out).not.toContain("\n");
+      // Short ones are sent as they are; no caption at all still says so.
+      expect(whatsappCaption("Crunchy!\n\nUse code RIYA10", ["diwali"], "Use code RIYA10")).toBe("Crunchy! #diwali · Use code RIYA10");
+      expect(whatsappCaption("Crunchy!", ["diwali"], null)).toBe("Crunchy! #diwali");
+      expect(whatsappCaption("", [], null)).toBe("(no caption)");
+      expect(whatsappCaption("Use code RIYA10", [], "Use code RIYA10")).toBe("Use code RIYA10");
     });
     it("keeps the video copy small and under WhatsApp's 16 MB limit", () => {
       const a = lowResArgs("/in.mp4", "/out.mp4", "video");

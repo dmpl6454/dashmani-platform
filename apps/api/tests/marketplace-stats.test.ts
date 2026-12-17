@@ -1232,7 +1232,7 @@ describe("marketplace stats (F1)", () => {
   // ── Deletion ──────────────────────────────────────────────────────────────────────────────
 
   describe("deleting creator pages deletes their figures", () => {
-    it("the 30-day purge removes the purged pages' profiles, keeps a booked page's and never touches ours", async () => {
+    it("the 30-day purge removes the profiles of pages gone for 30 days — a booked page's too, whose row stays — and never touches live pages or ours", async () => {
       const creator = await seedCreator();
       const conn = await seedCreatorConnection(creator.id);
       const old = ago(40 * DAY);
@@ -1257,7 +1257,9 @@ describe("marketplace stats (F1)", () => {
       expect(out).toEqual({ assets: 1, connections: 1 });
       expect(await profileOf("creator_asset", gone.id)).toBeNull();
       expect(await profileOf("creator_asset", cascaded.id)).toBeNull();
-      expect(await profileOf("creator_asset", booked.id)).not.toBeNull();
+      // The booking keeps its page row; the page's figures go (the privacy page promises it).
+      expect(await prisma.creatorAsset.findUnique({ where: { id: booked.id } })).not.toBeNull();
+      expect(await profileOf("creator_asset", booked.id)).toBeNull();
       expect(await profileOf("creator_asset", live.id)).not.toBeNull();
       expect(await profileOf("meta_asset", ours.id)).not.toBeNull();
     });

@@ -1157,7 +1157,7 @@ The open decisions from the two-sided review, as the owner answered them:
 
 **Not live-probed (check on a real page once):** Instagram `insights.metric(views)` inline on a creator's own token; Facebook `published_posts` / post GET with inline `insights.metric(post_media_view)` and the likes/comments summaries on a creator's Page token (the grant lacks `pages_read_user_content`, so the summaries may be refused — the ladder then stores null); whether `since`/`until` are honoured on those edges; business discovery's `.after(cursor)` paging. Every one falls back to fewer fields or null, never 0.
 
-**Tests:** `marketplace-stats` (40), `marketplace-payouts` (39), `marketplace-tracking` (39), `marketplace-plan` (21), `graph-governor` (10), `campaign-stats-planner` (50), `marketplace-shared` (15), plus the YouTube title case in `campaign-youtube-publish` and `whatsappCaption` in `creator-whatsapp`. Local data: `scripts/dev-seed-marketplace.ts` (after `scripts/dev-seed-campaigns.ts`; refuses non-local databases).
+**Tests:** `marketplace-stats` (40), `marketplace-payouts` (39), `marketplace-tracking` (39), `marketplace-plan` (21), `graph-governor` (10), `campaign-stats-planner` (50), `marketplace-shared` (14), plus the YouTube title case in `campaign-youtube-publish` and `whatsappCaption` in `creator-whatsapp`. Local data: `scripts/dev-seed-marketplace.ts` (after `scripts/dev-seed-campaigns.ts`; refuses non-local databases).
 
 ## Invoice signature (billing portal, 2026-11-27, `feat/invoice-signature`, no DDL)
 

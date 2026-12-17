@@ -56,7 +56,7 @@ const ENV = {
   WHATSAPP_ACCESS_TOKEN: "tok",
   WHATSAPP_APP_SECRET: "sec",
   WHATSAPP_VERIFY_TOKEN: "ver",
-  WHATSAPP_POSTING_ALERT_TEMPLATE: "posting_reminder",
+  WHATSAPP_POSTING_ALERT_TEMPLATE: "posting_work_alert",
 };
 
 describe("posting alert — pure helpers", () => {
@@ -127,7 +127,7 @@ describe("posting alert — through the posting-watch tick", () => {
     expect(mockedSend).toHaveBeenCalledTimes(1);
     const msg = mockedSend.mock.calls[0][0] as any;
     expect(msg.to).toBe("919876543210");
-    expect(msg.template.name).toBe("posting_reminder");
+    expect(msg.template.name).toBe("posting_work_alert");
     expect(msg.template.components[0].parameters.map((p: any) => p.text)).toEqual(["Asha", "Bollywood Chronicle", "10:00 AM"]);
 
     // Ravi has no number: bell row only, no WhatsApp.

@@ -34,7 +34,7 @@ export function postingAlertConfig() {
   return {
     enabled: process.env.POSTING_ALERT_ENABLED === "1" && whatsappConfig.enabled(),
     gapMs: gapMinutes * MINUTE,
-    template: (process.env.WHATSAPP_POSTING_ALERT_TEMPLATE || "posting_reminder").trim(),
+    template: (process.env.WHATSAPP_POSTING_ALERT_TEMPLATE || "posting_work_alert").trim(),
   };
 }
 

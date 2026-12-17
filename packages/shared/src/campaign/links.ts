@@ -292,13 +292,92 @@ export function postText(caption: string | null | undefined, hashtags: readonly 
   return out;
 }
 
+/** YouTube's limit on a description: 5,000 BYTES, not characters (a Hindi letter is 3). */
+export const YOUTUBE_DESCRIPTION_MAX_BYTES = 5000;
+
+/** The UTF-8 length of a string (what YouTube counts). Linear. */
+export function utf8Length(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length && s.charCodeAt(i + 1) >= 0xdc00 && s.charCodeAt(i + 1) <= 0xdfff) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
 /**
  * A YouTube description as we post it: YouTube refuses "<" and ">", so they are taken out, and a
- * Short gets "#Shorts" at the end when it isn't there yet. The publisher and the brand's preview
- * both use this, so the preview shows what is posted.
+ * Short gets "#Shorts" at the end when it isn't there yet. YouTube allows 5,000 bytes: a longer
+ * text has its caption shortened ("…") before `keep` (the tracking line) — never the line, nor the
+ * hashtags after it. Every surface builds its text through postTextFor, so the preview shows what
+ * is posted.
  */
-export function youtubeDescriptionText(text: string, format: string): string {
-  let d = (text ?? "").replace(/[<>]/g, "");
-  if (format === "reel" && !/#shorts\b/i.test(d)) d = d ? `${d}\n\n#Shorts` : "#Shorts";
-  return d.slice(0, 5000);
+export function youtubeDescriptionText(text: string, format: string, keep?: string | null): string {
+  const d = (text ?? "").replace(/[<>]/g, "");
+  const tag = format === "reel" && !/#shorts\b/i.test(d);
+  const finish = (s: string) => (tag ? (s ? `${s}\n\n#Shorts` : "#Shorts") : s);
+  const whole = finish(d);
+  if (utf8Length(whole) <= YOUTUBE_DESCRIPTION_MAX_BYTES) return whole;
+  const k = (keep ?? "").replace(/[<>]/g, "");
+  const at = k ? d.lastIndexOf(k) : -1;
+  const head = (at >= 0 ? d.slice(0, at) : d).trimEnd();
+  const tail = at >= 0 ? d.slice(at) : "";
+  const join = (h: string) => finish(h && tail ? `${h}\n\n${tail}` : h || tail);
+  // The longest shortened caption that fits (bytes grow with the characters kept).
+  let lo = 0;
+  let hi = head.length;
+  let best = join("");
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const cand = join(fitPostText(head, mid));
+    if (utf8Length(cand) <= YOUTUBE_DESCRIPTION_MAX_BYTES) {
+      best = cand;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return best;
+}
+
+/** Stands in for a link while a text is fitted: one byte per character like a real link, never in a caption. */
+const LINK_STAND_IN = "\u0001";
+
+export interface PostTextFor {
+  /** The caption with its tracking line (see postCaption). */
+  caption: string;
+  /** The tracking line added under the caption, or null. */
+  line: string | null;
+  /** The caption was shortened ("…") to keep the line whole within the platform's limit. */
+  shortened: boolean;
+  /** Everything the post carries: the caption, the hashtags it doesn't hold, and YouTube's rules. */
+  text: string;
+}
+
+/**
+ * One account's post exactly as it is published. The publisher, the brand's preview and the
+ * staff's and creator's copy all build it here, so they can't drift. `linkLength`: how long the
+ * real link will be while `t.link` only shows TRACKED_LINK_PLACEHOLDER (which is shorter) — the
+ * text is fitted as if the real link were there, so it is shortened where the post will be, and
+ * the placeholder is put back in its place.
+ */
+export function postTextFor(
+  caption: string | null | undefined,
+  hashtags: readonly string[],
+  platform: string,
+  format: string,
+  t: TrackingText | null | undefined,
+  linkLength?: number | null,
+): PostTextFor {
+  const shownLink = t?.link ?? null;
+  const fitLink = shownLink && linkLength && linkLength > shownLink.length ? LINK_STAND_IN.repeat(linkLength) : shownLink;
+  const fit = postCaption(caption, platform, format, { link: fitLink, coupon: t?.coupon ?? null });
+  const plain = postText(fit.text, hashtags);
+  const text = platform === "youtube" ? youtubeDescriptionText(plain, format, fit.line) : plain;
+  const cut = platform === "youtube" && !text.startsWith(plain.replace(/[<>]/g, ""));
+  const back = (s: string) => (fitLink && shownLink && fitLink !== shownLink ? s.split(fitLink).join(shownLink) : s);
+  return { caption: back(fit.text), line: fit.line == null ? null : back(fit.line), shortened: fit.shortened || cut, text: back(text) };
 }

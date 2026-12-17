@@ -3,7 +3,7 @@ import { prisma } from "@dashmani/db";
 import { isPlatformPostUrl, platformPostLinkError, SETTLED_ITEM_STATUSES, todayIST, type CampaignPlatform } from "@dashmani/shared";
 import { notifyAdminByEmail } from "../email.service";
 import { AppError } from "../../middleware/error-handler";
-import { transitionBooking, settleBooking, logBookingEvent } from "./booking.service";
+import { transitionBooking, settleBooking, logBookingEvent, itemText } from "./booking.service";
 import { refundBookingInFull, refundPaymentRow, capturedPaymentFor } from "./payment.service";
 import { sendDeliveryEmail, sendItemLiveEmail, sendStatusEmail } from "./delivery.service";
 import { campaignConfig } from "./config";
@@ -11,6 +11,8 @@ import { notifyStaffBell } from "./staff-bell";
 import { checkEligibility, dueAtFor, planPublishing } from "./publish.service";
 import { queueWhatsappOffers } from "../creator/creator-whatsapp.service";
 import { CREATOR_ENGAGED_STATUSES, notifyCreatorsOfOffers, notifyCreatorsWithdrawn, offerCreatorItems, type OfferedItem } from "../creator/creator-offers.service";
+import { bookingTrackingView, ensureLinksInTx, invalidateLinkCache, itemLinkView, loadTrackingContext, trackingTextFor, withLazyLinks } from "./tracking.service";
+import { loadItemStats, restartItemStats, statsViewOf } from "./item-stats.service";
 
 // Staff side: the review queue, booking detail, approve / reject / request changes, and the
 // per-item actions (mark posted with its link, mark failed, refund one item).
@@ -182,8 +184,35 @@ export async function getBookingForStaff(id: string) {
     },
   });
   if (!b) throw new AppError(404, "NOT_FOUND", "Campaign not found");
+  const ctx = await withLazyLinks(await loadTrackingContext([b.id]), [b]);
+  const stats = await loadItemStats(b.items.map((i) => i.id));
   return {
     ...b,
+    items: b.items.map((i) => {
+      const s = stats.get(i.id);
+      return {
+        ...i,
+        // This account's tracked link, its clicks and code (null until it can be used).
+        link: itemLinkView(ctx, b, i),
+        // The post-results job's numbers for this post (staff also see why it couldn't measure).
+        stats: s
+          ? {
+              views: s.views,
+              likes: s.likes,
+              comments: s.comments,
+              measuredAt: s.fetchedAt,
+              final: statsViewOf(s)?.final ?? false,
+              source: s.source,
+              error: s.error,
+              nextFetchAt: s.nextFetchAt,
+            }
+          : null,
+        // What to post on this account: its caption with the tracking line ("Use code X" and, where
+        // a link can be tapped, the tracked link — a placeholder until the link can be used).
+        postText: itemText(b, i, trackingTextFor(ctx, b, i, { placeholder: true })),
+      };
+    }),
+    tracking: bookingTrackingView(ctx, b, b.items),
     autoPublish: { enabled: campaignConfig.anyPublishEnabled(), dueAt: dueAtFor(b) },
     launchFrom: ymd(b.launchFrom),
     launchTo: ymd(b.launchTo),
@@ -230,6 +259,10 @@ export async function approve(id: string, staffId: string | null) {
       tx,
       data: { approvedAt: new Date(), reviewedById: staffId, reviewNote: null },
     });
+    // Tracked links + codes frozen BEFORE the offers and WhatsApp requests go out, so the first
+    // thing a creator sees already carries their link. Inside a savepoint: a failure here never
+    // stops the approval (readers create missing rows later).
+    await ensureLinksInTx(tx, id);
     for (const p of plan) {
       await tx.campaignBookingItem.updateMany({
         where: { id: p.itemId, status: "pending" },
@@ -245,6 +278,7 @@ export async function approve(id: string, staffId: string | null) {
     // Anything the plan didn't see (it can't miss any, but never leave an item pending).
     await tx.campaignBookingItem.updateMany({ where: { bookingId: id, status: "pending" }, data: { status: "manual_pending" } });
   });
+  invalidateLinkCache();
   for (const p of plan.filter((x) => !x.auto)) {
     await logBookingEvent(id, by, `Post by hand on ${p.accountName}: ${p.reason}`);
   }
@@ -292,6 +326,8 @@ export async function reject(id: string, staffId: string, note: string) {
     where: { bookingId: id, status: { in: ["pending", "manual_pending", "queued", "awaiting_creator", "creator_declined"] } },
     data: { status: "refunded", lastError: null },
   });
+  // The campaign's tracked links stop working now (the redirect re-checks the booking).
+  invalidateLinkCache();
   let refundError: string | null = null;
   try {
     await refundBookingInFull(id, staff(staffId));
@@ -351,6 +387,8 @@ export async function markPosted(bookingId: string, itemId: string, staffId: str
       : "This item can't be marked posted (it may have been refunded).");
   }
   await logBookingEvent(bookingId, staff(staffId), `${editingLink ? "Link updated" : "Posted"} on ${item.accountName} (${item.format}): ${url}`);
+  // A different link is a different post: its numbers are read again from the new one.
+  if (editingLink && url !== item.permalink) await restartItemStats(itemId);
   if (editingLink && !item.permalink) {
     // Auto-published, but Meta never returned the link: the client hasn't been told it is live.
     void sendItemLiveEmail(itemId).catch((e) => console.error("[campaign] live email failed", e));
@@ -370,6 +408,7 @@ export async function markFailed(bookingId: string, itemId: string, staffId: str
     data: { status: "failed", lastError: note.slice(0, 500) },
   });
   if (res.count !== 1) throw new AppError(409, "INVALID_STATE", "Only an item that is waiting to be posted can be marked failed.");
+  invalidateLinkCache();
   await logBookingEvent(bookingId, staff(staffId), `Could not post on ${item.accountName}: ${note}`);
   void notifyCreatorsWithdrawn([item]);
   await afterItemChange(bookingId, staffId);
@@ -400,6 +439,7 @@ export async function refundItem(bookingId: string, itemId: string, staffId: str
     data: { status: "refunded", lastError: null },
   });
   if (claim.count !== 1) throw new AppError(409, "INVALID_STATE", "This item changed — refresh and try again.");
+  invalidateLinkCache();
   if (!pay) {
     await logBookingEvent(bookingId, staff(staffId), `${item.accountName} removed from the booking (${item.pricePaise} paise) — no online payment on this booking; settle by hand if the client has already paid.`);
     void notifyCreatorsWithdrawn([item]);

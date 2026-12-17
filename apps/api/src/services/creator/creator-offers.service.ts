@@ -9,6 +9,8 @@ import { itemText, logBookingEvent, resolveItemFiles, settleBooking, type Actor 
 import { checkEligibility, dueAtFor } from "../campaign/publish.service";
 import { sendDeliveryEmail, sendItemLiveEmail, sendCreatorDeclinedEmail } from "../campaign/delivery.service";
 import { adminAlert, button, creatorLink, CREATOR_SUPPORT_EMAIL, esc, sendCreatorEmail } from "./creator-email";
+import { loadTrackingContext, offerTrackingView, trackingTextFor, withLazyLinks, type TrackingContext } from "../campaign/tracking.service";
+import { loadItemStats, restartItemStats, statsViewOf, type ItemStatRow } from "../campaign/item-stats.service";
 
 // Creator marketplace (creator portal Phase B): a client books a creator's page, our team
 // approves the campaign, and the post is OFFERED to the creator, who accepts or declines it.
@@ -242,9 +244,31 @@ export function creatorNote(lastError: string | null): string | null {
   return CREATOR_NOTES.find(([prefix]) => lastError.startsWith(prefix))?.[1] ?? null;
 }
 
+/**
+ * Tracked links and post results for a set of offers (loaded once per list / offer). Optional:
+ * without it an offer shows no tracking and no numbers.
+ */
+interface OfferExtras {
+  tracking?: TrackingContext;
+  stats?: Map<string, ItemStatRow>;
+}
+
+const LIVE_OFFER_STATUSES = ["posted_manual", "published"];
+
+async function offerExtras(rows: OfferRow[], opts: { lazyLinks?: boolean } = {}): Promise<OfferExtras> {
+  let tracking = await loadTrackingContext(rows.map((r) => r.bookingId));
+  if (opts.lazyLinks) {
+    tracking = await withLazyLinks(tracking, rows.map((r) => ({ id: r.bookingId, status: r.booking.status, items: [r] })));
+  }
+  const stats = await loadItemStats(rows.filter((r) => LIVE_OFFER_STATUSES.includes(r.status)).map((r) => r.id));
+  return { tracking, stats };
+}
+
 /** The creator-facing shape. Explicit fields only: no client identity, no client price. */
-function toOfferView(o: OfferRow, now: Date) {
-  const text = itemText(o.booking, o);
+function toOfferView(o: OfferRow, now: Date, extras: OfferExtras = {}) {
+  // The caption carries the tracking line ("Use code X" and, where a link can be tapped, the
+  // tracked link — shown as TRACKED_LINK_PLACEHOLDER until the creator accepts).
+  const text = itemText(o.booking, o, extras.tracking ? trackingTextFor(extras.tracking, o.booking, o, { placeholder: true }) : null);
   return {
     id: o.id,
     status: o.status,
@@ -266,6 +290,8 @@ function toOfferView(o: OfferRow, now: Date) {
     },
     caption: text.caption,
     hashtags: text.hashtags,
+    /** The line ending the caption ("Use code X" · the link), or null: kept whole where the caption is shortened. */
+    trackingLine: text.line ?? null,
     userTags: o.booking.userTags,
     collaborators: o.booking.collaborators,
     payoutPaise: o.creatorPayoutPaise,
@@ -292,6 +318,11 @@ function toOfferView(o: OfferRow, now: Date) {
             : null,
     // Whether accepted posts are posted for the creator at all right now (CREATOR_PUBLISH_ENABLED).
     autoPost: campaignConfig.creatorPublishEnabled(),
+    // The brand's site before accepting; the creator's own tracked link and code after. Never
+    // the brand's full landing link (that is part of the job only once the creator has it).
+    tracking: extras.tracking ? offerTrackingView(extras.tracking, o.booking, o) : null,
+    // Views / likes / comments of the live post, once measured (null until then — never 0).
+    stats: LIVE_OFFER_STATUSES.includes(o.status) ? statsViewOf(extras.stats?.get(o.id)) : null,
     ...actionsFor(o, now),
   };
 }
@@ -309,7 +340,8 @@ export async function listOffers(creatorId: string, filter: "open" | "all" = "al
     take: 300,
     select: OFFER_SELECT,
   });
-  const offers = rows.map((r) => toOfferView(r, now));
+  const extras = await offerExtras(rows);
+  const offers = rows.map((r) => toOfferView(r, now, extras));
   return {
     offers,
     autoPost: campaignConfig.creatorPublishEnabled(),
@@ -335,7 +367,7 @@ export async function getOffer(creatorId: string, itemId: string) {
   const files = (await resolveItemFiles(o.bookingId)).get(o.id) ?? [];
   const ttl = 3600;
   return {
-    ...toOfferView(o, new Date()),
+    ...toOfferView(o, new Date(), await offerExtras([o], { lazyLinks: true })),
     files: files.map((f) => ({
       kind: f.kind,
       role: f.role,
@@ -462,6 +494,8 @@ async function correctCreatorPost(creatorId: string, o: OfferRow, url: string) {
     data: { permalink: url },
   });
   if (res.count !== 1) throw new AppError(409, "INVALID_STATE", "This post changed — refresh.");
+  // A different link is a different post: its numbers are read again from the new one.
+  await restartItemStats(o.id);
   await logBookingEvent(o.bookingId, creatorActor(creatorId), `Creator corrected the link on ${o.accountName} (${o.format}): ${o.permalink ?? "none"} → ${url}`);
   void adminAlert(
     "A creator corrected a post link",

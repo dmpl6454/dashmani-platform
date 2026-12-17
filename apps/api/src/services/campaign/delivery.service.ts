@@ -3,6 +3,8 @@ import { canonicalKey, CAMPAIGN_TYPE_LABELS, clientDecline, fmtIstMoment, format
 import { sendEmail, notifyAdminByEmail } from "../email.service";
 import { campaignConfig } from "./config";
 import { teamEmailRecipients } from "../client-team.service";
+import { bookingTrackingView, itemLinkView, loadTrackingContext, withLazyLinks } from "./tracking.service";
+import { expectedViewsOf, itemStatsCovers, itemStatsWillMeasure, loadItemStats, statsGaveUp, statsViewOf } from "./item-stats.service";
 
 /**
  * The company's team logins that chose campaign emails, as a cc (the owner stays the "to").
@@ -347,9 +349,38 @@ export async function notifyStaffWithdrawn(bookingId: string) {
 // ── Results (portal) ────────────────────────────────────────────────────────────
 
 /**
- * Each booked post with its link and, once our Meta sync has picked the post up, its views /
- * likes / comments. ⚠️ A metric the sync hasn't measured yet is null ("Collecting…"), never 0.
+ * Each booked post with its link and its views / likes / comments, the tracked link of each
+ * account (with its clicks and code) and the campaign's tracking summary.
+ *
+ * Numbers: the post-results job (campaign_item_stats) first, for every item; then, for our own
+ * pages, what the Meta posts sync measured. ⚠️ A number nobody measured is null ("Collecting…"),
+ * never 0. Every metrics block carries `measuredAt` and `final` (the job stopped re-reading after
+ * a success) so the portal can say "measured N days after posting" / "final".
  */
+
+/**
+ * A post's numbers for the brand, field by field from the post-results job and (our own pages) the
+ * Meta posts sync. The job's final figure (14 days after posting, what the expected views are
+ * compared with) always wins; before that, the newer reading does. A read that didn't give a
+ * number (a video read, a Page that can't) never hides the other source's.
+ */
+function mergedMetrics(
+  measured: { views: number | null; likes: number | null; comments: number | null; measuredAt: Date; final: boolean } | null,
+  synced: { views: number | null; likes: number | null; comments: number | null; metricsFetchedAt: Date | null } | null,
+) {
+  if (!measured && !synced) return null;
+  const sync = synced ? { views: synced.views, likes: synced.likes, comments: synced.comments, measuredAt: synced.metricsFetchedAt } : null;
+  const syncFirst = !!sync?.measuredAt && !!measured && !measured.final && sync.measuredAt.getTime() > measured.measuredAt.getTime();
+  const [a, b] = syncFirst ? [sync, measured] : [measured ?? sync, measured ? sync : null];
+  return {
+    views: a?.views ?? b?.views ?? null,
+    likes: a?.likes ?? b?.likes ?? null,
+    comments: a?.comments ?? b?.comments ?? null,
+    measuredAt: a?.measuredAt ?? b?.measuredAt ?? null,
+    final: measured?.final ?? false,
+  };
+}
+
 export async function getResults(clientId: string, bookingId: string) {
   const b = await prisma.campaignBooking.findFirst({
     where: { id: bookingId, clientId },
@@ -357,9 +388,15 @@ export async function getResults(clientId: string, bookingId: string) {
       id: true,
       status: true,
       deliveredAt: true,
+      reviewedById: true,
+      pricingSnapshot: true,
       items: {
         orderBy: { createdAt: "asc" },
-        select: { id: true, platform: true, format: true, accountName: true, accountHandle: true, status: true, permalink: true, postedAt: true, remotePostId: true, nextAttemptAt: true, attempts: true, containerId: true, targetType: true, creatorRespondBy: true },
+        select: {
+          id: true, platform: true, format: true, accountName: true, accountHandle: true, status: true, permalink: true, postedAt: true,
+          remotePostId: true, nextAttemptAt: true, attempts: true, containerId: true, targetType: true, targetId: true, creatorRespondBy: true,
+          creatorDecidedAt: true, creatorDeclineReason: true,
+        },
       },
     },
   });
@@ -387,19 +424,32 @@ export async function getResults(clientId: string, bookingId: string) {
     if (p.matchId && !byMatch.has(p.matchId)) byMatch.set(p.matchId, p);
     if (!byRemote.has(p.metaPostId)) byRemote.set(p.metaPostId, p);
   }
+  const stats = await loadItemStats(b.items.map((i) => i.id));
+  const ctx = await withLazyLinks(await loadTrackingContext([b.id]), [b]);
 
   const autoOn = campaignConfig.anyPublishEnabled();
   return {
     id: b.id,
     status: b.status,
     deliveredAt: b.deliveredAt,
+    tracking: bookingTrackingView(ctx, b, b.items),
     items: b.items.map((i) => {
       const p = (i.remotePostId && byRemote.get(i.remotePostId)) || (matchIds.has(i.id) ? byMatch.get(matchIds.get(i.id)!) : undefined);
-      const measured = p && p.metricsStatus !== "pending";
-      // Views / likes / comments come from meta_posts, i.e. from OUR connected Facebook Pages and
-      // Instagram accounts. A creator's page, a YouTube channel or a Snapchat account is never in
-      // that sync, so its post can't be "collecting stats" — the portal says so instead of waiting.
-      const metricsAvailable = i.targetType === "meta_asset" && (i.platform === "instagram" || i.platform === "facebook");
+      const synced = p && p.metricsStatus !== "pending" ? p : null;
+      const stat = stats.get(i.id);
+      const measured = statsViewOf(stat);
+      // Whether numbers can come at all: the post-results job reads creator pages (their own
+      // grant), YouTube and our own pages; Snapchat / X never. A post the job gave up on (it
+      // couldn't find it), one older than the job ever reads, or any while the job is switched
+      // off says "not available" rather than "Collecting…" for ever. Our own pages always have the
+      // Meta posts sync as well.
+      const metricsAvailable = measured || synced
+        ? true
+        : statsGaveUp(stat)
+          ? false
+          : i.targetType === "meta_asset"
+            ? itemStatsCovers(i)
+            : itemStatsWillMeasure(i, Boolean(stat));
       return {
         id: i.id,
         platform: i.platform,
@@ -416,7 +466,11 @@ export async function getResults(clientId: string, bookingId: string) {
         targetType: i.targetType,
         creatorRespondBy: i.creatorRespondBy,
         metricsAvailable,
-        metrics: measured ? { views: p!.views, likes: p!.likes, comments: p!.comments, measuredAt: p!.metricsFetchedAt } : null,
+        metrics: mergedMetrics(measured, synced),
+        /** The typical views this account was bought on (brand only; never shown to a creator). */
+        expectedViews: expectedViewsOf(b.pricingSnapshot, i.id),
+        /** This account's tracked link, clicks and code; null when the campaign has none or the post isn't live-able. */
+        link: itemLinkView(ctx, b, i),
       };
     }),
   };

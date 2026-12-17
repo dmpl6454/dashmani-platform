@@ -95,7 +95,14 @@ app.use(rateLimit({
   keyGenerator: rateLimitKey,
   // The creator Meta OAuth callback has its own per-IP ceiling below, which answers with a
   // REDIRECT; this JSON 429 must never reach a creator coming back from Facebook.
-  skip: (req) => isHealthProbe(req) || isPipelinePath(req) || req.path === CREATOR_META_CALLBACK_PATH || req.path === "/v1/webhooks/whatsapp",
+  // Tracked campaign links (/v1/go/<code>): one post can send thousands of visitors through one
+  // Cloudflare edge; the redirect limits per visitor itself and never answers 429.
+  skip: (req) =>
+    isHealthProbe(req) ||
+    isPipelinePath(req) ||
+    req.path === CREATOR_META_CALLBACK_PATH ||
+    req.path === "/v1/webhooks/whatsapp" ||
+    req.path.toLowerCase().startsWith("/v1/go/"),
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, error: { code: "RATE_LIMIT", message: "Too many requests, please try again later" } },

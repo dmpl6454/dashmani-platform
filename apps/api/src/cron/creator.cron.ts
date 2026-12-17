@@ -21,6 +21,8 @@ import { button, creatorLink, esc, sendCreatorEmail } from "../services/creator/
 import { refreshCreatorMetrics } from "../services/creator/creator-metrics.service";
 import { syncNetworkDuplicates } from "../services/creator/creator-discovery.service";
 import { pruneCreatorOauthStates } from "../services/creator/creator-oauth.service";
+import { deleteCreatorPageProfiles } from "../services/campaign/target-stats.service";
+import { purgeUnneededPayoutAccounts } from "../services/creator/creator-payout-account.service";
 import { scrubSecrets } from "../utils/token-crypto";
 
 const DAY_MS = 86_400_000;
@@ -120,17 +122,31 @@ export async function runCreatorTokenHealth(now = new Date()) {
  */
 export async function purgeCreatorPageData(now = new Date()) {
   const cutoff = new Date(now.getTime() - PURGE_AFTER_DAYS * DAY_MS);
-  const booked = await prisma.campaignBookingItem.findMany({
-    where: { targetType: "creator_asset" },
-    distinct: ["targetId"],
-    select: { targetId: true },
-  });
-  const keep = booked.map((b) => b.targetId);
-  const assets = await prisma.creatorAsset.deleteMany({ where: { disconnectedAt: { lt: cutoff }, id: { notIn: keep } } });
-  const connections = await prisma.creatorConnection.deleteMany({
-    where: { revokedAt: { lt: cutoff }, assets: { none: { id: { in: keep } } } },
-  });
-  return { assets: assets.count, connections: connections.count };
+  return prisma.$transaction(
+    async (tx) => {
+      const booked = await tx.campaignBookingItem.findMany({
+        where: { targetType: "creator_asset" },
+        distinct: ["targetId"],
+        select: { targetId: true },
+      });
+      const keep = booked.map((b) => b.targetId);
+      const goingAssets = { disconnectedAt: { lt: cutoff }, id: { notIn: keep } };
+      const goingConnections = { revokedAt: { lt: cutoff }, assets: { none: { id: { in: keep } } } };
+      // The page profiles (typical views, tags) of every page disconnected — or whose connection was
+      // revoked — more than 30 days ago, booked or not, in this same transaction (DESIGN-CHANGES
+      // C3; the privacy page promises it). A booked page's row stays (its booking names it); its
+      // profile does not need to, and the job never writes one for a disconnected page again.
+      const stale = await tx.creatorAsset.findMany({
+        where: { OR: [{ disconnectedAt: { lt: cutoff } }, { connection: { is: { revokedAt: { lt: cutoff } } } }] },
+        select: { id: true },
+      });
+      await deleteCreatorPageProfiles(stale.map((a) => a.id), tx);
+      const assets = await tx.creatorAsset.deleteMany({ where: goingAssets });
+      const connections = await tx.creatorConnection.deleteMany({ where: goingConnections });
+      return { assets: assets.count, connections: connections.count };
+    },
+    { timeout: 30_000 },
+  );
 }
 
 let running = false;
@@ -166,6 +182,8 @@ export async function runCreatorDaily(): Promise<boolean> {
     } catch (e) {
       console.error("[creator-purge] failed:", scrubSecrets(String(e)));
     }
+    // A closed account's payout details go once nothing is owed to it (logs its own line; never throws).
+    await purgeUnneededPayoutAccounts();
     const pruned = await pruneCreatorOauthStates();
     if (pruned) console.log(`[creator-cron] pruned ${pruned} expired oauth states`);
     return true;

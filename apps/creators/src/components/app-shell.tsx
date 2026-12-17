@@ -5,11 +5,13 @@ import { LogOut } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { CREATOR_STATUS_LABELS } from "@dashmani/shared/src/validators/creator";
 
-// The signed-in frame: brand, five channels (Overview / Bookings / Prices / Pages / Settings) and sign-out, in the
-// site's header style. Nav wraps rather than scrolls so nothing overflows at 390px.
+// The signed-in frame: brand, six channels (Overview / Bookings / Earnings / Prices / Pages / Settings) and
+// sign-out, in the site's header style. Nav wraps rather than scrolls so nothing overflows at 390px (six
+// links make two rows on a phone). A new channel goes in BOTH this list and PRIVATE_ROUTES (lib/api.ts).
 const NAV = [
   { href: "/dashboard", label: "Overview" },
   { href: "/offers", label: "Bookings" },
+  { href: "/earnings", label: "Earnings" },
   { href: "/prices", label: "Prices" },
   { href: "/connect", label: "Pages" },
   { href: "/settings", label: "Settings" },

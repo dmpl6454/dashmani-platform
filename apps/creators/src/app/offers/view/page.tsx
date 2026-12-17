@@ -3,17 +3,24 @@ import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
-import { ChevronLeft, Copy, Download, ExternalLink } from "lucide-react";
+import { Check, ChevronLeft, Copy, Download, ExternalLink } from "lucide-react";
+import { linkTappable, postText } from "@dashmani/shared/src/campaign/links";
 import { API_ORIGIN, apiFetch, fetcher } from "@/lib/api";
 import { errorSentence } from "@/lib/messages";
-import type { CreatorMe, CreatorOffer } from "@/lib/types";
+import { fmtAgo, fmtCompact, wholeDaysBetween } from "@/lib/format";
+import { usePayoutAccount } from "@/lib/payout-account";
+import type { CreatorMe, CreatorOffer, OfferStats, OfferTracking, PayoutAccountView } from "@/lib/types";
 import { Banner, FieldError, Loading, Modal, PageHead } from "@/components/ui";
 import { SUPPORT_EMAIL, supportMailto } from "@/lib/support";
-import { OfferStatus, PLATFORM, fmtIst, fmtWindow, rupees } from "../_offer";
+import { OfferStatus, PLATFORM, fmtIst, fmtWindow, postUrlPlaceholder, rupees } from "../_offer";
 
 // One booked post: what will go on the creator's page (the prepared files with the brand's text
 // already on them, the caption, tags), the posting window and the payout — then accept or decline.
 // A static export has no dynamic segments, so the post is picked with ?id=.
+// When the brand set a link or a coupon (2026-12-14): before accepting, the site the link opens;
+// after, the creator's own tracked link and code. The caption already carries the "Use code …" line
+// (and the link where it can be tapped) — the API adds it, so it is never added again here. Live
+// posts also show their numbers (views, likes, comments) once we have measured them.
 
 export default function OfferViewPage() {
   return (
@@ -30,8 +37,9 @@ function OfferView() {
   const [actionError, setActionError] = useState("");
   const [declining, setDeclining] = useState(false);
   const [done, setDone] = useState("");
-  // Whether a GSTIN or PAN is on file (G72): needed before the first payout.
+  // Whether a GSTIN or PAN (G72) and a bank account or UPI id are on file: both are needed before the first payout.
   const { data: me } = useSWR<CreatorMe>("/creator/me", fetcher, { revalidateOnFocus: false });
+  const { data: account } = usePayoutAccount();
 
   if (!id) return <Banner tone="danger" title="No post selected."><Link href="/offers" className="underline">Back to bookings</Link></Banner>;
   if (isLoading && !o) return <Loading label="Loading the post…" />;
@@ -88,7 +96,7 @@ function OfferView() {
           Digital Sukoon Private Limited pays you after the post is live and checked —{" "}
           {me?.tax?.route === "gst" ? "plus GST, against your GST invoice" : me?.tax?.route === "pan" ? "less TDS, as the Income Tax Act requires" : "plus GST if you're GST registered, or less TDS if you're not"}.
           {" "}Keep the post up, unedited, for <b className="text-white">at least 3 months</b> (we tell you before you accept if a booking needs longer, up to 6 months).
-          {me && !me.tax && <> <Link href="/settings" className="underline text-white">Add your GSTIN or PAN</Link> so we can pay you.</>}
+          {me && <MissingPayoutDetails hasTax={!!me.tax} account={account} />}
         </p>
       )}
 
@@ -117,6 +125,11 @@ function OfferView() {
             ? "If you accept, we post it on your page when the posting dates start (or straight away if they already have) — or, when we can't post it for you, you post it yourself and paste the link here."
             : "If you accept, you post it on your page yourself during the posting dates and paste the link here."}{" "}
           If you don&apos;t answer in time, it is treated as declined.
+          {o.tracking?.destinationHost && (
+            <p className="mt-2">
+              This post comes with a tracked link. Your link will open <b className="text-white">{o.tracking.destinationHost}</b> — it appears here once you accept.
+            </p>
+          )}
           <p className="mt-2">
             Have a question first?{" "}
             <a className="underline" href={supportMailto(`Question about ${o.campaign.brand} on ${o.page.name} (${o.id})`, `Answer needed by ${fmtIst(o.respondBy)}.\n\n`)}>
@@ -137,12 +150,14 @@ function OfferView() {
       {o.status === "creator_declined" && (
         <Banner tone="info" title="You declined this post.">{o.declineReason && o.declineReason !== "No answer in time" ? `Reason: ${o.declineReason}` : "No answer was received in time."}</Banner>
       )}
+      {o.tracking && (o.tracking.link || o.tracking.coupon) && <TrackingCard o={o} t={o.tracking} />}
       {o.canRecordPost && <RecordPost o={o} busy={busy} onSubmit={(url) => act(`/creator/offers/${o.id}/posted`, { url }, "Thanks — the post is recorded as live.")} />}
       {o.permalink && (
         <a href={o.permalink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-indigo-light hover:underline w-fit">
           View the live post <ExternalLink size={14} aria-hidden />
         </a>
       )}
+      {o.stats && <PostStats o={o} s={o.stats} />}
       {o.canCorrectPost && <CorrectLink o={o} busy={busy} onSubmit={(url) => act(`/creator/offers/${o.id}/posted`, { url }, "Thanks — the link is corrected.")} />}
 
       <section className="card p-5 flex flex-col gap-4">
@@ -217,7 +232,12 @@ function RecordPost({ o, busy, onSubmit }: { o: CreatorOffer; busy: boolean; onS
         {o.campaign.songTrack && <li>Add the song <b className="text-white">{o.campaign.songTrack}</b> in the app.</li>}
         {o.userTags.length > 0 && <li>Tag {o.userTags.map((h) => `@${h}`).join(", ")}.</li>}
         {o.collaborators.length > 0 && <li>Invite {o.collaborators.map((h) => `@${h}`).join(", ")} as collaborators.</li>}
-        <li>Turn on Instagram&apos;s or Facebook&apos;s <b className="text-white">Paid partnership</b> label, or add <b className="text-white">#ad</b> to the caption.</li>
+        {o.platform === "youtube" ? (
+          <li>Tick <b className="text-white">Includes paid promotion</b> in YouTube Studio, or add <b className="text-white">#ad</b> to the description.</li>
+        ) : (
+          <li>Turn on Instagram&apos;s or Facebook&apos;s <b className="text-white">Paid partnership</b> label, or add <b className="text-white">#ad</b> to the caption.</li>
+        )}
+        {o.tracking?.link && !linkTappable(o.platform, o.format) && <li>Put your tracked link (above) in {bioWhere(o.platform)} while the campaign runs.</li>}
         <li>Paste the link to the post below.</li>
       </ol>
       <form
@@ -236,7 +256,7 @@ function RecordPost({ o, busy, onSubmit }: { o: CreatorOffer; busy: boolean; onS
             className="input"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder={o.platform === "instagram" ? "https://www.instagram.com/p/…" : "https://www.facebook.com/…"}
+            placeholder={postUrlPlaceholder(o.platform)}
             aria-invalid={!!err}
             aria-describedby={err ? "post-url-err" : undefined}
           />
@@ -284,7 +304,9 @@ function DownloadLink({ url, label }: { url: string; label: string }) {
 }
 
 function CopyText({ caption, hashtags }: { caption: string; hashtags: string[] }) {
-  const text = [caption, hashtags.map((h) => `#${h}`).join(" ")].filter(Boolean).join("\n\n");
+  // The text our publisher would post: hashtags the caption already holds aren't repeated, and
+  // only whole tags that fit in Instagram's 2,200 characters are added.
+  const text = postText(caption, hashtags);
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   async function copy() {
     try {
@@ -337,7 +359,7 @@ function CorrectLink({ o, busy, onSubmit }: { o: CreatorOffer; busy: boolean; on
             className="input"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder={o.platform === "instagram" ? "https://www.instagram.com/p/…" : "https://www.facebook.com/…"}
+            placeholder={postUrlPlaceholder(o.platform)}
             aria-invalid={!!err}
             aria-describedby={err ? "correct-url-err" : undefined}
           />
@@ -349,5 +371,125 @@ function CorrectLink({ o, busy, onSubmit }: { o: CreatorOffer; busy: boolean; on
       </div>
       {err && <FieldError id="correct-url-err">{err}</FieldError>}
     </form>
+  );
+}
+
+/**
+ * What is still missing before we can pay: tax details (on /creator/me) and a bank account or UPI
+ * id (GET /creator/me/payout-account). Only a LOADED "nothing on file" answer counts as missing.
+ */
+function MissingPayoutDetails({ hasTax, account }: { hasTax: boolean; account: PayoutAccountView | null | undefined }) {
+  const noAccount = account === null;
+  const taxLink = <Link href="/settings#payout" className="underline text-white">Add your GSTIN or PAN</Link>;
+  if (!hasTax && noAccount) {
+    return <> {taxLink} and <Link href="/settings#payout-account" className="underline text-white">your bank or UPI details</Link> so we can pay you.</>;
+  }
+  if (!hasTax) return <> {taxLink} so we can pay you.</>;
+  if (noAccount) return <> <Link href="/settings#payout-account" className="underline text-white">Add your bank or UPI details</Link> so we can pay you.</>;
+  return null;
+}
+
+/** Where a link in this kind of post can't be tapped (the code is the proof there). */
+function notTappableWhere(platform: string): string {
+  if (platform === "instagram") return "Instagram captions";
+  if (platform === "youtube") return "YouTube Shorts descriptions";
+  return "Facebook reels";
+}
+
+/** Where on the page itself a tracked link can go while the campaign runs. */
+function bioWhere(platform: string): string {
+  if (platform === "youtube") return "your channel's links";
+  if (platform === "facebook") return "your Page's intro";
+  return "your bio";
+}
+
+/**
+ * The creator's own tracked link and code, once they have accepted. The caption already includes
+ * the code (and the link where people can tap it), so this card only says where else the link goes.
+ */
+function TrackingCard({ o, t }: { o: CreatorOffer; t: OfferTracking }) {
+  const tappable = linkTappable(o.platform, o.format);
+  const title = t.link && t.coupon ? "Your link and code for this post" : t.link ? "Your link for this post" : "Your code for this post";
+  return (
+    <section className="card p-5 flex flex-col gap-3" aria-labelledby="tracking-title">
+      <h2 id="tracking-title" className="text-lg font-extrabold">{title}</h2>
+      {t.link && (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="px-3 py-1.5 bg-muted border-2 border-border text-[13px] text-white break-all select-all min-w-0">{t.link}</code>
+            <CopyButton text={t.link} label="Copy link" />
+          </div>
+          <p className="text-[13px] text-ink-3 leading-relaxed">
+            {t.destinationHost ? <>It opens <b className="text-white">{t.destinationHost}</b>. </> : null}
+            {tappable
+              ? "Your caption already includes it, so people can tap it in the post. We count the clicks for the brand."
+              : <>Links can&apos;t be tapped in {notTappableWhere(o.platform)}, so add it to {bioWhere(o.platform)} while the campaign runs — we count the clicks for the brand{t.coupon ? ", and the code in your caption is the proof the post worked" : ""}.</>}
+          </p>
+        </div>
+      )}
+      {t.coupon && (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[13px] text-ink-3">Mention the code</span>
+            <code className="px-3 py-1.5 bg-muted border-2 border-border font-extrabold text-white tracking-[0.04em] select-all break-all">{t.coupon}</code>
+            <CopyButton text={t.coupon} label="Copy code" />
+          </div>
+          <p className="text-[13px] text-ink-3">Your caption already includes it — keep it in the post. It&apos;s how the brand sees your post worked.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setState("copied");
+      setTimeout(() => setState("idle"), 2000);
+    } catch {
+      setState("failed");
+    }
+  }
+  return (
+    <>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={copy}>
+        {state === "copied" ? <><Check size={14} aria-hidden /> Copied</> : <><Copy size={14} aria-hidden /> {label}</>}
+      </button>
+      <span role="status" className="text-[13px] text-danger">{state === "failed" ? "Copy didn't work — select it and copy it." : ""}</span>
+    </>
+  );
+}
+
+/** Views, likes and comments of the live post, with how long after posting they were measured. */
+function PostStats({ o, s }: { o: CreatorOffer; s: OfferStats }) {
+  const days = wholeDaysBetween(o.postedAt, s.measuredAt);
+  const when = days == null ? null : days === 0 ? "on the day it went live" : `${days} day${days === 1 ? "" : "s"} after it went live`;
+  const someUnknown = s.views == null || s.likes == null || s.comments == null;
+  return (
+    <section className="card p-5 flex flex-col gap-3" aria-labelledby="stats-title">
+      <h2 id="stats-title" className="text-lg font-extrabold">How the post is doing</h2>
+      <dl className="flex flex-wrap gap-x-10 gap-y-3">
+        <Stat label="Views" value={s.views} />
+        <Stat label="Likes" value={s.likes} />
+        <Stat label="Comments" value={s.comments} />
+      </dl>
+      <p className="text-[13px] text-ink-3 leading-relaxed">
+        {s.final
+          ? `Final figures${when ? `, measured ${when}` : ""}.`
+          : `Updated ${fmtAgo(s.measuredAt, Date.now())}${when ? ` — measured ${when}` : ""}. The numbers keep updating for about two weeks after a post goes live.`}
+        {someUnknown && ` A dash means ${PLATFORM[o.platform] ?? "the platform"} doesn't share that number with us for this post.`}
+      </p>
+    </section>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: number | null }) {
+  return (
+    <div className="flex flex-col">
+      <dt className="text-[12px] uppercase tracking-[0.1em] text-ink-3">{label}</dt>
+      <dd className="text-2xl font-extrabold tabular-nums" title={value != null ? value.toLocaleString("en-IN") : undefined}>{fmtCompact(value)}</dd>
+    </div>
   );
 }

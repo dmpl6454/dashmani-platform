@@ -1,21 +1,35 @@
 "use client";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import useSWR from "swr";
 import { creatorProfileSchema } from "@dashmani/shared/src/validators/creator";
+import { normalizeAccountNumber, payoutAccountProblem } from "@dashmani/shared/src/campaign/marketplace";
 import { apiFetch, ApiError, clearSession, fetcher, storeTokens } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { errorSentence } from "@/lib/messages";
 import { countries } from "@/lib/countries";
-import type { CreatorMe, CreatorMeWithChecklist } from "@/lib/types";
+import { fmtDate } from "@/lib/format";
+import { PAYOUT_ACCOUNT_PATH, usePayoutAccount } from "@/lib/payout-account";
+import type { CreatorMe, CreatorMeWithChecklist, PayoutAccountView } from "@/lib/types";
 import { Banner, FieldError, Loading, Modal, PageHead } from "@/components/ui";
 import { OpenBookingsWarning } from "@/components/open-bookings-warning";
 
-// Settings: profile (PUT /v1/creator/me), password (PUT /v1/creator/me/password) and closing the
-// account (DELETE /v1/creator/me, behind a typed confirmation). Also WhatsApp booking requests
-// (POST /v1/creator/me/whatsapp/link, DELETE /v1/creator/me/whatsapp).
+// Settings: profile (PUT /v1/creator/me), tax details (PUT /v1/creator/me/tax), where we pay you
+// (GET/PUT/DELETE /v1/creator/me/payout-account), password (PUT /v1/creator/me/password) and
+// closing the account (DELETE /v1/creator/me, behind a typed confirmation). Also WhatsApp booking
+// requests (POST /v1/creator/me/whatsapp/link, DELETE /v1/creator/me/whatsapp).
 
 export default function SettingsPage() {
   const { data: me, error, isLoading, mutate } = useSWR<CreatorMeWithChecklist>("/creator/me", fetcher, { revalidateOnFocus: false });
+  // Links land on a card (/settings#payout, #payout-account, #whatsapp), but the cards render only
+  // once /creator/me has loaded — after the browser's own jump to the #fragment (from Earnings, or a
+  // fresh load, the page stayed at the top). Jump to the card once it exists.
+  const loaded = !!me;
+  useEffect(() => {
+    if (!loaded) return;
+    const id = window.location.hash.slice(1);
+    if (id) document.getElementById(id)?.scrollIntoView();
+  }, [loaded]);
 
   if (isLoading && !me) return <Loading label="Loading your settings…" />;
   if (error && !me) {
@@ -32,6 +46,7 @@ export default function SettingsPage() {
       <PageHead kicker="Settings" title="Your account." />
       <ProfileForm me={me} onSaved={(c) => mutate({ ...me, ...c }, { revalidate: false })} />
       <TaxForm me={me} onSaved={(tax) => mutate({ ...me, tax }, { revalidate: false })} />
+      <PayoutAccountCard me={me} />
       {me.whatsapp?.available && <WhatsappCard me={me} onChanged={() => mutate()} />}
       <PasswordForm />
       <CloseAccount />
@@ -40,7 +55,7 @@ export default function SettingsPage() {
 }
 
 function Section({ id, title, children, intro }: { id?: string; title: string; intro?: React.ReactNode; children: React.ReactNode }) {
-  // `id`: the Overview's onboarding steps link straight to a card (/settings#whatsapp, #payout).
+  // `id`: the Overview's onboarding steps link straight to a card (/settings#whatsapp, #payout, #payout-account).
   return (
     <section id={id} className="card p-5 sm:p-7 scroll-mt-24">
       <h2 className="text-xl font-extrabold tracking-[-0.03em]">{title}</h2>
@@ -134,7 +149,10 @@ function ProfileForm({ me, onSaved }: { me: CreatorMe; onSaved: (c: CreatorMe) =
   );
 }
 
-/** How you're paid (G72): GST registered → GSTIN, else PAN (TDS is deducted). Only a masked hint comes back. */
+/**
+ * Tax details (G72): GST registered → GSTIN, else PAN (TDS is deducted). Only a masked hint comes
+ * back. Anchor #payout (the Overview and the Earnings page link here); "Bank or UPI" is the next card.
+ */
 function TaxForm({ me, onSaved }: { me: CreatorMe; onSaved: (tax: CreatorMe["tax"]) => void }) {
   const [route, setRoute] = useState<"gst" | "pan" | "">(me.tax?.route ?? "");
   const [number, setNumber] = useState("");
@@ -165,7 +183,7 @@ function TaxForm({ me, onSaved }: { me: CreatorMe; onSaved: (tax: CreatorMe["tax
   return (
     <Section
       id="payout"
-      title="How you're paid"
+      title="Tax details (GSTIN or PAN)"
       intro={<>Digital Sukoon Private Limited pays you in Indian rupees after each post is live and checked. We need this before your first payment.
         <ul className="list-disc pl-5 mt-2 space-y-1">
           <li><strong>GST registered:</strong> send us a GST invoice for each post; we pay your price plus GST.</li>
@@ -194,11 +212,251 @@ function TaxForm({ me, onSaved }: { me: CreatorMe; onSaved: (tax: CreatorMe["tax
           </>
         )}
         <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
-          <button type="submit" className="btn btn-sm" disabled={busy || !route}>{busy ? <><span className="spinner" aria-hidden /> Saving…</> : "Save payment details"}</button>
+          <button type="submit" className="btn btn-sm" disabled={busy || !route}>{busy ? <><span className="spinner" aria-hidden /> Saving…</> : "Save tax details"}</button>
           <span aria-live="polite" className={`text-sm ${msg?.tone === "danger" ? "text-danger" : "text-success"}`}>{msg?.text}</span>
         </div>
       </form>
     </Section>
+  );
+}
+
+/**
+ * Bank or UPI (2026-12-14): where we send the creator's money. Only a masked hint ever comes back
+ * from the API; the form is never prefilled and the full number is never shown here. A suspended
+ * creator can still change it — they are still owed money. Saving needs a confirmed email (payment
+ * notices go there) and is limited to a few changes a day; every change is emailed to the creator.
+ */
+function PayoutAccountCard({ me }: { me: CreatorMe }) {
+  const { data: account, error, mutate } = usePayoutAccount();
+  const [editing, setEditing] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  let body: React.ReactNode;
+  if (account === undefined) {
+    // Not loaded: never claim "nothing on file" (the form would ask for details already saved).
+    body = error ? (
+      <Banner tone="danger" role="alert" title="We couldn't load your bank or UPI details." action={<button type="button" className="btn btn-sm" onClick={() => mutate()}>Try again</button>}>
+        {errorSentence(error)}
+      </Banner>
+    ) : (
+      <p className="flex items-center gap-3 text-sm text-ink-3" role="status"><span className="spinner" aria-hidden /> Checking your details…</p>
+    );
+  } else if (account && !editing) {
+    body = (
+      <div className="flex flex-col gap-3">
+        <p className="text-sm">
+          On file: <strong className="break-all">{account.hint}</strong> <span className="text-ink-3">· saved {fmtDate(account.updatedAt)}</span>
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn btn-sm" onClick={() => { setEditing(true); setMsg(""); }}>Change</button>
+          <button type="button" className="btn btn-sm btn-danger" onClick={() => { setRemoving(true); setMsg(""); }}>Remove</button>
+          <span aria-live="polite" className="text-sm text-success">{msg}</span>
+        </div>
+      </div>
+    );
+  } else {
+    body = (
+      <PayoutAccountForm
+        emailVerified={me.emailVerified}
+        replacing={!!account}
+        onCancel={account ? () => setEditing(false) : undefined}
+        onSaved={(view) => {
+          void mutate(view, { revalidate: false });
+          setEditing(false);
+          setMsg("Saved.");
+        }}
+      />
+    );
+  }
+
+  return (
+    <Section
+      id="payout-account"
+      title="Bank or UPI"
+      intro={<>Where we pay you, in Indian rupees: a UPI id or an Indian bank account. Your details are <strong>stored encrypted</strong> and used
+        only to pay you — only our accounts team sees them. We email you whenever they change; if a change wasn&apos;t you, reply to that
+        email straight away. Outside India? Write to creators@digitalsukoon.com and we&apos;ll tell you what we need.</>}
+    >
+      {body}
+      {removing && account && (
+        <RemovePayoutAccount
+          hint={account.hint}
+          onClose={() => setRemoving(false)}
+          onRemoved={() => {
+            void mutate(null, { revalidate: false });
+            setRemoving(false);
+            setEditing(false);
+            setMsg("");
+          }}
+        />
+      )}
+    </Section>
+  );
+}
+
+type PayoutField = "kind" | "vpa" | "holderName" | "accountNumber" | "accountNumber2" | "ifsc" | "bankName";
+const PAYOUT_FIELDS: readonly string[] = ["kind", "vpa", "holderName", "accountNumber", "accountNumber2", "ifsc", "bankName"];
+
+function PayoutAccountForm({ emailVerified, replacing, onSaved, onCancel }: {
+  emailVerified: boolean;
+  /** Details are already on file: these replace them. */
+  replacing: boolean;
+  onSaved: (view: PayoutAccountView) => void;
+  onCancel?: () => void;
+}) {
+  const [kind, setKind] = useState<"upi" | "bank" | "">("");
+  const [vpa, setVpa] = useState("");
+  const [holderName, setHolderName] = useState("");
+  const [accountNumber, setAccountNumber] = useState("");
+  const [accountNumber2, setAccountNumber2] = useState("");
+  const [ifsc, setIfsc] = useState("");
+  const [bankName, setBankName] = useState("");
+  const [errors, setErrors] = useState<Partial<Record<PayoutField, string>>>({});
+  const [formError, setFormError] = useState<React.ReactNode>(null);
+  const [busy, setBusy] = useState(false);
+
+  const clear = (f: PayoutField) => setErrors((x) => ({ ...x, [f]: undefined }));
+  const invalid = (f: PayoutField) => ({ "aria-invalid": !!errors[f], "aria-describedby": errors[f] ? `pa-${f}-err` : undefined });
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setFormError(null);
+    if (!kind) return setErrors({ kind: "Choose UPI or a bank account." });
+    // The same checks the API runs, so a typo is caught on the field before anything is sent.
+    const problem = payoutAccountProblem(kind === "upi" ? { kind, vpa } : { kind, holderName, accountNumber, ifsc, bankName });
+    if (problem) return setErrors({ [problem.field]: problem.message });
+    if (kind === "bank" && normalizeAccountNumber(accountNumber) !== normalizeAccountNumber(accountNumber2)) {
+      return setErrors({ accountNumber2: "The two account numbers don't match — check them again." });
+    }
+    setErrors({});
+    setBusy(true);
+    try {
+      const body = kind === "upi"
+        ? { kind, vpa: vpa.trim() }
+        : { kind, holderName: holderName.trim(), accountNumber: accountNumber.trim(), ifsc: ifsc.trim(), bankName: bankName.trim() || null };
+      const r = await apiFetch<PayoutAccountView>(PAYOUT_ACCOUNT_PATH, { method: "PUT", body: JSON.stringify(body) });
+      // Nothing typed stays on the page once it is saved.
+      setVpa(""); setHolderName(""); setAccountNumber(""); setAccountNumber2(""); setIfsc(""); setBankName("");
+      onSaved(r.data);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "EMAIL_NOT_VERIFIED") {
+        setFormError(<>Confirm your email first — we send payment notices there. Use the link we emailed you, or{" "}
+          <Link href="/dashboard" className="underline text-white">send a new one from your Overview</Link>, then come back here.</>);
+      } else if (err instanceof ApiError && err.code === "VALIDATION_ERROR" && err.details?.some((d) => d.field && PAYOUT_FIELDS.includes(d.field))) {
+        const next: Partial<Record<PayoutField, string>> = {};
+        for (const d of err.details) {
+          const f = d.field as PayoutField | undefined;
+          if (f && PAYOUT_FIELDS.includes(f) && !next[f]) next[f] = d.message;
+        }
+        setErrors(next);
+      } else {
+        setFormError(errorSentence(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} noValidate className="grid gap-4 sm:grid-cols-2">
+      {!emailVerified && (
+        <div className="sm:col-span-2">
+          <Banner tone="warn" title="Confirm your email first.">
+            We send payment notices to your email, so it needs to be confirmed before you add these details.{" "}
+            <Link href="/dashboard" className="underline">Send a new confirmation link</Link> from your Overview.
+          </Banner>
+        </div>
+      )}
+      {replacing && <p className="sm:col-span-2 text-sm text-ink-3">These replace the details on file.</p>}
+      <fieldset className="sm:col-span-2 flex flex-wrap gap-4" aria-describedby={errors.kind ? "pa-kind-err" : undefined}>
+        <legend className="field-label mb-2">How should we pay you?</legend>
+        <label className="inline-flex items-center gap-2 text-sm"><input type="radio" name="payoutkind" checked={kind === "upi"} onChange={() => { setKind("upi"); setErrors({}); }} /> UPI id</label>
+        <label className="inline-flex items-center gap-2 text-sm"><input type="radio" name="payoutkind" checked={kind === "bank"} onChange={() => { setKind("bank"); setErrors({}); }} /> Bank account in India</label>
+        {errors.kind && <span className="basis-full"><FieldError id="pa-kind-err">{errors.kind}</FieldError></span>}
+      </fieldset>
+
+      {kind === "upi" && (
+        <label className="field sm:col-span-2" htmlFor="pa-vpa">
+          <span className="field-label">UPI id</span>
+          <input id="pa-vpa" className="input" value={vpa} maxLength={130} autoComplete="off" autoCapitalize="none" spellCheck={false} inputMode="email"
+            placeholder="name@okhdfc" onChange={(e) => { setVpa(e.target.value); clear("vpa"); }} {...invalid("vpa")} />
+          {errors.vpa ? <FieldError id="pa-vpa-err">{errors.vpa}</FieldError> : <span className="text-xs text-ink-4">The UPI id linked to your bank account, like name@okhdfc.</span>}
+        </label>
+      )}
+
+      {kind === "bank" && (
+        <>
+          <label className="field sm:col-span-2" htmlFor="pa-holder">
+            <span className="field-label">Name on the account</span>
+            <input id="pa-holder" className="input" value={holderName} maxLength={120} autoComplete="off"
+              onChange={(e) => { setHolderName(e.target.value); clear("holderName"); }} {...invalid("holderName")} />
+            {errors.holderName && <FieldError id="pa-holderName-err">{errors.holderName}</FieldError>}
+          </label>
+          <label className="field" htmlFor="pa-acno">
+            <span className="field-label">Account number</span>
+            <input id="pa-acno" className="input" value={accountNumber} maxLength={30} autoComplete="off" inputMode="numeric" spellCheck={false}
+              onChange={(e) => { setAccountNumber(e.target.value); clear("accountNumber"); }} {...invalid("accountNumber")} />
+            {errors.accountNumber && <FieldError id="pa-accountNumber-err">{errors.accountNumber}</FieldError>}
+          </label>
+          <label className="field" htmlFor="pa-acno2">
+            <span className="field-label">Account number again</span>
+            <input id="pa-acno2" className="input" value={accountNumber2} maxLength={30} autoComplete="off" inputMode="numeric" spellCheck={false}
+              onChange={(e) => { setAccountNumber2(e.target.value); clear("accountNumber2"); }} {...invalid("accountNumber2")} />
+            {errors.accountNumber2 ? <FieldError id="pa-accountNumber2-err">{errors.accountNumber2}</FieldError> : <span className="text-xs text-ink-4">Type it again so a slip doesn&apos;t send your money elsewhere.</span>}
+          </label>
+          <label className="field" htmlFor="pa-ifsc">
+            <span className="field-label">IFSC</span>
+            <input id="pa-ifsc" className="input uppercase" value={ifsc} maxLength={15} autoComplete="off" autoCapitalize="characters" spellCheck={false}
+              placeholder="HDFC0001234" onChange={(e) => { setIfsc(e.target.value); clear("ifsc"); }} {...invalid("ifsc")} />
+            {errors.ifsc ? <FieldError id="pa-ifsc-err">{errors.ifsc}</FieldError> : <span className="text-xs text-ink-4">11 characters, printed on your cheque book or bank app.</span>}
+          </label>
+          <label className="field" htmlFor="pa-bank">
+            <span className="field-label">Bank name (optional)</span>
+            <input id="pa-bank" className="input" value={bankName} maxLength={80} autoComplete="off"
+              onChange={(e) => { setBankName(e.target.value); clear("bankName"); }} {...invalid("bankName")} />
+            {errors.bankName && <FieldError id="pa-bankName-err">{errors.bankName}</FieldError>}
+          </label>
+        </>
+      )}
+
+      {formError && <div className="sm:col-span-2"><Banner tone="danger" role="alert">{formError}</Banner></div>}
+      <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
+        <button type="submit" className="btn btn-sm" disabled={busy || !kind}>{busy ? <><span className="spinner" aria-hidden /> Saving…</> : "Save bank or UPI"}</button>
+        {onCancel && <button type="button" className="btn btn-sm btn-ghost" onClick={onCancel} disabled={busy}>Cancel</button>}
+      </div>
+    </form>
+  );
+}
+
+function RemovePayoutAccount({ hint, onClose, onRemoved }: { hint: string; onClose: () => void; onRemoved: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  async function remove() {
+    if (busy) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await apiFetch<{ removed: boolean }>(PAYOUT_ACCOUNT_PATH, { method: "DELETE" });
+      onRemoved();
+    } catch (e) {
+      setErr(errorSentence(e));
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal title="Remove your bank or UPI details?" onClose={() => { if (!busy) onClose(); }}>
+      <p className="text-sm text-ink-3 leading-relaxed">
+        <strong className="text-white break-all">{hint}</strong> comes off your account. We can&apos;t pay you until you add new details;
+        payments we already made aren&apos;t affected.
+      </p>
+      {err && <Banner tone="danger" role="alert">{err}</Banner>}
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" className="btn btn-sm btn-ghost" onClick={onClose} disabled={busy}>Keep them</button>
+        <button type="button" className="btn btn-sm btn-danger" onClick={remove} disabled={busy}>{busy ? <><span className="spinner" aria-hidden /> Removing…</> : "Remove"}</button>
+      </div>
+    </Modal>
   );
 }
 

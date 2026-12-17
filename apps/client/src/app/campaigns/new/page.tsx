@@ -1,4 +1,5 @@
 "use client";
+import { useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Topstrip } from "@/components/portal-topstrip";
 import { todayIST } from "@dashmani/shared/src/utils/date";
@@ -20,6 +21,9 @@ export default function NewCampaignPage() {
   const real = company.length >= 2 && !placeholder;
   const [yy, mm] = todayIST().split("-");
   const monthLabel = `${MONTHS[Number(mm) - 1]} ${yy}`;
+  // The draft once it exists: when the link or code then fails to save, pressing Continue again
+  // updates this draft instead of creating a second one.
+  const created = useRef<Campaign | null>(null);
 
   return (
     <>
@@ -32,9 +36,13 @@ export default function NewCampaignPage() {
           initial={real ? { brand: company.slice(0, 200), name: `${company} — ${monthLabel}`.slice(0, 200) } : undefined}
           submitLabel="Continue"
           onSubmit={async (values) => {
-            const c = await mutateJson<Campaign>("/client/campaigns", "POST", values);
-            router.replace(`/campaigns/${c.id}`);
+            const c = created.current
+              ? await mutateJson<Campaign>(`/client/campaigns/${created.current.id}/info`, "PUT", values)
+              : await mutateJson<Campaign>("/client/campaigns", "POST", values);
+            created.current = c;
+            return c;
           }}
+          onSaved={(c) => router.replace(`/campaigns/${c.id}`)}
         />
       </div>
     </>

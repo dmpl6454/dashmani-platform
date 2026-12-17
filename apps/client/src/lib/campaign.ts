@@ -120,6 +120,8 @@ export interface Campaign {
   trackingEditable?: boolean;
   /** false while tracked links are switched off on our side: only a coupon code can be set (409 LINKS_OFF). */
   linksAvailable?: boolean;
+  /** How long each account's tracked link will be (null while links are off): the preview fits the caption with a stand-in this long. */
+  trackedLinkLength?: number | null;
 }
 
 export interface ItemPreviewFile {

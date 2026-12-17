@@ -397,6 +397,7 @@ function Desk({
     invoiceRef: !withholding && (gst ?? 0) > 0 ? invoiceRef.trim() : null,
     invoiceDate: !withholding && (gst ?? 0) > 0 ? invoiceDate : null,
     payoutAccountSeenAt: account?.updatedAt ?? null,
+    taxSeenAt: desk.taxChangedAt ?? null,
     confirmedRecentChange: desk.changedRecently ? confirmed : false,
     note: note.trim() || null,
   });

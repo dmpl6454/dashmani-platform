@@ -349,7 +349,7 @@ function ItemRow({ item: i, booking: b, files, bookingId, postable, autoPublish,
               {i.creatorDeclineReason ? ` · declined: ${i.creatorDeclineReason}` : ""}
             </div>
           )}
-          <ItemTracking link={i.link ?? null} />
+          <ItemTracking link={i.link ?? null} failed={i.status === "failed"} />
           {i.stats && <ItemStatsLine stats={i.stats} postedAt={i.postedAt} />}
         </div>
         <StatusPill status={i.status} map={ITEM_STATUS} />
@@ -608,7 +608,7 @@ function TrackingCard({ b, onSaved }: { b: Booking; onSaved: (next: Booking) => 
   );
 }
 
-function ItemTracking({ link }: { link: ItemLink | null }) {
+function ItemTracking({ link, failed }: { link: ItemLink | null; failed: boolean }) {
   if (!link || (!link.url && !link.coupon)) return null;
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
@@ -624,7 +624,11 @@ function ItemTracking({ link }: { link: ItemLink | null }) {
       {link.coupon && (
         <span><span className="text-ds-t3">Code</span> <span className="font-mono text-ds-text">{link.coupon}</span></span>
       )}
-      {link.url && !link.tappable && <span className="text-ds-t4">not tappable in this post — the code is the proof</span>}
+      {link.url && !link.tappable && (
+        <span className="text-ds-t4">{link.coupon ? "not tappable in this post — the code is the proof" : "not tappable in this post — clicks come from a bio or story link"}</span>
+      )}
+      {/* A failed post can still be posted by hand: its link works once the post is recorded. */}
+      {failed && link.url && <span className="text-ds-t4">works once the post is recorded</span>}
     </div>
   );
 }

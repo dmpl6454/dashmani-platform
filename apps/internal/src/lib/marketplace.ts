@@ -319,7 +319,7 @@ export interface DeskItem {
   suggestedGstPaise: number;
 }
 
-export type DecisionReasonCode = "booking_closed" | "declined_before_live" | "no_link" | "no_amount";
+export type DecisionReasonCode = "booking_closed" | "declined_before_live" | "no_link" | "no_amount" | "same_link";
 
 export interface DecisionItem extends DeskItem {
   reasonCode: DecisionReasonCode;
@@ -412,6 +412,8 @@ export interface RecordPayoutBody {
   invoiceRef: string | null;
   invoiceDate: string | null;
   payoutAccountSeenAt: string | null;
+  /** The desk's taxChangedAt, sent back: the record is refused if the tax details changed since. */
+  taxSeenAt: string | null;
   confirmedRecentChange: boolean;
   note: string | null;
 }
@@ -484,6 +486,8 @@ export function payoutErrorText(e: unknown): { text: string; reload: boolean } {
   switch (e.code) {
     case "PAYOUT_ACCOUNT_CHANGED":
       return { text: "The creator changed their payout details while this was open. Reload the details, check them, then record the payment.", reload: true };
+    case "TAX_DETAILS_CHANGED":
+      return { text: "The creator changed their tax details while this was open. Reload the details, check the GST and TDS, then record the payment.", reload: true };
     case "CONFIRM_DETAILS":
       return { text: "The creator's payout or tax details changed in the last 7 days. Confirm the new details with them on a channel you already had, then tick the box.", reload: false };
     case "NEEDS_DECISION":

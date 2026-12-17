@@ -45,6 +45,8 @@ type Booking = {
   events: Array<{ id: string; actorType: string; fromStatus: string | null; toStatus: string | null; note: string | null; createdAt: string }>;
   /** The brand's landing link and campaign code (null when neither was set). */
   tracking?: StaffBookingTracking | null;
+  /** The link staff turned off (and when), so it can be turned back on. */
+  linksTurnedOff?: { landingUrl: string; at: string | null } | null;
 };
 type MediaUrls = { media: Array<{ id: string; kind: string; role: string; renderStatus: string; preview: string; original: string }>; items: ItemFiles[] };
 
@@ -327,7 +329,10 @@ function ItemRow({ item: i, booking: b, files, bookingId, postable, autoPublish,
   const open = ["manual_pending", "queued", "failed", "awaiting_creator", "creator_declined"].includes(i.status);
   // Recording a link is for posts someone can actually make: not while it sits with the creator.
   // A creator page the creator never accepted can't be posted by staff (the API refuses it).
-  const postFormOpen = ["manual_pending", "failed"].includes(i.status) && !(isCreator && !i.creatorDecidedAt);
+  // A creator's page only after its creator accepted: a decline also has a decision time (and the
+  // reason), and "Mark failed" keeps both.
+  const creatorAccepted = !!i.creatorDecidedAt && !i.creatorDeclineReason;
+  const postFormOpen = ["manual_pending", "failed"].includes(i.status) && !(isCreator && !creatorAccepted);
   const queued = i.status === "queued";
   const live = i.status === "posted_manual" || i.status === "published";
   const ownCaption = i.captionOverride != null;
@@ -481,6 +486,7 @@ const LINK_LIVE_STATUSES = ["approved", "publishing", "completed", "partially_pu
  */
 function TrackingCard({ b, onSaved }: { b: Booking; onSaved: (next: Booking) => void }) {
   const t = b.tracking ?? null;
+  const off = b.linksTurnedOff ?? null;
   const [editing, setEditing] = useState(false);
   const [landing, setLanding] = useState("");
   const [coupon, setCoupon] = useState("");
@@ -492,8 +498,8 @@ function TrackingCard({ b, onSaved }: { b: Booking; onSaved: (next: Booking) => 
   const landingErr = landing.trim() ? landingUrlProblem(landing.trim()) : null;
   const couponErr = coupon.trim() ? couponProblem(coupon.trim()) : null;
 
-  const start = () => {
-    setLanding(t?.landingUrl ?? "");
+  const start = (restore = false) => {
+    setLanding(restore && off ? off.landingUrl : t?.landingUrl ?? "");
     setCoupon(t?.couponCode ?? "");
     setDisable(false);
     setErr("");
@@ -532,8 +538,14 @@ function TrackingCard({ b, onSaved }: { b: Booking; onSaved: (next: Booking) => 
       <h2 className="text-[15px] font-semibold text-ds-text mb-3">Tracking</h2>
       {!editing && (
         <>
+          {off && (
+            <p className="mb-3 text-[13px] text-ds-t2">
+              Tracked links were turned off{off.at ? ` on ${fmtWhen(off.at)}` : ""}. They opened{" "}
+              <span className="break-all text-ds-text">{off.landingUrl}</span>.
+            </p>
+          )}
           {!t ? (
-            <p className="text-[13px] text-ds-t3">No link or code — the brand didn&apos;t add any.</p>
+            !off && <p className="text-[13px] text-ds-t3">No link or code — the brand didn&apos;t add any.</p>
           ) : (
             <dl className="grid gap-2 text-[13px]">
               <Kv
@@ -545,7 +557,7 @@ function TrackingCard({ b, onSaved }: { b: Booking; onSaved: (next: Booking) => 
                       {t.destinationHost && <span className="text-[12px] text-ds-t3">Opens {t.destinationHost}</span>}
                     </span>
                   ) : (
-                    <span className="text-ds-t3">None — code only</span>
+                    <span className="text-ds-t3">{off ? "Turned off — code only" : "None — code only"}</span>
                   )
                 }
               />
@@ -567,7 +579,12 @@ function TrackingCard({ b, onSaved }: { b: Booking; onSaved: (next: Booking) => 
               Each account&apos;s own link and code are under it. Links can&apos;t be tapped in Instagram posts, YouTube Shorts or Facebook reels — there the caption carries the code, and the link can go in a story or the bio.
             </p>
           )}
-          <button type="button" className={`${BTN_GHOST} mt-3`} onClick={start}>{t ? "Change link or code" : "Add a link or code"}</button>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {off && linksLive && (
+              <button type="button" className={BTN_GHOST} onClick={() => start(true)}>Turn the links back on</button>
+            )}
+            <button type="button" className={BTN_GHOST} onClick={() => start()}>{t ? "Change link or code" : "Add a link or code"}</button>
+          </div>
         </>
       )}
       {editing && (
@@ -651,8 +668,9 @@ function ItemStatsLine({ stats: s, postedAt }: { stats: StaffItemStats; postedAt
 
 function CopyPostText({ text }: { text: ItemPostText }) {
   const [state, setState] = useState<"idle" | "ok" | "fail">("idle");
-  // Exactly what the publisher posts (shared rules): no repeated hashtags, whole tags within 2,200 characters.
-  const full = postText(text.caption, text.hashtags);
+  // Exactly what the publisher posts, built by the API with the shared rules (no repeated hashtags,
+  // whole tags within 2,200 characters, YouTube's rules); the local build is only a fallback.
+  const full = text.text ?? postText(text.caption, text.hashtags);
   if (!full) return null;
   // The API puts a placeholder where the tracked link goes until the link can be used.
   const notReady = full.includes(TRACKED_LINK_PLACEHOLDER);

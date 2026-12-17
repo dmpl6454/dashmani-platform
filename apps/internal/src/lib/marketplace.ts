@@ -270,6 +270,8 @@ export interface ItemPostText {
   caption: string;
   hashtags: string[];
   custom: boolean;
+  /** Everything the post carries, exactly as published (hashtags, YouTube's rules). */
+  text?: string;
 }
 
 // ── Payouts (Builder B: routes/creator-payouts.routes.ts) ─────────────────────────────────────

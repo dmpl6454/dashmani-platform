@@ -132,6 +132,8 @@ export interface CreatorOffer {
   campaign: { name: string; brand: string; type: string; launchFrom: string | null; launchTo: string | null; postAt?: string | null; songTrack: string | null; brief?: string | null };
   caption: string;
   hashtags: string[];
+  /** Everything to paste into the post, exactly as we would publish it (from the API). */
+  postText?: string | null;
   userTags: string[];
   collaborators: string[];
   payoutPaise: number | null;

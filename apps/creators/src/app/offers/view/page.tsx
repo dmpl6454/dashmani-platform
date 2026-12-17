@@ -191,7 +191,7 @@ function OfferView() {
             )}
           </div>
         )}
-        {(o.caption || o.hashtags.length > 0) && <CopyText caption={o.caption} hashtags={o.hashtags} />}
+        {(o.caption || o.hashtags.length > 0) && <CopyText caption={o.caption} hashtags={o.hashtags} full={o.postText ?? null} />}
         <dl className="grid gap-3 text-sm">
           {o.campaign.brief && <Row label="Brief from the brand"><span className="whitespace-pre-wrap break-words">{o.campaign.brief}</span></Row>}
           <Row label="Caption">{o.caption ? <span className="whitespace-pre-wrap break-words">{o.caption}</span> : <span className="text-ink-3">No caption</span>}</Row>
@@ -303,10 +303,11 @@ function DownloadLink({ url, label }: { url: string; label: string }) {
   );
 }
 
-function CopyText({ caption, hashtags }: { caption: string; hashtags: string[] }) {
-  // The text our publisher would post: hashtags the caption already holds aren't repeated, and
-  // only whole tags that fit in Instagram's 2,200 characters are added.
-  const text = postText(caption, hashtags);
+function CopyText({ caption, hashtags, full }: { caption: string; hashtags: string[]; full: string | null }) {
+  // The text our publisher would post, built by the API with the same rules (hashtags the caption
+  // already holds aren't repeated, whole tags within 2,200 characters, YouTube's rules); the
+  // local build is only a fallback for an older API answer.
+  const text = full ?? postText(caption, hashtags);
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   async function copy() {
     try {

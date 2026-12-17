@@ -10,9 +10,7 @@ import {
   landingUrlProblem,
   linkTappable,
   captionHasCode,
-  postCaption,
-  postText,
-  youtubeDescriptionText,
+  postTextFor,
 } from "@dashmani/shared/src/campaign/links";
 import { ApiError } from "@/lib/api";
 import {
@@ -29,8 +27,6 @@ import {
 import { SUPPORT_WHATSAPP_DISPLAY, whatsappSupportUrl } from "@/lib/support";
 import { Card, ErrorBanner, Field, inputCls } from "./_ui";
 
-/** Stands in for a tracked link while the preview fits a caption: a private-use character, never in a caption. */
-const LINK_STAND_IN_CHAR = "\uE000";
 
 // Tracked links and coupon codes on the client's side (creator marketplace, F3):
 //  • the brand's landing link + campaign coupon (Details step, and the campaign page until it is sent for review);
@@ -332,15 +328,14 @@ export function AccountCode({ campaign: c, item, editable, preview, onChanged, c
   // line — the caption shortened when both don't fit in 2,200 characters, never the line — then
   // the hashtags the caption doesn't already hold (its own with its own caption, else the
   // campaign's), whole tags only. With such hashtags the post ends with them, not with the line.
-  // The caption is fitted with a stand-in as long as the real link (the placeholder is shorter),
-  // so it is shortened where the post will be; the placeholder is shown in its place.
-  const standIn = placeholder ? LINK_STAND_IN_CHAR.repeat(Math.max(c.trackedLinkLength ?? 0, placeholder.length)) : null;
-  const shown = (s: string) => (standIn && placeholder ? s.split(standIn).join(placeholder) : s);
-  const fit = postCaption(caption, item.platform, item.format, { link: standIn, coupon: code });
-  const line = fit.line != null ? shown(fit.line) : null;
-  const posted = postText(fit.text, item.captionOverride != null ? item.hashtagsOverride ?? [] : c.hashtags ?? []);
-  // A YouTube description loses "<" and ">", and a Short gets #Shorts at the end (the publisher's rule).
-  const fullText = shown(item.platform === "youtube" ? youtubeDescriptionText(posted, item.format) : posted);
+  // The caption is fitted as if the real link were there (the placeholder is shorter), so it is
+  // shortened where the post will be; the placeholder is shown in its place. A YouTube description
+  // loses "<" and ">", a Short gets #Shorts, and it stays within YouTube's 5,000 bytes — the
+  // publisher's rules, from the same shared builder.
+  const hashtags = item.captionOverride != null ? item.hashtagsOverride ?? [] : c.hashtags ?? [];
+  const fit = postTextFor(caption, hashtags, item.platform, item.format, { link: placeholder, coupon: code }, c.trackedLinkLength ?? null);
+  const line = fit.line;
+  const fullText = fit.text;
   const endsWithLine = line != null && fullText.trimEnd().endsWith(line);
 
   const save = async (value: string) => {
@@ -428,7 +423,7 @@ export function AccountCode({ campaign: c, item, editable, preview, onChanged, c
               {endsWithLine ? "Its post ends with:" : "Added under its caption, before the hashtags:"} <span className="text-ink-2">“{line}”</span>
               {placeholder && line.includes(placeholder) && <> — this account&apos;s own short link goes where it says {TRACKED_LINK_PLACEHOLDER}.</>}
             </div>
-            {fit.shortened && <div>The caption is shortened (…) to keep this line whole within Instagram&apos;s 2,200 characters.</div>}
+            {fit.shortened && <div>The caption is shortened (…) to keep this line whole within the post&apos;s length limit.</div>}
             <details>
               <summary className="cursor-pointer hover:text-ink w-fit">See its full post text</summary>
               <p className="mt-1 whitespace-pre-line break-words text-ink-2">{fullText}</p>

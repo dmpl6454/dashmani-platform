@@ -50,7 +50,8 @@ import {
   linkUrl,
   visitorKey,
 } from "../src/services/campaign/tracking.service";
-import { __resetItemStatsForTesting, COULDNT_FIND, facebookIdsFromUrl, itemStatsCovers, refreshItemStats, restartItemStats, statsViewOf } from "../src/services/campaign/item-stats.service";
+import { __resetItemStatsForTesting, COULDNT_FIND, facebookIdsFromUrl, itemStatsCovers, KEPT_VIEWS_NOTE, refreshItemStats, restartItemStats, statsViewOf } from "../src/services/campaign/item-stats.service";
+import { postLinkKey } from "../src/services/campaign/post-link";
 import { mergedMetrics } from "../src/services/campaign/delivery.service";
 import { itemText } from "../src/services/campaign/booking.service";
 import { getBooking as getSalesBooking } from "../src/services/sales/bookings.service";
@@ -704,7 +705,7 @@ describe("marketplace tracked links and post results", () => {
       const link = await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: LANDING });
       expect(link.status).toBe(409);
       expect(link.body.error.code).toBe("POSTS_ALREADY_LIVE");
-      expect(link.body.error.message).toContain("with a creator to post by hand");
+      expect(link.body.error.message).toContain("with someone to post by hand");
       expect((await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(409);
       // An Instagram container already holds the caption: the post goes up without the code.
       const publishing = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "queued" }] });
@@ -783,6 +784,144 @@ describe("marketplace tracked links and post results", () => {
       expect(cleared.body.data.tracking).toBeNull();
       expect(cleared.body.data.items[0].accountCoupon).toBe("BOLLY5");
     });
+
+    it("one key per post however its link is written, and two posts never share one", () => {
+      const pf = (id: string) => `https://www.facebook.com/permalink.php?story_fbid=${id}&id=61550000000001`;
+      expect(postLinkKey(pf("pfbid02AbCdEfGh1111"))).not.toBe(postLinkKey(pf("pfbid03ZyXwVu2222")));
+      expect(postLinkKey("https://m.facebook.com/story.php?story_fbid=pfbid02AbCdEfGh1111&id=61550000000001&mibextid=x")).toBe(postLinkKey(pf("pfbid02AbCdEfGh1111")));
+      expect(postLinkKey("https://www.facebook.com/media/set/?set=a.111")).not.toBe(postLinkKey("https://www.facebook.com/media/set/?set=a.222"));
+      expect(postLinkKey("https://music.youtube.com/watch?v=dQw4w9WgXcQ")).toBe(postLinkKey("https://youtu.be/dQw4w9WgXcQ"));
+      expect(postLinkKey("https://www.snapchat.com/spotlight/W7_EDlXWTBiX")).toBe(postLinkKey("https://www.snapchat.com/p/abc-uuid/spotlight/W7_EDlXWTBiX"));
+      expect(postLinkKey("https://www.instagram.com/reel/DAbc1/?igsh=AAA")).toBe(postLinkKey("https://www.instagram.com/reel/DAbc1/?igsh=BBB"));
+      expect(postLinkKey("https://www.facebook.com/ashaeats/posts/pfbid0Abc/")).toBe(postLinkKey("https://www.facebook.com/ashaeats/posts/pfbid0Abc?__cft__=xyz"));
+    });
+
+    it("two Facebook posts linked as permalink.php?story_fbid=pfbid… are two posts; the first written as story.php is refused", async () => {
+      const mk = () => makeBooking({ reviewed: false, items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "manual_pending", creator: true, accepted: true }] });
+      const [a, z, y] = [await mk(), await mk(), await mk()];
+      const pf = (id: string) => `https://www.facebook.com/permalink.php?story_fbid=${id}&id=61550000000001`;
+      expect((await asCreator().post(`/creator/offers/${a.items[0].id}/posted`, { url: pf("pfbid02AbCdEfGh1111") })).status).toBe(200);
+      expect((await asCreator().post(`/creator/offers/${z.items[0].id}/posted`, { url: pf("pfbid03ZyXwVu2222") })).status).toBe(200);
+      const again = await asCreator().post(`/creator/offers/${y.items[0].id}/posted`, { url: "https://m.facebook.com/story.php?story_fbid=pfbid02AbCdEfGh1111&id=61550000000001&mibextid=abc" });
+      expect(again.status).toBe(409);
+      expect(again.body.error.code).toBe("SAME_POST_LINK");
+    });
+
+    it("an Instagram share link is refused where a post is recorded, saying what to paste instead", async () => {
+      const share = "https://www.instagram.com/share/reel/BAxYz123abc/";
+      const c = await makeBooking({ reviewed: false, items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "instagram", status: "manual_pending", creator: true, accepted: true }] });
+      const byCreator = await asCreator().post(`/creator/offers/${c.items[0].id}/posted`, { url: share });
+      expect(byCreator.status).toBe(400);
+      expect(byCreator.body.error.message).toContain("share link");
+      const ours = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "manual_pending" }] });
+      const byStaff = await asAdmin().post(`/admin/campaigns/${ours.id}/items/${ours.items[0].id}/posted`, { url: share });
+      expect(byStaff.status).toBe(400);
+      expect(byStaff.body.error.code).toBe("WRONG_PLATFORM");
+    });
+
+    it("staff can't record a post on a creator's page after the creator declined it, even once it is marked failed", async () => {
+      const b = await makeBooking({ reviewed: false, items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "failed", creator: true, accepted: true }] });
+      await prisma.campaignBookingItem.update({ where: { id: b.items[0].id }, data: { creatorDeclineReason: "Not right for my audience" } });
+      const r = await asAdmin().post(`/admin/campaigns/${b.id}/items/${b.items[0].id}/posted`, { url: "https://www.facebook.com/ashaeats/posts/8880001" });
+      expect(r.status).toBe(409);
+      expect(r.body.error.code).toBe("CREATOR_NOT_ACCEPTED");
+      expect((await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: b.items[0].id } })).status).toBe("failed");
+    });
+
+    it("links can't be turned back on once a post started while they were off (it carries no link)", async () => {
+      const H = 3600_000;
+      const b = await makeBooking({
+        items: [
+          { targetId: fbAssetId, platform: "facebook", status: "posted_manual", permalink: "https://www.facebook.com/filmeflicks/posts/31", postedAt: new Date(Date.now() - 3 * H) },
+          { targetId: igAssetId, platform: "instagram", status: "manual_pending" },
+        ],
+        tracking: { landingUrl: LANDING, couponCode: "DIWALI10" },
+      });
+      await ensureLinks(b.id);
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      expect((await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: b.id } })).linksOffAt).not.toBeNull();
+      // The second post goes up while the links are off: its text has the code, no link.
+      await prisma.campaignBookingItem.update({ where: { id: b.items[1].id }, data: { status: "posted_manual", permalink: "https://www.instagram.com/p/DOFF1/", postedAt: new Date() } });
+      const back = await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: LANDING });
+      expect(back.status).toBe(409);
+      expect(back.body.error.code).toBe("POSTS_ALREADY_LIVE");
+      expect(back.body.error.message).toContain("while the links were off");
+      expect((await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: b.id } })).landingUrl).toBeNull();
+      // A creator with the post to make by hand may have posted while they were off: refused too.
+      const c = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "manual_pending", creator: true, accepted: true }],
+        tracking: { landingUrl: LANDING },
+      });
+      await ensureLinks(c.id);
+      expect((await asAdmin().put(`/admin/campaigns/${c.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      expect((await asAdmin().put(`/admin/campaigns/${c.id}/tracking`, { landingUrl: LANDING })).status).toBe(409);
+    });
+
+    it("a code saved on an account counts as in a post only if the campaign had a link or code when the post went up", async () => {
+      const b = await makeBooking({ status: "draft", items: [{ targetId: igAssetId, platform: "instagram" }], tracking: { couponCode: "DIWALI10" } });
+      expect((await asClient().put(`/client/campaigns/${b.id}/tracking/coupon`, { targetType: "meta_asset", targetId: igAssetId, couponCode: "BOLLY5" })).status).toBe(200);
+      expect((await asClient().put(`/client/campaigns/${b.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      // Approved with no link and no code: the post goes up without any code.
+      await prisma.campaignBooking.update({ where: { id: b.id }, data: { status: "approved", reviewedById: staffId, approvedAt: new Date() } });
+      await prisma.campaignBookingItem.update({ where: { id: b.items[0].id }, data: { status: "posted_manual", permalink: "https://www.instagram.com/p/DNOCODE1/", postedAt: new Date() } });
+      const late = await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: null, couponCode: "LATE10" });
+      expect(late.status).toBe(409);
+      expect(late.body.error.code).toBe("POSTS_ALREADY_LIVE");
+    });
+
+    it("a campaign code taken off and set again: fine while no post went up without it, refused once one did", async () => {
+      const H = 3600_000;
+      const b = await makeBooking({
+        items: [
+          { targetId: fbAssetId, platform: "facebook", status: "posted_manual", permalink: "https://www.facebook.com/filmeflicks/posts/41", postedAt: new Date(Date.now() - 3 * H) },
+          { targetId: igAssetId, platform: "instagram", status: "manual_pending" },
+        ],
+        tracking: { couponCode: "DIWALI10" },
+      });
+      await ensureLinks(b.id); // every account's code is DIWALI10
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      expect((await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: b.id } })).offAt).not.toBeNull();
+      expect((await asClient().get(`/client/campaigns/${b.id}`)).body.data.tracking).toBeNull();
+      // Nothing went up meanwhile: the live post carries it.
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: null, couponCode: "DIWALI10" })).status).toBe(200);
+      expect((await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: b.id } })).offAt).toBeNull();
+      // Off again, and the second post goes up without a code.
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      await prisma.campaignBookingItem.update({ where: { id: b.items[1].id }, data: { status: "posted_manual", permalink: "https://www.instagram.com/p/DNOCODE2/", postedAt: new Date() } });
+      const again = await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: null, couponCode: "DIWALI10" });
+      expect(again.status).toBe(409);
+      expect(again.body.error.code).toBe("POSTS_ALREADY_LIVE");
+    });
+
+    it("a post the platform may already hold counts as started: a first link or code is refused", async () => {
+      // Instagram published it but returned no link: the container stays on the item.
+      const ig = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "manual_pending" }] });
+      await prisma.campaignBookingItem.update({ where: { id: ig.items[0].id }, data: { containerId: "17890000000000002", lastError: "Instagram published the post but we couldn't read its link — open the profile and paste it." } });
+      expect((await asAdmin().put(`/admin/campaigns/${ig.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(409);
+      // Meta didn't confirm a Facebook post: no container, only the reason.
+      const fb = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "manual_pending" }] });
+      await prisma.campaignBookingItem.update({ where: { id: fb.items[0].id }, data: { lastError: "Meta didn't confirm the Facebook post — check the Page before posting again, then paste the link." } });
+      expect((await asAdmin().put(`/admin/campaigns/${fb.id}/tracking`, { landingUrl: LANDING })).status).toBe(409);
+      // Being published right now (claimed by the worker).
+      const now = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "queued" }] });
+      await prisma.campaignBookingItem.update({ where: { id: now.items[0].id }, data: { lockedUntil: new Date(Date.now() + 5 * 60_000) } });
+      expect((await asAdmin().put(`/admin/campaigns/${now.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(409);
+      // Waiting for our team, nothing on the platform: not started.
+      const waiting = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "manual_pending" }] });
+      expect((await asAdmin().put(`/admin/campaigns/${waiting.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(200);
+    });
+
+    it("staff see where turned-off links went, until they are turned back on", async () => {
+      const b = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "manual_pending" }], tracking: { landingUrl: LANDING } });
+      expect((await asAdmin().get(`/admin/campaigns/${b.id}`)).body.data.linksTurnedOff).toBeNull();
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      const off = (await asAdmin().get(`/admin/campaigns/${b.id}`)).body.data;
+      expect(off.tracking).toBeNull();
+      expect(off.linksTurnedOff).toMatchObject({ landingUrl: LANDING });
+      expect(off.linksTurnedOff.at).toBeTruthy();
+      expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: LANDING })).status).toBe(200);
+      expect((await asAdmin().get(`/admin/campaigns/${b.id}`)).body.data.linksTurnedOff).toBeNull();
+    });
   });
 
   describe("what each reader sees", () => {
@@ -830,6 +969,42 @@ describe("marketplace tracked links and post results", () => {
       const page = await asClient().get(`/client/campaigns/${b.id}`);
       expect(page.body.data.items[0].expectedViews).toEqual({ views: 48_000, basis: "format", posts: 12 });
       expect(JSON.stringify(page.body)).not.toMatch(/payout/i);
+    });
+
+    it("the staff's and the creator's copy is the text YouTube gets: no \"<\" or \">\", #Shorts on a Short", async () => {
+      const b = await makeBooking({
+        reviewed: false,
+        format: "reel",
+        caption: "Love it <3",
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "youtube", format: "reel", status: "manual_pending", creator: true, accepted: true }],
+        tracking: { couponCode: "RIYA10" },
+      });
+      await ensureLinks(b.id);
+      const expected = "Love it 3\n\nUse code RIYA10\n\n#diwali\n\n#Shorts";
+      const offer = await asCreator().get(`/creator/offers/${b.items[0].id}`);
+      expect(offer.body.data.postText).toBe(expected);
+      const staffPage = await asAdmin().get(`/admin/campaigns/${b.id}`);
+      expect(staffPage.body.data.items[0].postText.text).toBe(expected);
+    });
+
+    it("before the creator accepts, the caption is shortened where the real link will need room", async () => {
+      vi.stubEnv("TRACKED_LINK_BASE_URL", "https://go.digitalsukoon.com");
+      const long = "Festive ".repeat(271).trim(); // 2,167 characters
+      const b = await makeBooking({
+        reviewed: false,
+        caption: long,
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "awaiting_creator", creator: true }],
+        tracking: { landingUrl: LANDING },
+      });
+      await ensureLinks(b.id);
+      const before = (await asCreator().get(`/creator/offers/${b.items[0].id}`)).body.data;
+      // 2,167 + 2 + 19 fits; 2,167 + 2 + 37 (the real link) doesn't — so it is shortened now already.
+      expect(before.caption.endsWith("…\n\n[your tracked link]")).toBe(true);
+      expect((await asCreator().post(`/creator/offers/${b.items[0].id}/accept`)).status).toBe(200);
+      invalidateLinkCache();
+      const after = (await asCreator().get(`/creator/offers/${b.items[0].id}`)).body.data;
+      const link = `https://go.digitalsukoon.com/${await codeOf(b.id, creatorPageId)}`;
+      expect(after.caption).toBe(before.caption.replace("[your tracked link]", link));
     });
 
     it("the creator sees the brand's site before accepting, the link and code after — never the landing link or the client", async () => {
@@ -1117,6 +1292,74 @@ describe("marketplace tracked links and post results", () => {
       expect((await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: itemId } })).remotePostId).toBe("MEDIA_HAND");
     });
 
+    it("staff pasting the first link of an auto-published post keep its platform id and its numbers", async () => {
+      const b = await makeBooking({ items: [{ targetId: fbAssetId, platform: "facebook", status: "published", postedAt: new Date(Date.now() - 4 * 24 * H) }] });
+      const itemId = b.items[0].id;
+      const ref = `${PAGE_ID}_4242`;
+      await prisma.campaignBookingItem.update({ where: { id: itemId }, data: { remotePostId: ref, lastError: "Published — the link could not be read yet. Paste it from the profile." } });
+      await prisma.campaignItemStat.create({ data: { itemId, bookingId: b.id, views: 9000, likes: 50, comments: 4, source: "staff_graph", fetchedAt: new Date(Date.now() - H), remoteRef: ref, nextFetchAt: new Date(Date.now() + H) } });
+      const r = await asAdmin().post(`/admin/campaigns/${b.id}/items/${itemId}/posted`, { url: "https://www.facebook.com/share/p/1AbCdEf/" });
+      expect(r.status).toBe(200);
+      expect(await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: itemId } })).toMatchObject({ permalink: "https://www.facebook.com/share/p/1AbCdEf/", remotePostId: ref });
+      expect(await statOf(itemId)).toMatchObject({ views: 9000, remoteRef: ref, relinkedAt: null });
+    });
+
+    it("the same post pasted again (Instagram's new ?igsh= on every copy) is not a correction: its numbers stay", async () => {
+      const igCreatorPage = await prisma.creatorAsset.create({
+        data: {
+          creatorId, connectionId: (await prisma.creatorAsset.findUniqueOrThrow({ where: { id: creatorPageId } })).connectionId, kind: "instagram_account", metaId: "17841400000000998", name: "Asha IG", username: "asha.ig2",
+          canPublish: true, enabled: true,
+        },
+      });
+      const b = await makeBooking({
+        reviewed: false,
+        items: [{ targetType: "creator_asset", targetId: igCreatorPage.id, platform: "instagram", status: "posted_manual", creator: true, accepted: true, permalink: "https://www.instagram.com/reel/DSAME1/?igsh=AAA", postedAt: new Date(Date.now() - 5 * 24 * H) }],
+      });
+      const itemId = b.items[0].id;
+      await prisma.campaignItemStat.create({ data: { itemId, bookingId: b.id, views: 61_000, likes: 10, comments: 1, source: "creator_grant", fetchedAt: new Date(Date.now() - H), remoteRef: "MEDIA_SAME", nextFetchAt: new Date(Date.now() + H) } });
+      const r = await asCreator().post(`/creator/offers/${itemId}/posted`, { url: "https://www.instagram.com/reel/DSAME1/?igsh=BBB" });
+      expect(r.status).toBe(200);
+      expect(await statOf(itemId)).toMatchObject({ views: 61_000, remoteRef: "MEDIA_SAME", relinkedAt: null });
+      expect(await prisma.campaignBookingEvent.count({ where: { bookingId: b.id, note: { contains: "corrected" } } })).toBe(0);
+      // Staff "Edit link" with the same post: the same — nothing is wiped.
+      const ours = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "posted_manual", permalink: "https://www.instagram.com/reel/DOURS9/?igsh=AAA", postedAt: new Date(Date.now() - 5 * 24 * H) }] });
+      await prisma.campaignItemStat.create({ data: { itemId: ours.items[0].id, bookingId: ours.id, views: 7000, fetchedAt: new Date(Date.now() - H), remoteRef: "MEDIA_OURS9", nextFetchAt: new Date(Date.now() + H) } });
+      expect((await asAdmin().post(`/admin/campaigns/${ours.id}/items/${ours.items[0].id}/posted`, { url: "https://www.instagram.com/reel/DOURS9/" })).status).toBe(200);
+      expect(await statOf(ours.items[0].id)).toMatchObject({ views: 7000, remoteRef: "MEDIA_OURS9", relinkedAt: null });
+    });
+
+    it("a correction back to the post made when the first link was recorded is found around that time", async () => {
+      creatorPartOn();
+      const igCreatorPage = await prisma.creatorAsset.create({
+        data: {
+          creatorId, connectionId: (await prisma.creatorAsset.findUniqueOrThrow({ where: { id: creatorPageId } })).connectionId, kind: "instagram_account", metaId: "17841400000000997", name: "Asha IG", username: "asha.ig3",
+          canPublish: true, enabled: true,
+        },
+      });
+      const posted = new Date(Date.now() - 6 * 24 * H);
+      const b = await makeBooking({
+        reviewed: false,
+        items: [{ targetType: "creator_asset", targetId: igCreatorPage.id, platform: "instagram", status: "posted_manual", creator: true, accepted: true, permalink: "https://www.instagram.com/p/DWRONG1/", postedAt: posted }],
+      });
+      const itemId = b.items[0].id;
+      await prisma.campaignItemStat.create({ data: { itemId, bookingId: b.id, nextFetchAt: new Date(Date.now() - 1000) } });
+      // The first link was a wrong paste; the right post went up back then.
+      expect((await asCreator().post(`/creator/offers/${itemId}/posted`, { url: "https://www.instagram.com/p/DRIGHT2/" })).status).toBe(200);
+      handler = (c) => {
+        if (c.path === "/17841400000000997/media") {
+          const until = Number(c.query.get("until")) * 1000;
+          const since = Number(c.query.get("since")) * 1000;
+          return json({ data: since <= posted.getTime() && posted.getTime() <= until ? [{ id: "MEDIA_RIGHT", shortcode: "DRIGHT2", timestamp: posted.toISOString() }] : [] });
+        }
+        if (c.path === "/MEDIA_RIGHT") return json({ id: "MEDIA_RIGHT", like_count: 9, comments_count: 1, insights: { data: [{ name: "views", values: [{ value: 2100 }] }] } });
+        return graphError(100, "unexpected");
+      };
+      await refreshItemStats();
+      // Around the correction first (nothing), then around when the post went live (found).
+      expect(graphCalls("/17841400000000997/media")).toHaveLength(2);
+      expect(await statOf(itemId)).toMatchObject({ remoteRef: "MEDIA_RIGHT", views: 2100 });
+    });
+
     it("a final read that didn't ask for views doesn't finish the row: the older views never read as final", async () => {
       const b = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "posted_manual", permalink: "https://www.instagram.com/p/DFINAL1/", postedAt: new Date(Date.now() - 14 * 24 * H - 2 * H) }] });
       const itemId = b.items[0].id;
@@ -1143,22 +1386,43 @@ describe("marketplace tracked links and post results", () => {
       expect(statsViewOf(st)?.final).toBe(true);
     });
 
+    it("past 21 days a post whose views can't be read again stops with a note: the older views never read as final", async () => {
+      const b = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "posted_manual", permalink: "https://www.instagram.com/p/DOLD21/", postedAt: new Date(Date.now() - 22 * 24 * H) }] });
+      const itemId = b.items[0].id;
+      const viewsAt = new Date(Date.now() - 20 * 24 * H);
+      await prisma.campaignItemStat.create({ data: { itemId, bookingId: b.id, views: 12_000, likes: 40, comments: 2, source: "staff_graph", fetchedAt: viewsAt, remoteRef: "MEDIA_OLD21", nextFetchAt: new Date(Date.now() - 1000) } });
+      handler = (c) => {
+        if (c.path === "/MEDIA_OLD21" && (c.query.get("fields") ?? "").includes("insights")) return graphError(10, "Application does not have permission for this action");
+        if (c.path === "/MEDIA_OLD21") return json({ id: "MEDIA_OLD21", like_count: 45, comments_count: 3 });
+        return graphError(100, "unexpected");
+      };
+      await refreshItemStats();
+      const st = await statOf(itemId);
+      expect(st).toMatchObject({ views: 12_000, likes: 45, nextFetchAt: null, error: KEPT_VIEWS_NOTE });
+      expect(st.fetchedAt?.getTime()).toBe(viewsAt.getTime());
+      expect(statsViewOf(st)?.final).toBe(false);
+    });
+
     it("the brand's numbers say which source they came from: a number filled from the posts sync is never 'final'", () => {
       const day1 = new Date("2026-12-01T10:00:00Z");
       const day14 = new Date("2026-12-14T10:00:00Z");
+      const ok = "ok";
       // The job's final read had no views: the sync's day-1 views are shown with their own time.
-      expect(mergedMetrics({ views: null, likes: 120, comments: 10, measuredAt: day14, final: true }, { views: 8000, likes: 90, comments: 9, metricsFetchedAt: day1 }))
+      expect(mergedMetrics({ views: null, likes: 120, comments: 10, measuredAt: day14, final: true }, { views: 8000, likes: 90, comments: 9, metricsFetchedAt: day1, metricsStatus: ok }))
         .toEqual({ views: 8000, likes: 120, comments: 10, measuredAt: day1, final: false });
       // The sync read views later than the job (not final yet): its views, its time; the job's likes.
-      expect(mergedMetrics({ views: 5000, likes: 80, comments: 5, measuredAt: day1, final: false }, { views: 7000, likes: 60, comments: 4, metricsFetchedAt: day14 }))
+      expect(mergedMetrics({ views: 5000, likes: 80, comments: 5, measuredAt: day1, final: false }, { views: 7000, likes: 60, comments: 4, metricsFetchedAt: day14, metricsStatus: ok }))
         .toEqual({ views: 7000, likes: 80, comments: 5, measuredAt: day14, final: false });
+      // …but not when the sync's later re-read failed: its time is stamped, its views are older.
+      expect(mergedMetrics({ views: 250_000, likes: 80, comments: 5, measuredAt: day1, final: false }, { views: 12_000, likes: 60, comments: 4, metricsFetchedAt: day14, metricsStatus: "error" }))
+        .toEqual({ views: 250_000, likes: 80, comments: 5, measuredAt: day1, final: false });
       // The job's final figure wins, even over a newer sync.
-      expect(mergedMetrics({ views: 5000, likes: 80, comments: 5, measuredAt: day1, final: true }, { views: 7000, likes: 60, comments: 4, metricsFetchedAt: day14 }))
+      expect(mergedMetrics({ views: 5000, likes: 80, comments: 5, measuredAt: day1, final: true }, { views: 7000, likes: 60, comments: 4, metricsFetchedAt: day14, metricsStatus: ok }))
         .toEqual({ views: 5000, likes: 80, comments: 5, measuredAt: day1, final: true });
       // Likes the job couldn't read come from the sync — and then it isn't final.
-      expect(mergedMetrics({ views: 5000, likes: null, comments: 5, measuredAt: day14, final: true }, { views: 4000, likes: 60, comments: 4, metricsFetchedAt: day1 }))
+      expect(mergedMetrics({ views: 5000, likes: null, comments: 5, measuredAt: day14, final: true }, { views: 4000, likes: 60, comments: 4, metricsFetchedAt: day1, metricsStatus: ok }))
         .toEqual({ views: 5000, likes: 60, comments: 5, measuredAt: day14, final: false });
-      expect(mergedMetrics(null, { views: 1, likes: 2, comments: 3, metricsFetchedAt: day1 })).toEqual({ views: 1, likes: 2, comments: 3, measuredAt: day1, final: false });
+      expect(mergedMetrics(null, { views: 1, likes: 2, comments: 3, metricsFetchedAt: day1, metricsStatus: ok })).toEqual({ views: 1, likes: 2, comments: 3, measuredAt: day1, final: false });
       expect(mergedMetrics(null, null)).toBeNull();
     });
 
@@ -1199,6 +1463,23 @@ describe("marketplace tracked links and post results", () => {
       await prisma.campaignItemStat.update({ where: { itemId }, data: { views: null } });
       const r = await asClient().get(`/client/campaigns/${b.id}/results`);
       expect(r.body.data.items[0].metrics).toMatchObject({ views: 8000, likes: 120, comments: 10 });
+    });
+
+    it("the brand's results never take numbers from a synced post on another page", async () => {
+      // One of our network reels, synced with big numbers.
+      await prisma.metaPost.create({ data: { assetId: igAssetId, metaPostId: "MEDIA_NET1", matchId: "DNET1", permalink: "https://www.instagram.com/reel/DNET1/", views: 5_000_000, likes: 90_000, comments: 900, metricsStatus: "ok", metricsFetchedAt: new Date() } });
+      // A creator records that reel's link as their own post (the job never finds it on their page).
+      const c = await makeBooking({
+        reviewed: false,
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "instagram", status: "posted_manual", creator: true, accepted: true, permalink: "https://www.instagram.com/reel/DNET1/", postedAt: new Date(Date.now() - H) }],
+      });
+      expect((await asClient().get(`/client/campaigns/${c.id}/results`)).body.data.items[0].metrics).toBeNull();
+      // A post of ours booked on another of our pages: not that page's numbers either.
+      const other = await makeBooking({ items: [{ targetId: fbAssetId, platform: "instagram", status: "posted_manual", permalink: "https://www.instagram.com/reel/DNET1/", postedAt: new Date(Date.now() - H) }] });
+      expect((await asClient().get(`/client/campaigns/${other.id}/results`)).body.data.items[0].metrics).toBeNull();
+      // The page's own booking still gets them.
+      const own = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "posted_manual", permalink: "https://www.instagram.com/reel/DNET1/?igsh=abc", postedAt: new Date(Date.now() - H) }] });
+      expect((await asClient().get(`/client/campaigns/${own.id}/results`)).body.data.items[0].metrics).toMatchObject({ views: 5_000_000 });
     });
 
     it("a creator or YouTube post the job will never read says stats aren't available (too old for the job, or the job switched off)", async () => {

@@ -24,6 +24,9 @@ import {
   youtubeQuotaRefusal,
   type StaffInstagramCaller,
 } from "./graph-governor";
+import { facebookIdsFromUrl, samePost } from "./post-link";
+
+export { facebookIdsFromUrl };
 
 /**
  * Post results (creator marketplace F3, 2026-12-14): the views / likes / comments of each live
@@ -66,6 +69,8 @@ const RETRY_MS = 6 * HOUR;
  * the next one past it).
  */
 const PAUSE_GRACE_DAYS = 21;
+/** Why a post's views stopped updating while its likes and comments still read (staff see it). */
+export const KEPT_VIEWS_NOTE = "Views couldn't be read again — the views shown are from an earlier read.";
 const DUE_SCAN = 300;
 const SCAN_PAGES = 2;
 export const COULDNT_FIND = "We couldn't find this post on the page — check the link";
@@ -382,11 +387,17 @@ interface DueRow {
 }
 
 /**
- * The time a hand-recorded post is looked for around: when its link was last corrected (the new
- * post was made then, or shortly before), else when it went live.
+ * The times a hand-recorded post is looked for around, in order: when its link was last corrected
+ * to another post (that post was made then, or shortly before), then when it first went live (a
+ * correction to the post that went up back then: the first link was a wrong paste). Empty when
+ * neither is known.
  */
-const findAnchor = (item: DueItem, row: DueRow): Date | null =>
-  row.relinkedAt && (!item.postedAt || row.relinkedAt > item.postedAt) ? row.relinkedAt : item.postedAt;
+const findAnchors = (item: DueItem, row: DueRow): Date[] => {
+  const out: Date[] = [];
+  if (row.relinkedAt && (!item.postedAt || row.relinkedAt > item.postedAt)) out.push(row.relinkedAt);
+  if (item.postedAt) out.push(item.postedAt);
+  return out;
+};
 
 /**
  * Where and how one post is read. `error` set = it can't be read at all (a real failure);
@@ -493,33 +504,37 @@ async function igMediaIdFromMetaPosts(item: DueItem): Promise<string | null> {
   return p?.metaPostId ?? null;
 }
 
-async function resolveIg(ctx: RunCtx, t: MetaTarget, item: DueItem, anchor: Date | null): Promise<{ ref: string } | Outcome> {
+async function resolveIg(ctx: RunCtx, t: MetaTarget, item: DueItem, anchors: Date[]): Promise<{ ref: string } | Outcome> {
   if (item.remotePostId) return { ref: item.remotePostId };
   if (t.source === "staff_graph") {
     const id = await igMediaIdFromMetaPosts(item);
     if (id) return { ref: id };
   }
   const code = shortcodeOf(item.permalink);
-  if (!code || !anchor) return { kind: "unresolved" };
-  let path = `${t.metaId}/media`;
-  let params: Record<string, string | number | undefined> = {
-    fields: "id,shortcode,timestamp",
-    since: unix(anchor.getTime() - 3 * DAY),
-    until: unix(anchor.getTime() + HOUR),
-    limit: 50,
-  };
-  const found: string[] = [];
-  for (let page = 0; page < SCAN_PAGES; page++) {
-    const r = await graph<{ data?: Array<{ id?: string; shortcode?: string }>; paging?: { next?: string } }>(ctx, t.pool, path, params, t.token!, keysOf(t, "item-stats-ig-find"));
-    if (isRefused(r)) return { kind: "skip" };
-    if (!r.ok) return failureOutcome(r, "Instagram didn't list the account's posts");
-    for (const m of r.data?.data ?? []) if (m.id && m.shortcode === code) found.push(m.id);
-    const next = r.data?.paging?.next;
-    if (found.length || !next) break;
-    path = next;
-    params = {};
+  if (!code || !anchors.length) return { kind: "unresolved" };
+  for (const anchor of anchors) {
+    let path = `${t.metaId}/media`;
+    let params: Record<string, string | number | undefined> = {
+      fields: "id,shortcode,timestamp",
+      since: unix(anchor.getTime() - 3 * DAY),
+      until: unix(anchor.getTime() + HOUR),
+      limit: 50,
+    };
+    const found: string[] = [];
+    for (let page = 0; page < SCAN_PAGES; page++) {
+      const r = await graph<{ data?: Array<{ id?: string; shortcode?: string }>; paging?: { next?: string } }>(ctx, t.pool, path, params, t.token!, keysOf(t, "item-stats-ig-find"));
+      if (isRefused(r)) return { kind: "skip" };
+      if (!r.ok) return failureOutcome(r, "Instagram didn't list the account's posts");
+      for (const m of r.data?.data ?? []) if (m.id && m.shortcode === code) found.push(m.id);
+      const next = r.data?.paging?.next;
+      if (found.length || !next) break;
+      path = next;
+      params = {};
+    }
+    if (found.length === 1) return { ref: found[0] };
+    if (found.length > 1) return { kind: "unresolved" };
   }
-  return found.length === 1 ? { ref: found[0] } : { kind: "unresolved" };
+  return { kind: "unresolved" };
 }
 
 async function readIg(ctx: RunCtx, t: MetaTarget, mediaId: string): Promise<Outcome> {
@@ -595,46 +610,7 @@ async function readViaBusinessDiscovery(ctx: RunCtx, t: MetaTarget, item: DueIte
 
 // ── Facebook ────────────────────────────────────────────────────────────────────────────────
 
-/** The ids a Facebook post link carries: a video id (reel / video / watch) or a post id. */
-export function facebookIdsFromUrl(raw: string | null | undefined): { video?: string; post?: string } | null {
-  if (!raw) return null;
-  let url: URL;
-  try {
-    url = new URL(raw.trim());
-  } catch {
-    return null;
-  }
-  const host = url.hostname.toLowerCase().replace(/^(www\.|m\.|mobile\.|web\.)/, "");
-  if (host !== "facebook.com" && !host.endsWith(".facebook.com") && host !== "fb.watch") return null;
-  const v = url.searchParams.get("v");
-  if (v && /^\d+$/.test(v)) return { video: v };
-  const video = url.pathname.match(/\/(?:reel|reels|videos|video)\/(\d+)(?:\/|$)/i);
-  if (video) return { video: video[1] };
-  for (const key of ["story_fbid", "fbid"]) {
-    const p = url.searchParams.get(key);
-    if (p && /^\d+$/.test(p)) return { post: p };
-  }
-  const post = url.pathname.match(/\/(?:posts|permalink)\/(\d+)(?:\/|$)/i);
-  if (post) return { post: post[1] };
-  return null;
-}
-
-/** host + path, lower-cased host, no trailing slash: how two links to one post are compared. */
-function samePostLink(a: string | null | undefined, b: string | null | undefined): boolean {
-  const norm = (s: string | null | undefined) => {
-    if (!s) return null;
-    try {
-      const u = new URL(s.trim());
-      return `${u.hostname.toLowerCase().replace(/^(www\.|m\.|mobile\.|web\.)/, "")}${u.pathname.replace(/\/+$/, "")}`;
-    } catch {
-      return null;
-    }
-  };
-  const x = norm(a);
-  return x != null && x === norm(b);
-}
-
-async function resolveFb(ctx: RunCtx, t: MetaTarget, item: DueItem, anchor: Date | null): Promise<{ ref: string } | Outcome> {
+async function resolveFb(ctx: RunCtx, t: MetaTarget, item: DueItem, anchors: Date[]): Promise<{ ref: string } | Outcome> {
   const page = t.metaId;
   const fromUrl = facebookIdsFromUrl(item.permalink);
   if (item.remotePostId?.includes("_")) return { ref: item.remotePostId };
@@ -663,19 +639,23 @@ async function resolveFb(ctx: RunCtx, t: MetaTarget, item: DueItem, anchor: Date
     const video = await resolveOpaqueFacebookUrl(item.permalink);
     if (video) return { ref: video };
   }
-  if (!anchor) return { kind: "unresolved" };
-  // The Page's own posts around the time the link was recorded, matched on the link itself.
-  const r = await graph<{ data?: Array<{ id?: string; permalink_url?: string }> }>(ctx, t.pool, `${page}/published_posts`, {
-    fields: "id,permalink_url,created_time",
-    since: unix(anchor.getTime() - 3 * DAY),
-    until: unix(anchor.getTime() + HOUR),
-    limit: 50,
-  }, t.token!, keysOf(t, "item-stats-fb-find"));
-  if (isRefused(r)) return { kind: "skip" };
-  if (!r.ok) return failureOutcome(r, "Facebook didn't list the Page's posts");
+  if (!anchors.length) return { kind: "unresolved" };
   const tail = (item.permalink?.match(/(\d{5,})\/?$/) ?? [])[1] ?? null;
-  const found = (r.data?.data ?? []).filter((p) => p.id && (samePostLink(p.permalink_url, item.permalink) || (tail != null && p.id.split("_")[1] === tail)));
-  return found.length === 1 ? { ref: found[0].id! } : { kind: "unresolved" };
+  for (const anchor of anchors) {
+    // The Page's own posts around the time the link was recorded, matched on the link itself.
+    const r = await graph<{ data?: Array<{ id?: string; permalink_url?: string }> }>(ctx, t.pool, `${page}/published_posts`, {
+      fields: "id,permalink_url,created_time",
+      since: unix(anchor.getTime() - 3 * DAY),
+      until: unix(anchor.getTime() + HOUR),
+      limit: 50,
+    }, t.token!, keysOf(t, "item-stats-fb-find"));
+    if (isRefused(r)) return { kind: "skip" };
+    if (!r.ok) return failureOutcome(r, "Facebook didn't list the Page's posts");
+    const found = (r.data?.data ?? []).filter((p) => p.id && (samePost(p.permalink_url, item.permalink) || (tail != null && p.id.split("_")[1] === tail)));
+    if (found.length === 1) return { ref: found[0].id! };
+    if (found.length > 1) return { kind: "unresolved" };
+  }
+  return { kind: "unresolved" };
 }
 
 /**
@@ -869,8 +849,8 @@ async function measureMeta(ctx: RunCtx, item: DueItem, row: DueRow, t: MetaTarge
   const ourFbVideo = (ref: string | null) => t.source === "staff_graph" && t.platform === "facebook" && !!ref && !ref.includes("_");
   let ref = ourFbVideo(row.remoteRef) ? null : row.remoteRef;
   if (!ref) {
-    const anchor = findAnchor(item, row);
-    const resolved = t.platform === "instagram" ? await resolveIg(ctx, t, item, anchor) : await resolveFb(ctx, t, item, anchor);
+    const anchors = findAnchors(item, row);
+    const resolved = t.platform === "instagram" ? await resolveIg(ctx, t, item, anchors) : await resolveFb(ctx, t, item, anchors);
     if (!("ref" in resolved) || "kind" in resolved) return resolved as Outcome;
     ref = resolved.ref;
   }
@@ -899,12 +879,17 @@ async function applyOutcome(row: DueRow, item: DueItem, o: Outcome, now: Date): 
     case "ok": {
       // A read that didn't ask for views (a step-down) keeps the stored views and their time:
       // it can't be the final read either, or older views would read as final. Asked again in
-      // 6 h until the grace age; past it, they stay as they are, with the time they were read.
+      // 6 h until the grace age; past it, reading stops with a note (like a pause), so the views
+      // stay with the time they were read and never read as final.
       const keptViews = o.views === undefined && row.views != null;
       let next = nextAfterSuccess(item.postedAt, now);
-      if (keptViews && next == null && age < PAUSE_GRACE_DAYS * DAY) next = new Date(now.getTime() + RETRY_MS);
+      let note: string | null = null;
+      if (keptViews && next == null) {
+        if (age < PAUSE_GRACE_DAYS * DAY) next = new Date(now.getTime() + RETRY_MS);
+        else note = KEPT_VIEWS_NOTE;
+      }
       return write(
-        { views: o.views, likes: o.likes, comments: o.comments, source: o.source, ...(keptViews ? {} : { fetchedAt: now }), attempts: 0, error: null, nextFetchAt: next, ...refData(o.ref) },
+        { views: o.views, likes: o.likes, comments: o.comments, source: o.source, ...(keptViews ? {} : { fetchedAt: now }), attempts: 0, error: note, nextFetchAt: next, ...refData(o.ref) },
         "measured",
       );
     }

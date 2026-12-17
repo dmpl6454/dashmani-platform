@@ -11,8 +11,8 @@ import { notifyStaffBell } from "./staff-bell";
 import { checkEligibility, dueAtFor, planPublishing } from "./publish.service";
 import { queueWhatsappOffers } from "../creator/creator-whatsapp.service";
 import { CREATOR_ENGAGED_STATUSES, notifyCreatorsOfOffers, notifyCreatorsWithdrawn, offerCreatorItems, type OfferedItem } from "../creator/creator-offers.service";
-import { bookingTrackingView, ensureLinksInTx, invalidateLinkCache, itemLinkView, loadTrackingContext, trackingTextFor, withLazyLinks } from "./tracking.service";
-import { assertPostLinkFree } from "./post-link";
+import { bookingTrackingView, ensureLinksInTx, invalidateLinkCache, itemLinkView, loadTrackingContext, trackingTextFor, turnedOffLink, withLazyLinks } from "./tracking.service";
+import { assertPostLinkFree, samePost } from "./post-link";
 import { loadItemStats, restartItemStats, statsViewOf } from "./item-stats.service";
 
 // Staff side: the review queue, booking detail, approve / reject / request changes, and the
@@ -216,6 +216,8 @@ export async function getBookingForStaff(id: string) {
       };
     }),
     tracking: bookingTrackingView(ctx, b, b.items),
+    // Staff only: the link that was turned off (and when), so it can be turned back on.
+    linksTurnedOff: await turnedOffLink(b.id),
     autoPublish: { enabled: campaignConfig.anyPublishEnabled(), dueAt: dueAtFor(b) },
     launchFrom: ymd(b.launchFrom),
     launchTo: ymd(b.launchTo),
@@ -361,10 +363,11 @@ async function afterItemChange(bookingId: string, staffId: string) {
 export async function markPosted(bookingId: string, itemId: string, staffId: string, url: string) {
   const item = await itemOf(bookingId, itemId);
   if (!isPlatformPostUrl(item.platform as CampaignPlatform, url)) {
-    throw new AppError(400, "WRONG_PLATFORM", platformPostLinkError(item.platform as CampaignPlatform));
+    throw new AppError(400, "WRONG_PLATFORM", platformPostLinkError(item.platform as CampaignPlatform, url));
   }
   // Nothing goes on a creator's page without that creator's accept — staff can't post there for them.
-  if (item.targetType === "creator_asset" && !item.creatorDecidedAt) {
+  // A decline also sets creatorDecidedAt (and the reason), and "Mark failed" leaves both in place.
+  if (item.targetType === "creator_asset" && (!item.creatorDecidedAt || item.creatorDeclineReason)) {
     throw new AppError(409, "CREATOR_NOT_ACCEPTED", "The creator hasn't accepted this post. Refund it or arrange another page instead.");
   }
   const b = await prisma.campaignBooking.findUnique({ where: { id: bookingId }, select: { status: true } });
@@ -372,6 +375,10 @@ export async function markPosted(bookingId: string, itemId: string, staffId: str
     throw new AppError(409, "INVALID_STATE", "Approve the campaign before recording posts.");
   }
   const editingLink = item.status === "posted_manual" || item.status === "published";
+  // Another post (not the same post written another way, nor the first link of an auto-published
+  // post whose link Meta never returned): its numbers are read again, and the old platform id
+  // must not stand in for it.
+  const otherPost = editingLink && !!item.permalink && !samePost(url, item.permalink);
   const res = await prisma.$transaction(async (tx) => {
     // One post is one booking's: the same post already recorded on this page is refused.
     await assertPostLinkFree(tx, item, url);
@@ -385,9 +392,8 @@ export async function markPosted(bookingId: string, itemId: string, staffId: str
       postedAt: item.postedAt ?? new Date(),
       postedById: staffId,
       lastError: null,
-      // Another link is another post (e.g. the auto-post was deleted and posted again by hand):
-      // the platform id of the old one must not stand in for it in its numbers.
-      ...(editingLink && url !== item.permalink ? { remotePostId: null } : {}),
+      // e.g. the auto-post was deleted and posted again by hand.
+      ...(otherPost ? { remotePostId: null } : {}),
     },
     });
   }, { maxWait: 20_000, timeout: 20_000 });
@@ -399,8 +405,7 @@ export async function markPosted(bookingId: string, itemId: string, staffId: str
   // A failed item's link starts working now: the redirect must not keep its "inactive" answer.
   if (item.status === "failed") invalidateLinkCache();
   await logBookingEvent(bookingId, staff(staffId), `${editingLink ? "Link updated" : "Posted"} on ${item.accountName} (${item.format}): ${url}`);
-  // A different link is a different post: its numbers are read again from the new one.
-  if (editingLink && url !== item.permalink) await restartItemStats(itemId);
+  if (otherPost) await restartItemStats(itemId);
   if (editingLink && !item.permalink) {
     // Auto-published, but Meta never returned the link: the client hasn't been told it is live.
     void sendItemLiveEmail(itemId).catch((e) => console.error("[campaign] live email failed", e));
@@ -485,8 +490,8 @@ export async function publishNow(bookingId: string, itemId: string, staffId: str
   if (item.status !== "queued" && item.status !== "manual_pending") {
     throw new AppError(409, "INVALID_STATE", "Only an item that is waiting to be posted can be published.");
   }
-  // A creator page is published only after its creator accepted.
-  if (item.targetType === "creator_asset" && !item.creatorDecidedAt) {
+  // A creator page is published only after its creator accepted (a decline also has a decision time).
+  if (item.targetType === "creator_asset" && (!item.creatorDecidedAt || item.creatorDeclineReason)) {
     throw new AppError(409, "CREATOR_NOT_ACCEPTED", "The creator hasn't accepted this post.");
   }
   const e = await checkEligibility(item, b);

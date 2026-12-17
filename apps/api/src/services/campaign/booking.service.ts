@@ -23,7 +23,7 @@ import { durationLimitSec } from "./media.service";
 import { overlayKey } from "./render.service";
 import { priceFor, resolveCatalogueTargets } from "./rate-card.service";
 import { notifyStaffResubmitted, notifyStaffWithdrawn } from "./delivery.service";
-import { landingHost, postCaption, type TrackingText } from "@dashmani/shared/src/campaign/links";
+import { landingHost, postTextFor, TRACKED_LINK_PLACEHOLDER, type TrackingText } from "@dashmani/shared/src/campaign/links";
 import { getTrackingMap, linkKey, linksEnabled, loadTrackingContext, trackedLinkLength, trackingEditable, type TrackingContext } from "./tracking.service";
 import { expectedViewsOf } from "./item-stats.service";
 
@@ -155,21 +155,24 @@ export function itemOverlay(
  * The caption + hashtags an item posts with: its own when it has a caption override, else the
  * booking's. With `tracking` (and the item's platform + format), the caption ends with the
  * tracking line — "Use code X" and, where a link can be tapped, the account's tracked link — on
- * its own paragraph, unless the caption already carries them. Without it, unchanged.
+ * its own paragraph, unless the caption already carries them. With the platform + format, `text`
+ * is everything the post carries, as published (postTextFor: hashtags, YouTube's rules).
+ * A placeholder where the link goes (until it can be used) is fitted as long as the real link
+ * will be, so the caption is shortened where the post's will be.
  */
 export function itemText(
   b: { caption: string | null; hashtags: string[] },
   item: { captionOverride: string | null; hashtagsOverride: string[]; platform?: string; format?: string },
   tracking?: TrackingText | null,
-): { caption: string; hashtags: string[]; custom: boolean; line?: string } {
+): { caption: string; hashtags: string[]; custom: boolean; line?: string; text?: string } {
   const base =
     item.captionOverride == null
       ? { caption: b.caption ?? "", hashtags: b.hashtags, custom: false }
       : { caption: item.captionOverride, hashtags: item.hashtagsOverride, custom: true };
-  if (!tracking || !item.platform || !item.format) return base;
+  if (!item.platform || !item.format) return base;
   // The line is never cut: a caption too long for both is shortened to make room (postCaption).
-  const fit = postCaption(base.caption, item.platform, item.format, tracking);
-  return fit.line ? { ...base, caption: fit.text, line: fit.line } : base;
+  const full = postTextFor(base.caption, base.hashtags, item.platform, item.format, tracking ?? null, tracking?.link === TRACKED_LINK_PLACEHOLDER ? trackedLinkLength() : null);
+  return { ...base, ...(full.line ? { caption: full.caption, line: full.line } : {}), text: full.text };
 }
 
 /**

@@ -3209,6 +3209,12 @@ model CampaignTracking {
   /// The landing link in effect when staff turned the tracked links off. Posts already up carry
   /// those links, so they may be turned back on (a FIRST link can't be added once posts are up).
   previousLandingUrl String? @map("previous_landing_url") @db.VarChar(600)
+  /// When staff turned the links off (NULL while a link is in effect). Posts that started after it
+  /// carry no link, so the links can be turned back on only while no such post exists.
+  linksOffAt DateTime? @map("links_off_at")
+  /// When the link AND the code were both taken away after approval (NULL while either is in
+  /// effect): posts that started after it carry neither. The row is kept while this is set.
+  offAt      DateTime? @map("off_at")
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
 

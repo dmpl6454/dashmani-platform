@@ -649,7 +649,7 @@ async function youtubeOutcome(
   target: YoutubePublishTarget,
   item: { id: string; format: string; containerId: string | null; booking: { name: string; brand: string } },
   files: Array<{ mediaId: string; kind: string; role: string; renderId: string | null }>,
-  text: { caption: string; hashtags: string[] },
+  text: { caption: string; hashtags: string[]; line?: string },
   titleCaption: string,
 ): Promise<Outcome> {
   const video = files.find((f) => f.role !== "thumbnail" && f.kind === "video");
@@ -665,7 +665,7 @@ async function youtubeOutcome(
       format: item.format,
       containerId: item.containerId,
       title: youtubeTitle(titleCaption, item.booking.name || item.booking.brand),
-      description: youtubeDescription(caption, item.format),
+      description: youtubeDescription(caption, item.format, text.line ?? null),
       file,
       thumbnail: thumbFile ? { path: thumbFile.path } : null,
     });

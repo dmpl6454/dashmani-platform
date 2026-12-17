@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS "campaign_tracking" (
     "landing_url" VARCHAR(600),
     "coupon_code" VARCHAR(40),
     "previous_landing_url" VARCHAR(600),
+    "links_off_at" TIMESTAMP(3),
+    "off_at" TIMESTAMP(3),
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(3) NOT NULL,
 

@@ -884,6 +884,56 @@ describe("creator payouts (F2)", () => {
       expect(one2.status).toBe(201);
     });
 
+    it("a post that is the same post as another booking's reads 'checking' on Earnings and in the due list, never 'waiting'", async () => {
+      const c = await seedCreator();
+      const b1 = await booking();
+      const b2 = await booking();
+      const p1 = await post(b1, c.id, { payout: 500_000 });
+      const p2 = await post(b2, c.id, { payout: 600_000 });
+      const p3 = await post(b2, c.id, { payout: 100_000 });
+      const one = await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: p1 } });
+      await prisma.campaignBookingItem.update({ where: { id: p2 }, data: { targetId: one.targetId, permalink: `${one.permalink}?igsh=abc123` } });
+      const e = (await earnings(c.token)).body.data;
+      expect(e.totals).toMatchObject({ waitingPosts: 1, waitingPaise: 100_000, checkingPosts: 2 });
+      const byId = new Map(e.posts.map((x: { itemId: string; status: string; note: string | null }) => [x.itemId, x]));
+      expect(byId.get(p1)).toMatchObject({ status: "checking", note: CHECKING_NOTE });
+      expect(byId.get(p2)).toMatchObject({ status: "checking", note: CHECKING_NOTE });
+      expect(byId.get(p3)).toMatchObject({ status: "waiting" });
+      const due = (await asStaff().get("/admin/creator-payouts/due")).body.data;
+      expect(due.find((r: { creator: { id: string } }) => r.creator.id === c.id)).toMatchObject({ posts: 1, grossPaise: 100_000, checkingPosts: 2 });
+    });
+
+    it("the same post under two links (found by the results job) needs a decision", async () => {
+      const c = await seedCreator();
+      const p1 = await post(await booking(), c.id);
+      const p2 = await post(await booking(), c.id, { permalink: "https://www.instagram.com/reel/DSHARETOKEN9/" });
+      const one = await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: p1 } });
+      const two = await prisma.campaignBookingItem.update({ where: { id: p2 }, data: { targetId: one.targetId } });
+      await prisma.campaignItemStat.createMany({ data: [{ itemId: p1, bookingId: one.bookingId, remoteRef: "MEDIA_ONE" }, { itemId: p2, bookingId: two.bookingId, remoteRef: "MEDIA_ONE" }] });
+      const d = (await desk(c.id)).body.data;
+      expect(d.needsDecision.map((i: { itemId: string; reasonCode: string }) => [i.itemId, i.reasonCode]).sort()).toEqual([[p1, "same_link"], [p2, "same_link"]].sort());
+    });
+
+    it("a paid post's link can't be moved by the creator, and the post it was paid for can't be paid again under another booking", async () => {
+      const c = await seedCreator();
+      const p1 = await post(await booking(), c.id);
+      expect((await record(recordBody(c.id, [p1]))).status).toBe(201);
+      const paidLink = (await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: p1 } })).permalink!;
+      const moved = await request(app).post(`/v1/creator/offers/${p1}/posted`).set("Authorization", `Bearer ${c.token}`).send({ url: "https://www.instagram.com/reel/DOTHER9/" });
+      expect(moved.status).toBe(409);
+      expect(moved.body.error.code).toBe("POST_PAID");
+      expect((await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: p1 } })).permalink).toBe(paidLink);
+      // The offer page no longer offers the correction.
+      expect((await asCreator(c.token).get(`/creator/offers/${p1}`)).body.data.canCorrectPost).toBe(false);
+      // Staff may move it; a later booking's post that is the paid post needs a decision.
+      await prisma.campaignBookingItem.update({ where: { id: p1 }, data: { permalink: "https://www.instagram.com/reel/DOTHER9/" } });
+      const p2 = await post(await booking(), c.id, { permalink: paidLink });
+      await prisma.campaignBookingItem.update({ where: { id: p2 }, data: { targetId: (await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: p1 } })).targetId } });
+      const d = (await desk(c.id)).body.data;
+      expect(d.needsDecision.find((i: { itemId: string }) => i.itemId === p2)?.reasonCode).toBe("same_link");
+      expect(d.items.map((i: { itemId: string }) => i.itemId)).not.toContain(p2);
+    });
+
     it("refuses with TAX_DETAILS_UNREADABLE when saved tax details can't be read (never a silent 0% GST)", async () => {
       const c = await seedCreator();
       await prisma.creator.update({ where: { id: c.id }, data: { payoutMethod: "gst", payoutDetailsEnc: "enc:v1:broken.broken.broken", payoutDetailsHint: "GSTIN ••••1Z5" } });

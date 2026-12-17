@@ -1,7 +1,7 @@
 import fsp from "fs/promises";
 import { prisma } from "@dashmani/db";
 import { todayIST } from "@dashmani/shared";
-import { youtubeDescriptionText } from "@dashmani/shared/src/campaign/links";
+import { fitPostText, youtubeDescriptionText } from "@dashmani/shared/src/campaign/links";
 import { campaignConfig } from "./config";
 import { renderPath } from "./media.service";
 import { forgetAccessToken, getAccessToken, YoutubeReauthError } from "./youtube.service";
@@ -49,15 +49,17 @@ const clean = (s: string) => s.replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
 export function youtubeTitle(caption: string, fallback: string): string {
   const first = (caption ?? "").split("\n").map((l) => clean(l.replace(/#[\p{L}\p{N}_]+/gu, ""))).find(Boolean) ?? "";
   const t = first || clean(fallback) || "Video";
-  return t.length > 100 ? `${t.slice(0, 99).trimEnd()}…` : t;
+  // At most 100 characters, cut at a word and never between the two halves of an emoji.
+  return fitPostText(t, 100);
 }
 
 /**
- * Description: the full posted caption; a Short carries #Shorts. ≤5000 chars, no angle brackets.
- * The shared rule, so the brand's preview shows the same text.
+ * Description: the full posted caption; a Short carries #Shorts. ≤5,000 bytes (the caption is
+ * shortened before `line`, the tracking line, never the line), no angle brackets. The shared
+ * rule, so the brand's preview shows the same text.
  */
-export function youtubeDescription(text: string, format: string): string {
-  return youtubeDescriptionText(text, format);
+export function youtubeDescription(text: string, format: string, line?: string | null): string {
+  return youtubeDescriptionText(text, format, line);
 }
 
 export function youtubePermalink(videoId: string, format: string): string {

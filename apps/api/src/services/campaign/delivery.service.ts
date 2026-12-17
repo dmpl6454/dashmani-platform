@@ -362,7 +362,9 @@ export async function notifyStaffWithdrawn(bookingId: string) {
  * A post's numbers for the brand, from the post-results job and (our own pages) the Meta posts
  * sync, each number from the source that has it best:
  *  • views: the job's, unless the sync read views later than the job (its insights pass re-reads
- *    a new post every 12 h) — never once the job's figure is final — or the job has none;
+ *    a new post every 12 h) — never once the job's figure is final — or the job has none. Only a
+ *    sync row whose last insights read worked (`metricsStatus` "ok") says when its views were
+ *    read: a failed re-read stamps the time but leaves older views, which only fill a gap;
  *  • likes and comments: the job's (it reads them by id on every read); the sync's freeze once a
  *    post leaves its newest-25 window, so they only fill a number the job lacks.
  * `measuredAt` is the time of the views shown, and `final` is true only when every number shown
@@ -370,12 +372,12 @@ export async function notifyStaffWithdrawn(bookingId: string) {
  */
 export function mergedMetrics(
   measured: { views: number | null; likes: number | null; comments: number | null; measuredAt: Date; final: boolean } | null,
-  synced: { views: number | null; likes: number | null; comments: number | null; metricsFetchedAt: Date | null } | null,
+  synced: { views: number | null; likes: number | null; comments: number | null; metricsFetchedAt: Date | null; metricsStatus?: string | null } | null,
 ) {
   if (!measured && !synced) return null;
   if (!measured) return { views: synced!.views, likes: synced!.likes, comments: synced!.comments, measuredAt: synced!.metricsFetchedAt, final: false };
   if (!synced) return { views: measured.views, likes: measured.likes, comments: measured.comments, measuredAt: measured.measuredAt, final: measured.final };
-  const syncAt = synced.metricsFetchedAt;
+  const syncAt = synced.metricsStatus === "ok" ? synced.metricsFetchedAt : null;
   const viewsFromSync =
     synced.views != null && (measured.views == null || (!measured.final && !!syncAt && syncAt.getTime() > measured.measuredAt.getTime()));
   const likesFromSync = measured.likes == null && synced.likes != null;
@@ -384,7 +386,7 @@ export function mergedMetrics(
     views: viewsFromSync ? synced.views : measured.views,
     likes: likesFromSync ? synced.likes : measured.likes,
     comments: commentsFromSync ? synced.comments : measured.comments,
-    measuredAt: viewsFromSync ? syncAt : measured.measuredAt,
+    measuredAt: viewsFromSync ? synced.metricsFetchedAt : measured.measuredAt,
     final: measured.final && !viewsFromSync && !likesFromSync && !commentsFromSync,
   };
 }
@@ -417,11 +419,22 @@ export async function getResults(clientId: string, bookingId: string) {
     const id = key.includes(":") && !key.startsWith("raw:") ? key.slice(key.indexOf(":") + 1) : null;
     if (id) matchIds.set(i.id, id);
   }
-  const remoteIds = b.items.map((i) => i.remotePostId).filter((x): x is string => Boolean(x));
-  const posts = matchIds.size || remoteIds.length
+  // The Meta posts sync reads only our own pages: its numbers are this item's only when the post is
+  // on the very page the item booked (a link to another page's post — ours or not — must never
+  // bring that post's numbers). Pages are compared by their Meta id: one Page connected twice is
+  // two asset rows, and the sync reads it through one of them.
+  const ours = b.items.filter((i) => i.targetType === "meta_asset");
+  const assets = ours.length
+    ? await prisma.metaAsset.findMany({ where: { id: { in: [...new Set(ours.map((i) => i.targetId))] } }, select: { id: true, metaId: true } })
+    : [];
+  const pageOf = new Map(assets.map((a) => [a.id, a.metaId]));
+  const remoteIds = ours.map((i) => i.remotePostId).filter((x): x is string => Boolean(x));
+  const ourMatchIds = ours.flatMap((i) => (matchIds.has(i.id) ? [matchIds.get(i.id)!] : []));
+  const pageIds = [...new Set(assets.map((a) => a.metaId))];
+  const posts = pageIds.length && (ourMatchIds.length || remoteIds.length)
     ? await prisma.metaPost.findMany({
-        where: { OR: [{ matchId: { in: [...matchIds.values()] } }, { metaPostId: { in: remoteIds } }] },
-        select: { matchId: true, metaPostId: true, views: true, likes: true, comments: true, metricsStatus: true, metricsFetchedAt: true },
+        where: { asset: { metaId: { in: pageIds } }, OR: [{ matchId: { in: ourMatchIds } }, { metaPostId: { in: remoteIds } }] },
+        select: { matchId: true, metaPostId: true, views: true, likes: true, comments: true, metricsStatus: true, metricsFetchedAt: true, asset: { select: { metaId: true } } },
         orderBy: { updatedAt: "desc" },
         take: 500,
       })
@@ -429,8 +442,9 @@ export async function getResults(clientId: string, bookingId: string) {
   const byMatch = new Map<string, (typeof posts)[number]>();
   const byRemote = new Map<string, (typeof posts)[number]>();
   for (const p of posts) {
-    if (p.matchId && !byMatch.has(p.matchId)) byMatch.set(p.matchId, p);
-    if (!byRemote.has(p.metaPostId)) byRemote.set(p.metaPostId, p);
+    const page = p.asset.metaId;
+    if (p.matchId && !byMatch.has(`${page}|${p.matchId}`)) byMatch.set(`${page}|${p.matchId}`, p);
+    if (!byRemote.has(`${page}|${p.metaPostId}`)) byRemote.set(`${page}|${p.metaPostId}`, p);
   }
   const stats = await loadItemStats(b.items.map((i) => i.id));
   const ctx = await withLazyLinks(await loadTrackingContext([b.id]), [b]);
@@ -442,7 +456,10 @@ export async function getResults(clientId: string, bookingId: string) {
     deliveredAt: b.deliveredAt,
     tracking: bookingTrackingView(ctx, b, b.items),
     items: b.items.map((i) => {
-      const p = (i.remotePostId && byRemote.get(i.remotePostId)) || (matchIds.has(i.id) ? byMatch.get(matchIds.get(i.id)!) : undefined);
+      const page = i.targetType === "meta_asset" ? pageOf.get(i.targetId) : undefined;
+      const p = page
+        ? (i.remotePostId && byRemote.get(`${page}|${i.remotePostId}`)) || (matchIds.has(i.id) ? byMatch.get(`${page}|${matchIds.get(i.id)!}`) : undefined)
+        : undefined;
       const synced = p && p.metricsStatus !== "pending" ? p : null;
       const stat = stats.get(i.id);
       const measured = statsViewOf(stat);

@@ -25,6 +25,9 @@ import {
   trackingLine,
   withTrackingLine,
   youtubeDescriptionText,
+  postTextFor,
+  utf8Length,
+  YOUTUBE_DESCRIPTION_MAX_BYTES,
   captionHasCode,
   TRACKED_LINK_PLACEHOLDER,
   linkCodeFrom,
@@ -569,6 +572,36 @@ describe("the tracking line under a post", () => {
     expect(youtubeDescriptionText("Already #shorts", "reel")).toBe("Already #shorts");
     expect(youtubeDescriptionText("A <b>video</b>", "post")).toBe("A bvideo/b");
     expect(youtubeDescriptionText("", "reel")).toBe("#Shorts");
+  });
+  it("keeps a YouTube description within 5,000 bytes: the caption is shortened before the line, never the line", () => {
+    const hindi = "नमस्ते ".repeat(314).trim();
+    const out = youtubeDescriptionText(`${hindi}\n\nUse code RIYA10`, "reel", "Use code RIYA10");
+    expect(utf8Length(out)).toBeLessThanOrEqual(YOUTUBE_DESCRIPTION_MAX_BYTES);
+    expect(out.endsWith("…\n\nUse code RIYA10\n\n#Shorts")).toBe(true);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out)).toBe(false);
+    // Short enough already: unchanged (an English caption can't reach the limit).
+    expect(youtubeDescriptionText("Hi\n\nUse code RIYA10", "post", "Use code RIYA10")).toBe("Hi\n\nUse code RIYA10");
+    expect(utf8Length("aé€😀")).toBe(1 + 2 + 3 + 4);
+  });
+  it("one builder for every surface: a placeholder link is fitted as long as the real one", () => {
+    const real = "https://go.digitalsukoon.com/abcdefgh";
+    const caption = "x".repeat(2169);
+    const shown = postTextFor(caption, [], "facebook", "post", { link: TRACKED_LINK_PLACEHOLDER, coupon: null }, real.length);
+    const posted = postTextFor(caption, [], "facebook", "post", { link: real, coupon: null });
+    // Cut where the post will be, with the placeholder in the link's place.
+    expect(shown.text).toBe(posted.text.replace(real, TRACKED_LINK_PLACEHOLDER));
+    expect(shown.shortened).toBe(true);
+    expect(shown.line).toBe(TRACKED_LINK_PLACEHOLDER);
+    // Without the real length the placeholder alone fits — the old, wrong cut.
+    expect(postTextFor(caption, [], "facebook", "post", { link: TRACKED_LINK_PLACEHOLDER, coupon: null }).shortened).toBe(false);
+    // YouTube: "<" and ">" go, a Short gets #Shorts, the line stays whole — as the publisher posts it.
+    expect(postTextFor("Love it <3", ["fest"], "youtube", "reel", { coupon: "RIYA10" }).text).toBe("Love it 3\n\nUse code RIYA10\n\n#fest\n\n#Shorts");
+    const hindi = postTextFor("नमस्ते ".repeat(314).trim(), [], "youtube", "post", { link: TRACKED_LINK_PLACEHOLDER, coupon: "RIYA10" }, real.length);
+    const hindiReal = postTextFor("नमस्ते ".repeat(314).trim(), [], "youtube", "post", { link: real, coupon: "RIYA10" });
+    expect(hindi.text).toBe(hindiReal.text.replace(real, TRACKED_LINK_PLACEHOLDER));
+    expect(utf8Length(hindiReal.text)).toBeLessThanOrEqual(YOUTUBE_DESCRIPTION_MAX_BYTES);
+    expect(hindiReal.text.endsWith(`Use code RIYA10 · ${real}`)).toBe(true);
+    expect(hindi.shortened).toBe(true);
   });
   it("puts the line in its own paragraph, or leaves the caption alone", () => {
     expect(withTrackingLine("Crunchy!  ", "instagram", "reel", { coupon: "RIYA10" })).toBe("Crunchy!\n\nUse code RIYA10");

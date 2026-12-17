@@ -500,9 +500,16 @@ async function lockClientBooking(tx: Tx, clientId: string, bookingId: string) {
   return b;
 }
 
-async function writeTracking(tx: Tx | typeof prisma, bookingId: string, data: TrackingInput & { previousLandingUrl?: string | null }) {
-  // A row that only remembers where turned-off links went is kept (readers treat it as no tracking).
-  if (!data.landingUrl && !data.couponCode && !data.previousLandingUrl) await tx.campaignTracking.deleteMany({ where: { bookingId } });
+interface TrackingWrite extends TrackingInput {
+  previousLandingUrl?: string | null;
+  linksOffAt?: Date | null;
+  offAt?: Date | null;
+}
+
+async function writeTracking(tx: Tx | typeof prisma, bookingId: string, data: TrackingWrite) {
+  // A row that only remembers turned-off links, or when everything was taken off, is kept
+  // (readers treat it as no tracking).
+  if (!data.landingUrl && !data.couponCode && !data.previousLandingUrl && !data.offAt) await tx.campaignTracking.deleteMany({ where: { bookingId } });
   else await tx.campaignTracking.upsert({ where: { bookingId }, create: { bookingId, ...data }, update: data });
 }
 
@@ -592,38 +599,69 @@ export async function setAdminTracking(
   const landing = cleanLanding(input.landingUrl);
   const couponSent = input.couponCode !== undefined;
   const coupon = couponSent ? cleanCoupon(input.couponCode) : undefined;
-  const cur = await prisma.campaignTracking.findUnique({ where: { bookingId }, select: { landingUrl: true, couponCode: true, previousLandingUrl: true } });
+  const cur = await prisma.campaignTracking.findUnique({
+    where: { bookingId },
+    select: { landingUrl: true, couponCode: true, previousLandingUrl: true, linksOffAt: true, offAt: true },
+  });
   const inLinkStatus = (LINK_BOOKING_STATUSES as readonly string[]).includes(b.status);
   if (landing && landing !== (cur?.landingUrl ?? null) && !linksEnabled()) throw linksOffError();
   if (!landing && cur?.landingUrl && input.disableLinks !== true && inLinkStatus) {
     throw new AppError(409, "LINKS_LIVE", "Clearing the link turns off every account's tracked link in this campaign at once. Tick “Turn the links off” to do that.");
   }
+  const now = new Date();
+  // (Not hasTracking: its type guard would narrow `cur` away in the false branch.)
+  const onBefore = !!cur && (!!cur.landingUrl || !!cur.couponCode);
+  const couponNext = couponSent ? coupon ?? null : cur?.couponCode ?? null;
   const next = {
     landingUrl: landing,
-    couponCode: couponSent ? coupon ?? null : cur?.couponCode ?? null,
-    // Turning the links off remembers where they went: posts already up carry them, so they may
-    // be turned back on later. A link in effect again needs no memory.
+    couponCode: couponNext,
+    // Turning the links off remembers where they went, and when: posts already up carry them, so
+    // they may be turned back on later. A link in effect again needs no memory.
     previousLandingUrl: landing ? null : inLinkStatus && cur?.landingUrl ? cur.landingUrl : cur?.previousLandingUrl ?? null,
+    linksOffAt: landing ? null : inLinkStatus && cur?.landingUrl ? now : cur?.linksOffAt ?? null,
+    // The link and the code both gone after approval: posts that start from now on carry neither.
+    offAt: landing || couponNext ? null : inLinkStatus && onBefore ? now : cur?.offAt ?? null,
   };
-  // A FIRST link or code can't reach posts that may already carry their text: rows made now would
-  // report a link (with 0 clicks) or a code those posts never had. Links that were only turned off
-  // are not first (the posts carry them), and an account whose code is already frozen keeps it.
+  // A link or code can't reach posts that may already carry their text: rows made now would report
+  // a link (with 0 clicks) or a code those posts never had.
+  //  • A FIRST link: every post already started lacks it.
+  //  • Links turned back on: the posts that started while they were off lack them.
+  //  • A campaign code: a post lacks it unless its account's own code was in its text — tracking
+  //    was in effect when the post started (it still is, or the post started before the link and
+  //    code were both taken off).
+  // A post whose start time is unknown (being published, or with a creator or our team to post by
+  // hand) counts as started now. Every way back on is guarded like this, so a post that started
+  // while tracking was off can never be credited with a link or code.
   const restoresLink = !cur?.landingUrl && !!cur?.previousLandingUrl && !!landing;
   const addsLink = !cur?.landingUrl && !cur?.previousLandingUrl && !!landing;
-  const addsCode = !cur?.couponCode && !!next.couponCode;
-  if ((addsLink || addsCode) && inLinkStatus) {
+  const addsCode = !cur?.couponCode && !!couponNext;
+  if ((addsLink || restoresLink || addsCode) && inLinkStatus) {
     const started = await startedItems(bookingId);
-    let blocked = addsLink ? started.length : 0;
-    if (!blocked && addsCode && started.length) {
+    const startedSince = (p: StartedItem, at: Date | null) => at == null || p.postedAt == null || p.postedAt >= at;
+    let lacking: StartedItem[] = [];
+    let what = "";
+    if (addsLink) {
+      lacking = started;
+      what = "a link";
+    } else if (restoresLink) {
+      lacking = started.filter((p) => startedSince(p, cur?.linksOffAt ?? null));
+      what = "the link";
+    }
+    if (!lacking.length && addsCode && started.length) {
       const rows = await prisma.campaignLink.findMany({ where: { bookingId, couponCode: { not: null } }, select: { targetType: true, targetId: true } });
       const coded = new Set(rows.map((r) => `${r.targetType}|${r.targetId}`));
-      blocked = started.filter((i) => !coded.has(`${i.targetType}|${i.targetId}`)).length;
+      const carried = (p: StartedItem) => coded.has(`${p.targetType}|${p.targetId}`) && (onBefore || (!!cur?.offAt && !startedSince(p, cur.offAt)));
+      lacking = started.filter((p) => !carried(p));
+      what = "a code";
     }
-    if (blocked > 0) {
+    if (lacking.length) {
+      const n = lacking.length;
       throw new AppError(
         409,
         "POSTS_ALREADY_LIVE",
-        `${blocked === 1 ? "A post of this campaign is" : `${blocked} posts of this campaign are`} already live, being published or with a creator to post by hand without ${addsLink ? "a link" : "a code"} — one added now wouldn't be in ${blocked === 1 ? "it" : "them"}.`,
+        restoresLink && what === "the link"
+          ? `${n === 1 ? "A post of this campaign" : `${n} posts of this campaign`} went up, or may have, while the links were off and wouldn't carry the link — so the links can't be turned back on.`
+          : `${n === 1 ? "A post of this campaign is" : `${n} posts of this campaign are`} already live, being published or with someone to post by hand without ${what} — one added now wouldn't be in ${n === 1 ? "it" : "them"}.`,
       );
     }
   }
@@ -664,21 +702,55 @@ export async function setAdminTracking(
 }
 
 /**
- * Posts of a booking that may already carry the text they were given: live, being published (the
- * platform already holds the caption), or with their creator to post by hand.
+ * Why the publisher hands a post to our team when the platform may already hold it (its caption
+ * fixed): Meta didn't confirm a Facebook post. The other such hand-overs keep a container or a
+ * platform id (Instagram "published but no link", a reel still processing, a YouTube upload kept
+ * private). Prefix of publish.service FB_UNCONFIRMED.
  */
-async function startedItems(bookingId: string) {
-  return prisma.campaignBookingItem.findMany({
+const MAY_BE_POSTED_PREFIXES = ["Meta didn't confirm the Facebook post"];
+
+type StartedItem = { targetType: string; targetId: string; status: string; postedAt: Date | null };
+
+/**
+ * Posts of a booking that may already carry the text they were given: live (postedAt is when it
+ * went live), or — at a time we don't know — being published (the platform holds the caption, or
+ * the publisher is posting it right now), handed to our team after the platform may already have
+ * taken it, or with their creator to post by hand.
+ */
+async function startedItems(bookingId: string): Promise<StartedItem[]> {
+  const rows = await prisma.campaignBookingItem.findMany({
     where: {
       bookingId,
       OR: [
         { status: { in: [...LIVE_ITEM_STATUSES] } },
         { status: "queued", containerId: { not: null } },
+        { status: "queued", lockedUntil: { gt: new Date() } },
         { status: "manual_pending", targetType: "creator_asset", creatorDecidedAt: { not: null }, creatorDeclineReason: null },
+        {
+          status: "manual_pending",
+          targetType: { not: "creator_asset" },
+          OR: [{ containerId: { not: null } }, { remotePostId: { not: null } }, ...MAY_BE_POSTED_PREFIXES.map((p) => ({ lastError: { startsWith: p } }))],
+        },
       ],
     },
-    select: { targetType: true, targetId: true },
+    select: { targetType: true, targetId: true, status: true, postedAt: true },
   });
+  // Only a live post has a known start; every other one may have started at any time.
+  return rows.map((r) => ({ ...r, postedAt: (LIVE_ITEM_STATUSES as readonly string[]).includes(r.status) ? r.postedAt : null }));
+}
+
+/**
+ * For staff: the link that was turned off (and when), so it can be turned back on. null when no
+ * link was turned off, or a link is in effect again. Never throws.
+ */
+export async function turnedOffLink(bookingId: string): Promise<{ landingUrl: string; at: Date | null } | null> {
+  try {
+    const t = await prisma.campaignTracking.findUnique({ where: { bookingId }, select: { landingUrl: true, previousLandingUrl: true, linksOffAt: true } });
+    return t && !t.landingUrl && t.previousLandingUrl ? { landingUrl: t.previousLandingUrl, at: t.linksOffAt } : null;
+  } catch (err) {
+    warnOnce("tracking read failed", err);
+    return null;
+  }
 }
 
 /** Creators who accepted a post of this booking: their link now opens elsewhere, is off, or works again. */

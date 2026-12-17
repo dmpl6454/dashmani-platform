@@ -40,7 +40,7 @@ import { createAuditLog } from "../audit.service";
 import { logBookingEvent, type Actor } from "../campaign/booking.service";
 import { getSellerOrDefaults } from "../sales/settings.service";
 import { csvDocument, csvMoney } from "../sales/csv";
-import { sameLinkIds } from "../campaign/post-link";
+import { sameLinkIds, type SameLinkRow } from "../campaign/post-link";
 import { hintFor, readCreatorTaxRecord, taxSummary } from "./creator-tax.service";
 import { changedRecently, getPayoutAccountView, readPayoutAccountForAdmin, readPayoutAccountRow } from "./creator-payout-account.service";
 import { CREATOR_SUPPORT_EMAIL, PAYOUT_VOIDED_SENTENCE, sendPayoutCancelledEmail, sendPayoutRecordedEmail } from "./creator-email";
@@ -111,10 +111,12 @@ export interface ClassifyInput {
   bookingStatus: string;
   /** The amount of the standing payout item, or null when no payment stands for the post. */
   standingAmountPaise: number | null;
+  /** The same post as another booking's on the page (sameLinkPosts): it needs a decision. */
+  sameLink?: boolean;
 }
 
 /** Why a live, unpaid post can't simply be paid — null when it can. The SQL below mirrors this. */
-export function decisionReason(i: Omit<ClassifyInput, "standingAmountPaise" | "creatorDecidedAt">): DecisionReason | null {
+export function decisionReason(i: Omit<ClassifyInput, "standingAmountPaise" | "creatorDecidedAt" | "sameLink">): DecisionReason | null {
   if (!bookingPayable(i.bookingStatus)) return "booking_closed";
   if (i.creatorDeclineReason) return "declined_before_live";
   if (!(i.permalink ?? "").trim()) return "no_link";
@@ -138,28 +140,53 @@ export function decisionReasonText(code: DecisionReason, bookingStatus: string):
 }
 
 /**
- * The creator's live posts that share their post link with another live post on the same page
- * (one post can't be paid as two bookings): each needs a decision. Bounded; a read failure reads
- * as none (the record-time check in post-link.ts is the main guard).
+ * These creators' live posts that are the same post as another live post on the same page (one
+ * post can't be paid as two bookings): each needs a decision. "The same post" is the same link
+ * (post-link.ts postLinkKey), the same platform id found by the results job (a /share/ link and
+ * the post's own link), or the link a standing payment was made for — a paid post whose link was
+ * corrected afterwards still owns the post it was paid for. A read failure reads as none outside
+ * a transaction (the record-time check in post-link.ts is the main guard).
  */
-async function sameLinkPosts(db: Tx | typeof prisma, creatorId: string): Promise<Set<string>> {
+async function sameLinkPostsFor(db: Tx | typeof prisma, creatorIds: string[]): Promise<Set<string>> {
+  if (!creatorIds.length) return new Set();
   try {
     const rows = await db.campaignBookingItem.findMany({
-      where: { creatorId, targetType: "creator_asset", status: { in: LIVE }, permalink: { not: null } },
+      where: { creatorId: { in: creatorIds }, targetType: "creator_asset", status: { in: LIVE }, permalink: { not: null } },
       select: { id: true, targetType: true, targetId: true, permalink: true },
-      take: 2000,
     });
-    return sameLinkIds(rows);
-  } catch {
+    if (rows.length < 2) return new Set();
+    const ids = rows.map((r) => r.id);
+    const refs = await db.campaignItemStat.findMany({ where: { itemId: { in: ids }, remoteRef: { not: null } }, select: { itemId: true, remoteRef: true } });
+    const paid = await db.creatorPayoutItem.findMany({ where: { activeItemId: { in: ids }, permalink: { not: null } }, select: { activeItemId: true, permalink: true } });
+    const refOf = new Map(refs.map((r) => [r.itemId, r.remoteRef]));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const all: SameLinkRow[] = rows.map((r) => ({ ...r, ref: refOf.get(r.id) ?? null }));
+    for (const p of paid) {
+      const r = byId.get(p.activeItemId as string);
+      if (r) all.push({ id: r.id, targetType: r.targetType, targetId: r.targetId, permalink: p.permalink });
+    }
+    return sameLinkIds(all);
+  } catch (err) {
+    if (db !== prisma) throw err;
     return new Set();
   }
+}
+
+const sameLinkPosts = (db: Tx | typeof prisma, creatorId: string) => sameLinkPostsFor(db, [creatorId]);
+
+/** PAYABLE_SQL / CHECKING_SQL with these posts moved from payable to checking (they need a decision). */
+function payableSql(same: Set<string>) {
+  return same.size ? Prisma.sql`(${PAYABLE_SQL} AND i.id NOT IN (${Prisma.join([...same])}))` : PAYABLE_SQL;
+}
+function checkingSql(same: Set<string>) {
+  return same.size ? Prisma.sql`(${CHECKING_SQL} OR (${LIVE_SQL} AND pi.id IS NULL AND i.id IN (${Prisma.join([...same])})))` : CHECKING_SQL;
 }
 
 /** One of the creator's booked posts on the Earnings page, or null when it isn't there at all. */
 export function classifyCreatorPost(i: ClassifyInput): { status: EarningStatus; reason: DecisionReason | null } | null {
   if (i.standingAmountPaise != null) return { status: i.standingAmountPaise > 0 ? "paid" : "not_paid", reason: null };
   if (LIVE.includes(i.status)) {
-    const reason = decisionReason(i);
+    const reason = decisionReason(i) ?? (i.sameLink ? "same_link" : null);
     return reason ? { status: "checking", reason } : { status: "waiting", reason: null };
   }
   if (UPCOMING_STATUSES.includes(i.status) && i.creatorDecidedAt && !i.creatorDeclineReason && bookingPayable(i.bookingStatus)) {
@@ -223,12 +250,15 @@ export async function getEarnings(creatorId: string, now = new Date()) {
   const payoutDays = await payoutDaysSetting();
   const payoutAccount = await getPayoutAccountView(creatorId);
 
+  // Posts that are the same post as another booking's wait for our team's decision: "checking",
+  // never "waiting" (nor "running late") on the creator's page.
+  const same = await sameLinkPosts(prisma, creatorId);
   const totalRows = await prisma.$queryRaw<Array<{ waiting_posts: bigint; waiting_paise: bigint; upcoming_posts: bigint; upcoming_paise: bigint; checking_posts: bigint }>>`
-    SELECT COUNT(*) FILTER (WHERE ${PAYABLE_SQL}) AS waiting_posts,
-           COALESCE(SUM(i.creator_payout_paise) FILTER (WHERE ${PAYABLE_SQL}), 0)::bigint AS waiting_paise,
+    SELECT COUNT(*) FILTER (WHERE ${payableSql(same)}) AS waiting_posts,
+           COALESCE(SUM(i.creator_payout_paise) FILTER (WHERE ${payableSql(same)}), 0)::bigint AS waiting_paise,
            COUNT(*) FILTER (WHERE ${UPCOMING_SQL}) AS upcoming_posts,
            COALESCE(SUM(i.creator_payout_paise) FILTER (WHERE ${UPCOMING_SQL}), 0)::bigint AS upcoming_paise,
-           COUNT(*) FILTER (WHERE ${CHECKING_SQL}) AS checking_posts
+           COUNT(*) FILTER (WHERE ${checkingSql(same)}) AS checking_posts
     ${ITEM_FROM_SQL}
      WHERE i.creator_id = ${creatorId} AND i.target_type = 'creator_asset'`;
   const t = totalRows[0];
@@ -262,7 +292,7 @@ export async function getEarnings(creatorId: string, now = new Date()) {
   const posts = [];
   for (const r of rows) {
     const s = standingOf.get(r.id) ?? null;
-    const cls = classifyCreatorPost({ ...r, bookingStatus: r.booking.status, standingAmountPaise: s ? s.amountPaise : null });
+    const cls = classifyCreatorPost({ ...r, bookingStatus: r.booking.status, standingAmountPaise: s ? s.amountPaise : null, sameLink: same.has(r.id) });
     if (!cls) continue;
     const expectedBy = cls.status === "waiting" ? expectedPayDay(r.postedAt, payoutDays) : null;
     posts.push({
@@ -356,21 +386,26 @@ export async function isActivePayoutAdmin(userId: string): Promise<boolean> {
 export async function listDueCreators(now = new Date()) {
   const today = dateToIST(now);
   const payoutDays = await payoutDaysSetting();
-  const rows = await prisma.$queryRaw<Array<{
-    creator_id: string; posts: bigint; gross: bigint; checking: bigint; oldest_payable: Date | null; oldest_checking: Date | null;
-  }>>`
+  type DueRow = { creator_id: string; posts: bigint; gross: bigint; checking: bigint; oldest_payable: Date | null; oldest_checking: Date | null };
+  const due = (same: Set<string>, only: string[] | null) => prisma.$queryRaw<DueRow[]>`
     SELECT i.creator_id AS creator_id,
-           COUNT(*) FILTER (WHERE ${PAYABLE_SQL}) AS posts,
-           COALESCE(SUM(i.creator_payout_paise) FILTER (WHERE ${PAYABLE_SQL}), 0)::bigint AS gross,
-           COUNT(*) FILTER (WHERE ${CHECKING_SQL}) AS checking,
-           MIN(i.posted_at) FILTER (WHERE ${PAYABLE_SQL}) AS oldest_payable,
-           MIN(i.posted_at) FILTER (WHERE ${CHECKING_SQL}) AS oldest_checking
+           COUNT(*) FILTER (WHERE ${payableSql(same)}) AS posts,
+           COALESCE(SUM(i.creator_payout_paise) FILTER (WHERE ${payableSql(same)}), 0)::bigint AS gross,
+           COUNT(*) FILTER (WHERE ${checkingSql(same)}) AS checking,
+           MIN(i.posted_at) FILTER (WHERE ${payableSql(same)}) AS oldest_payable,
+           MIN(i.posted_at) FILTER (WHERE ${checkingSql(same)}) AS oldest_checking
     ${ITEM_FROM_SQL}
      WHERE i.target_type = 'creator_asset' AND i.creator_id IS NOT NULL AND ${LIVE_SQL} AND pi.id IS NULL
+       ${only ? Prisma.sql`AND i.creator_id IN (${Prisma.join(only)})` : Prisma.empty}
      GROUP BY i.creator_id
      ORDER BY oldest_payable ASC NULLS LAST, oldest_checking ASC NULLS LAST, creator_id
      LIMIT ${Prisma.raw(String(DUE_CREATORS_MAX))}`;
+  let rows = await due(new Set(), null);
   if (rows.length === 0) return [];
+  // A post that is the same post as another booking's needs a decision: counted as checking, never
+  // as payable (nor in how late the creator's payment is). The same creators, counted again.
+  const same = await sameLinkPostsFor(prisma, rows.map((r) => r.creator_id));
+  if (same.size) rows = await due(same, rows.map((r) => r.creator_id));
   const ids = rows.map((r) => r.creator_id);
   const [creators, accounts] = await Promise.all([
     prisma.creator.findMany({

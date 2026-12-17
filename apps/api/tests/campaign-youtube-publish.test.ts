@@ -175,6 +175,11 @@ describe("campaign YouTube auto-upload", () => {
       expect(youtubeTitle("Glow up this Diwali #diwali\nmore", "X")).toBe("Glow up this Diwali");
       expect(youtubeTitle("#only #tags", "Diwali drop")).toBe("Diwali drop");
       expect(youtubeTitle("a".repeat(150), "X")).toHaveLength(100);
+      // Never between the two halves of an emoji (a lone half is refused or shown broken).
+      const emoji = youtubeTitle("😀".repeat(60), "X");
+      expect(emoji.length).toBeLessThanOrEqual(100);
+      expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(emoji)).toBe(false);
+      expect(emoji.endsWith("…")).toBe(true);
       expect(youtubeDescription("Hi <b>", "reel")).toBe("Hi b\n\n#Shorts");
       expect(youtubeDescription("Hi #shorts", "reel")).toBe("Hi #shorts");
       expect(youtubeDescription("Hi", "post")).toBe("Hi");

@@ -3,6 +3,7 @@ import { mutate } from "swr";
 import { cache, SWRGlobalState } from "swr/_internal";
 import { clearSwrCache as clearHrSwrCache } from "../../../hr/src/lib/swr-cache";
 import { clearSwrCache as clearInternalSwrCache } from "../../../internal/src/lib/swr-cache";
+import { clearSwrCache as clearCreatorsSwrCache } from "../../../creators/src/lib/swr-cache";
 
 /**
  * P3 follow-up: on a shared browser, user B must never see user A's bell rows.
@@ -20,6 +21,7 @@ import { clearSwrCache as clearInternalSwrCache } from "../../../internal/src/li
 
 const HR_KEYS = ["/hr/notifications", "/hr/notifications/count", "/hr/reports/today"];
 const INTERNAL_KEYS = ["/admin/notifications", "/admin/notifications/count"];
+const CREATOR_KEYS = ["/creator/offers", "/creator/prices", "/creator/me"];
 
 async function seed(keys: string[]) {
   for (const k of keys) {
@@ -49,6 +51,14 @@ describe("clearSwrCache — no previous user's data survives a sign-in/out", () 
     void clearInternalSwrCache();
 
     for (const k of INTERNAL_KEYS) expect(cache.get(k)?.data).toBeUndefined();
+  });
+
+  it("creators: drops the previous creator's bookings, prices and profile (tracked links, codes, typical views)", async () => {
+    await seed(CREATOR_KEYS);
+
+    void clearCreatorsSwrCache();
+
+    for (const k of CREATOR_KEYS) expect(cache.get(k)?.data).toBeUndefined();
   });
 
   it("stamps a NEW mutation per key, so a request of the old user still in flight is discarded", async () => {

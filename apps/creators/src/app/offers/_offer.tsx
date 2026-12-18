@@ -23,11 +23,8 @@ export function OfferStatus({ o }: { o: Pick<CreatorOffer, "status" | "canAccept
   return <span className={`inline-flex items-center h-6 px-2 border-2 text-[11px] font-bold uppercase tracking-[0.08em] whitespace-nowrap ${s.cls}`}>{s.label}</span>;
 }
 
-export function rupees(paise: number | null | undefined): string {
-  if (paise == null) return "—";
-  const r = paise / 100;
-  return `₹${r.toLocaleString("en-IN", { maximumFractionDigits: r % 1 === 0 ? 0 : 2 })}`;
-}
+// Moved to lib/format (the Earnings page uses it too); re-exported so these pages keep importing it here.
+export { rupees } from "@/lib/format";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -50,4 +47,11 @@ export function fmtWindow(from: string | null, to: string | null, postAt?: strin
   return to && to !== from ? `${a} – ${fmtDate(`${to}T00:00:00`)}` : a;
 }
 
-export const PLATFORM: Record<string, string> = { instagram: "Instagram", facebook: "Facebook" };
+export const PLATFORM: Record<string, string> = { instagram: "Instagram", facebook: "Facebook", youtube: "YouTube" };
+
+/** What a link to a post on this platform looks like (placeholder of the "link to the post" fields). */
+export function postUrlPlaceholder(platform: string): string {
+  if (platform === "instagram") return "https://www.instagram.com/p/…";
+  if (platform === "youtube") return "https://www.youtube.com/…";
+  return "https://www.facebook.com/…";
+}

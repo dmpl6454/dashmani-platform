@@ -3,12 +3,17 @@ import { useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
-import { ChevronLeft, Download, ExternalLink, Mail } from "lucide-react";
+import { ChevronLeft, Copy, Download, ExternalLink, Mail } from "lucide-react";
 import { apiFetch, API_BASE } from "@/lib/api";
 import { usePageTitle } from "@/lib/hooks/use-page-title";
 import { CAMPAIGN_TYPE_LABELS, CAMPAIGN_TYPE_SHORT, postingWhen, type CampaignType } from "@dashmani/shared/src/validators/campaign";
+import { TRACKED_LINK_PLACEHOLDER, couponProblem, landingUrlProblem, postText } from "@dashmani/shared/src/campaign/links";
 import {
-  BTN_GHOST, BTN_GOLD, BTN_RED, CARD, INPUT, ITEM_STATUS, ErrorBar, PageHead, PlatformDot, StatusPill, fmtDate, fmtWhen, rupees,
+  copyText, errorText, measuredAfterText, mpFetch, type ItemLink, type ItemPostText, type StaffBookingTracking, type StaffItemStats,
+} from "@/lib/marketplace";
+import { CopyButton } from "@/components/marketplace-ui";
+import {
+  BTN_GHOST, BTN_GOLD, BTN_RED, CARD, INPUT, ITEM_STATUS, ErrorBar, PageHead, PlatformDot, StatusPill, compact, fmtDate, fmtWhen, rupees,
 } from "../_ds";
 
 type Item = {
@@ -18,6 +23,12 @@ type Item = {
   captionOverride: string | null; hashtagsOverride: string[]; superTextOverride: string | null; superTextStyleOverride: string | null;
   /** Creator pages ("creator_asset"): the creator accepts each post; payout is what we pay them. */
   targetType?: string; creatorPayoutPaise?: number | null; creatorRespondBy?: string | null; creatorDecidedAt?: string | null; creatorDeclineReason?: string | null;
+  /** This account's tracked link, its clicks and its code (null until it can be used). */
+  link?: ItemLink | null;
+  /** The post-results job's numbers for this post (staff also see why it couldn't measure). */
+  stats?: StaffItemStats | null;
+  /** What to post on this account: its caption with the tracking line. */
+  postText?: ItemPostText;
 };
 type ItemFiles = { itemId: string; custom: boolean; files: Array<{ mediaId: string; kind: string; role: string; status: string; url: string | null }> };
 type Booking = {
@@ -32,6 +43,10 @@ type Booking = {
   items: Item[];
   payments: Array<{ id: string; razorpayOrderId: string; razorpayPaymentId: string | null; amountPaise: number; refundedPaise: number; status: string; createdAt: string }>;
   events: Array<{ id: string; actorType: string; fromStatus: string | null; toStatus: string | null; note: string | null; createdAt: string }>;
+  /** The brand's landing link and campaign code (null when neither was set). */
+  tracking?: StaffBookingTracking | null;
+  /** The link staff turned off (and when), so it can be turned back on. */
+  linksTurnedOff?: { landingUrl: string; at: string | null } | null;
 };
 type MediaUrls = { media: Array<{ id: string; kind: string; role: string; renderStatus: string; preview: string; original: string }>; items: ItemFiles[] };
 
@@ -250,6 +265,8 @@ export default function CampaignBookingDetail() {
             </dl>
           </section>
 
+          <TrackingCard b={b} onSaved={(next) => mutate(next, { revalidate: false })} />
+
           <section className={`${CARD} p-5`}>
             <h2 className="text-[15px] font-semibold text-ds-text mb-3">Payments</h2>
             {b.payments.length === 0 && (
@@ -312,7 +329,10 @@ function ItemRow({ item: i, booking: b, files, bookingId, postable, autoPublish,
   const open = ["manual_pending", "queued", "failed", "awaiting_creator", "creator_declined"].includes(i.status);
   // Recording a link is for posts someone can actually make: not while it sits with the creator.
   // A creator page the creator never accepted can't be posted by staff (the API refuses it).
-  const postFormOpen = ["manual_pending", "failed"].includes(i.status) && !(isCreator && !i.creatorDecidedAt);
+  // A creator's page only after its creator accepted: a decline also has a decision time (and the
+  // reason), and "Mark failed" keeps both.
+  const creatorAccepted = !!i.creatorDecidedAt && !i.creatorDeclineReason;
+  const postFormOpen = ["manual_pending", "failed"].includes(i.status) && !(isCreator && !creatorAccepted);
   const queued = i.status === "queued";
   const live = i.status === "posted_manual" || i.status === "published";
   const ownCaption = i.captionOverride != null;
@@ -334,6 +354,8 @@ function ItemRow({ item: i, booking: b, files, bookingId, postable, autoPublish,
               {i.creatorDeclineReason ? ` · declined: ${i.creatorDeclineReason}` : ""}
             </div>
           )}
+          <ItemTracking link={i.link ?? null} failed={i.status === "failed"} />
+          {i.stats && <ItemStatsLine stats={i.stats} postedAt={i.postedAt} />}
         </div>
         <StatusPill status={i.status} map={ITEM_STATUS} />
         {i.permalink && (
@@ -398,6 +420,7 @@ function ItemRow({ item: i, booking: b, files, bookingId, postable, autoPublish,
       )}
       {postable && (
         <div className="mt-2 flex flex-wrap gap-3 text-[12px]">
+          {postFormOpen && !live && i.postText && <CopyPostText text={i.postText} />}
           {live && !editing && <button type="button" className="text-ds-t2 hover:text-ds-text" onClick={() => setEditing(true)}>Edit link</button>}
           {queued && (
             <>
@@ -449,5 +472,224 @@ function ItemRow({ item: i, booking: b, files, bookingId, postable, autoPublish,
         </div>
       )}
     </div>
+  );
+}
+
+// ── Tracked links and post numbers (creator marketplace F3) ─────────────────────────────────
+
+const LINK_LIVE_STATUSES = ["approved", "publishing", "completed", "partially_published"];
+
+/**
+ * The brand's landing link and campaign code, the clicks on every account's link, and (admins)
+ * changing them: PUT /admin/campaigns/:id/tracking. Clearing the link of an approved campaign
+ * turns every account's tracked link off, so it needs "Turn the links off" ticked.
+ */
+function TrackingCard({ b, onSaved }: { b: Booking; onSaved: (next: Booking) => void }) {
+  const t = b.tracking ?? null;
+  const off = b.linksTurnedOff ?? null;
+  const [editing, setEditing] = useState(false);
+  const [landing, setLanding] = useState("");
+  const [coupon, setCoupon] = useState("");
+  const [disable, setDisable] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const linksLive = LINK_LIVE_STATUSES.includes(b.status);
+  const clearing = !landing.trim() && !!t?.landingUrl;
+  const landingErr = landing.trim() ? landingUrlProblem(landing.trim()) : null;
+  const couponErr = coupon.trim() ? couponProblem(coupon.trim()) : null;
+
+  const start = (restore = false) => {
+    setLanding(restore && off ? off.landingUrl : t?.landingUrl ?? "");
+    setCoupon(t?.couponCode ?? "");
+    setDisable(false);
+    setErr("");
+    setEditing(true);
+  };
+
+  const save = async () => {
+    if (landingErr || couponErr) return;
+    if (clearing && linksLive && !disable) {
+      setErr("Clearing the link turns off every account's tracked link at once. Tick “Turn the links off” to do that.");
+      return;
+    }
+    const nextCoupon = coupon.trim() || null;
+    setBusy(true);
+    setErr("");
+    try {
+      const next = await mpFetch<Booking>(`/admin/campaigns/${b.id}/tracking`, {
+        method: "PUT",
+        body: JSON.stringify({
+          landingUrl: landing.trim() || null,
+          ...(nextCoupon !== (t?.couponCode ?? null) ? { couponCode: nextCoupon } : {}),
+          ...(clearing && linksLive ? { disableLinks: true } : {}),
+        }),
+      });
+      onSaved(next);
+      setEditing(false);
+    } catch (e) {
+      setErr(errorText(e, "That didn't save."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className={`${CARD} p-5`}>
+      <h2 className="text-[15px] font-semibold text-ds-text mb-3">Tracking</h2>
+      {!editing && (
+        <>
+          {off && (
+            <p className="mb-3 text-[13px] text-ds-t2">
+              Tracked links were turned off{off.at ? ` on ${fmtWhen(off.at)}` : ""}. They opened{" "}
+              <span className="break-all text-ds-text">{off.landingUrl}</span>.
+            </p>
+          )}
+          {!t ? (
+            !off && <p className="text-[13px] text-ds-t3">No link or code — the brand didn&apos;t add any.</p>
+          ) : (
+            <dl className="grid gap-2 text-[13px]">
+              <Kv
+                k="Link"
+                v={
+                  t.landingUrl ? (
+                    <span className="grid gap-1">
+                      <a href={t.landingUrl} target="_blank" rel="noopener noreferrer" className="text-ds-gold hover:underline break-all">{t.landingUrl}</a>
+                      {t.destinationHost && <span className="text-[12px] text-ds-t3">Opens {t.destinationHost}</span>}
+                    </span>
+                  ) : (
+                    <span className="text-ds-t3">{off ? "Turned off — code only" : "None — code only"}</span>
+                  )
+                }
+              />
+              <Kv k="Code" v={t.couponCode ? <span className="font-mono">{t.couponCode}</span> : <span className="text-ds-t3">None</span>} />
+              <Kv
+                k="Clicks"
+                v={
+                  t.totalClicks != null ? (
+                    <span className="tabular-nums">{t.totalClicks.toLocaleString("en-IN")} <span className="text-ds-t3 text-[12px]">on every account&apos;s link</span></span>
+                  ) : (
+                    <span className="text-ds-t3">— {t.landingUrl ? "no link people can open yet" : "no link to count"}</span>
+                  )
+                }
+              />
+            </dl>
+          )}
+          {t && (
+            <p className="mt-3 text-[12px] text-ds-t4">
+              Each account&apos;s own link and code are under it. Links can&apos;t be tapped in Instagram posts, YouTube Shorts or Facebook reels — there the caption carries the code, and the link can go in a story or the bio.
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {off && linksLive && (
+              <button type="button" className={BTN_GHOST} onClick={() => start(true)}>Turn the links back on</button>
+            )}
+            <button type="button" className={BTN_GHOST} onClick={() => start()}>{t ? "Change link or code" : "Add a link or code"}</button>
+          </div>
+        </>
+      )}
+      {editing && (
+        <div className="grid gap-3">
+          <label className="block">
+            <span className="block text-[12px] text-ds-t3 mb-1.5">Link people should visit</span>
+            <input className={INPUT} value={landing} maxLength={600} placeholder="https://brand.in/offer" aria-invalid={!!landingErr} onChange={(e) => setLanding(e.target.value)} />
+            {landingErr && <span role="alert" className="block mt-1 text-[11.5px] text-[#FB7185]">{landingErr}</span>}
+          </label>
+          <label className="block">
+            <span className="block text-[12px] text-ds-t3 mb-1.5">Campaign code</span>
+            <input className={INPUT} value={coupon} maxLength={40} placeholder="e.g. RIYA10" aria-invalid={!!couponErr} onChange={(e) => setCoupon(e.target.value)} />
+            {couponErr && <span role="alert" className="block mt-1 text-[11.5px] text-[#FB7185]">{couponErr}</span>}
+          </label>
+          <p className="text-[12px] text-ds-t3">
+            {linksLive
+              ? "Each account keeps its tracked link — it opens the new page. Creators who accepted are emailed when the site changes. Codes given to accounts at approval stay as they are."
+              : b.status === "paid_pending_review"
+                ? "The client can't change these while the campaign is in review — they write to us and the change is made here. Asking them for changes lets them edit these again."
+                : ["draft", "awaiting_payment", "changes_requested"].includes(b.status)
+                  ? "The client can still change these until the campaign goes to review."
+                  : "This campaign is closed: a change here reaches no post."}
+          </p>
+          {clearing && linksLive && (
+            <label className="flex items-start gap-2 text-[12.5px] text-ds-gold">
+              <input type="checkbox" className="mt-0.5 h-4 w-4 accent-[#E9BD62]" checked={disable} onChange={(e) => setDisable(e.target.checked)} />
+              <span>Turn the links off — every account&apos;s tracked link stops working at once.</span>
+            </label>
+          )}
+          {err && <ErrorBar message={err} onClose={() => setErr("")} />}
+          <div className="flex gap-2">
+            <button type="button" className={BTN_GOLD} disabled={busy || !!landingErr || !!couponErr} onClick={save}>{busy ? "Saving…" : "Save"}</button>
+            <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ItemTracking({ link, failed }: { link: ItemLink | null; failed: boolean }) {
+  if (!link || (!link.url && !link.coupon)) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
+      {link.url && (
+        <>
+          <span className="text-ds-t3">Tracked link</span>
+          {/* Text, not a link: a visit from here would count as a click on the brand's results. */}
+          <span className="font-mono text-ds-text truncate max-w-[240px] select-all" title={link.url}>{link.url}</span>
+          <CopyButton text={link.url} />
+          <span className="text-ds-t2 tabular-nums">{link.clicks == null ? "clicks —" : `${link.clicks.toLocaleString("en-IN")} click${link.clicks === 1 ? "" : "s"}`}</span>
+        </>
+      )}
+      {link.coupon && (
+        <span><span className="text-ds-t3">Code</span> <span className="font-mono text-ds-text">{link.coupon}</span></span>
+      )}
+      {link.url && !link.tappable && (
+        <span className="text-ds-t4">{link.coupon ? "not tappable in this post — the code is the proof" : "not tappable in this post — clicks come from a bio or story link"}</span>
+      )}
+      {/* A failed post can still be posted by hand: its link works once the post is recorded. */}
+      {failed && link.url && <span className="text-ds-t4">works once the post is recorded</span>}
+    </div>
+  );
+}
+
+function ItemStatsLine({ stats: s, postedAt }: { stats: StaffItemStats; postedAt: string | null }) {
+  const has = s.views != null || s.likes != null || s.comments != null;
+  const when = measuredAfterText(postedAt, s.measuredAt);
+  return (
+    <div className="mt-0.5 text-[12px] text-ds-t2">
+      {has ? (
+        <>Views {compact(s.views)} · likes {compact(s.likes)} · comments {compact(s.comments)}{when ? ` — ${when}` : ""}{s.final ? " · final" : ""}</>
+      ) : (
+        <span className="text-ds-t3">Post numbers not measured yet</span>
+      )}
+      {!s.final && s.nextFetchAt && <span className="text-ds-t4"> · next check {fmtWhen(s.nextFetchAt)}</span>}
+      {s.error && <span className="text-ds-t4"> · last try: {s.error}</span>}
+    </div>
+  );
+}
+
+function CopyPostText({ text }: { text: ItemPostText }) {
+  const [state, setState] = useState<"idle" | "ok" | "fail">("idle");
+  // Exactly what the publisher posts, built by the API with the shared rules (no repeated hashtags,
+  // whole tags within 2,200 characters, YouTube's rules); the local build is only a fallback.
+  const full = text.text ?? postText(text.caption, text.hashtags);
+  if (!full) return null;
+  // The API puts a placeholder where the tracked link goes until the link can be used.
+  const notReady = full.includes(TRACKED_LINK_PLACEHOLDER);
+  return (
+    <>
+    <button
+      type="button"
+      className="inline-flex items-center gap-1 text-ds-gold hover:underline"
+      title={full}
+      onClick={async () => {
+        const ok = await copyText(full);
+        setState(ok ? "ok" : "fail");
+        setTimeout(() => setState("idle"), 1600);
+      }}
+    >
+      <Copy className="h-3.5 w-3.5" />
+      <span aria-live="polite">{state === "ok" ? "Copied" : state === "fail" ? "Couldn't copy" : "Copy post text"}</span>
+    </button>
+    {notReady && <span className="text-ds-gold">The tracked link isn&apos;t ready yet — replace {TRACKED_LINK_PLACEHOLDER} before posting.</span>}
+    </>
   );
 }

@@ -5,13 +5,20 @@ import useSWR from "swr";
 import { ChevronLeft, Search } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { usePageTitle } from "@/lib/hooks/use-page-title";
-import { BTN_GOLD, CARD, INPUT, ErrorBar, PageHead, PlatformDot, compact } from "../_ds";
+import { formatLabelFor } from "@dashmani/shared/src/validators/campaign";
+import { languagesText } from "@dashmani/shared/src/campaign/languages";
+import { errorText, fmtInstantDay, saveTargetLanguages, type RateGridMarketplace } from "@/lib/marketplace";
+import { LanguageChips } from "@/components/marketplace-ui";
+import { BTN_GHOST, BTN_GOLD, CARD, INPUT, ErrorBar, PageHead, PlatformDot, compact } from "../_ds";
 
 // Rate card: our price per account per format. Each format has a Brand price (required to
 // offer the format at all), an Entertainment price (film / OTT / music campaigns; empty = not
 // offered for those), an Event price (launches, screenings, appearances; empty = not offered)
 // and, on reels, a song-audio add-on (empty = not offered). Only accounts
 // with at least one active price appear in the client catalogue.
+// Each row also shows the account's typical views (the median of its recent posts — staff see an
+// old figure with its date; brands see "—" once it is over 7 days old) and its content languages,
+// which staff set for many accounts at once ("Set languages" on the ticked rows).
 
 type Target = {
   targetType: "meta_asset" | "social_account";
@@ -24,7 +31,7 @@ type Target = {
   category: string | null;
   formats: string[];
   cards: Array<{ id: string; format: string; pricePaise: number; entertainmentPricePaise: number | null; eventPricePaise: number | null; audioAddonPaise: number | null; active: boolean }>;
-};
+} & RateGridMarketplace;
 
 const ALL_FORMATS = ["reel", "post", "carousel"] as const;
 type Field = "pricePaise" | "entertainmentPricePaise" | "eventPricePaise" | "audioAddonPaise";
@@ -46,18 +53,65 @@ export default function RateCardsPage() {
   const [q, setQ] = useState("");
   const [platform, setPlatform] = useState<"all" | "instagram" | "facebook" | "youtube" | "snapchat">("all");
   const [onlyPriced, setOnlyPriced] = useState(false);
+  const [notTagged, setNotTagged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
+  // Ticked rows (for "Set languages") and the languages to set on them.
+  const [ticked, setTicked] = useState<Set<string>>(() => new Set());
+  const [bulkLangs, setBulkLangs] = useState<string[]>([]);
+  const [langBusy, setLangBusy] = useState(false);
 
   const rows = useMemo(() => {
     const term = q.trim().toLowerCase().replace(/^@/, "");
     return (data ?? []).filter((t) =>
       (platform === "all" || t.platform === platform) &&
       (!onlyPriced || t.cards.length > 0) &&
+      (!notTagged || (t.languages ?? []).length === 0) &&
       (!term || t.name.toLowerCase().includes(term) || (t.username ?? "").toLowerCase().includes(term) || (t.category ?? "").toLowerCase().includes(term)),
     );
-  }, [data, q, platform, onlyPriced]);
+  }, [data, q, platform, onlyPriced, notTagged]);
+  const untagged = (data ?? []).filter((t) => (t.languages ?? []).length === 0).length;
+  const allShownTicked = rows.length > 0 && rows.every((t) => ticked.has(keyOf(t)));
+  const toggleTick = (t: Target) =>
+    setTicked((s) => {
+      const n = new Set(s);
+      if (n.has(keyOf(t))) n.delete(keyOf(t));
+      else n.add(keyOf(t));
+      return n;
+    });
+  const toggleAllShown = () =>
+    setTicked((s) => {
+      const n = new Set(s);
+      if (allShownTicked) rows.forEach((t) => n.delete(keyOf(t)));
+      else rows.forEach((t) => n.add(keyOf(t)));
+      return n;
+    });
+
+  const applyLanguages = async () => {
+    const byKey = new Map((data ?? []).map((t) => [keyOf(t), t]));
+    const targets = [...ticked].map((k) => byKey.get(k)).filter((t): t is Target => !!t).map((t) => ({ targetType: t.targetType, targetId: t.targetId }));
+    if (targets.length === 0) return;
+    if (targets.length > 500) return setErr("Set languages on at most 500 accounts at a time.");
+    setErr("");
+    setOk("");
+    setLangBusy(true);
+    try {
+      await saveTargetLanguages(targets, bulkLangs);
+      setOk(
+        bulkLangs.length
+          ? `Languages set to ${languagesText(bulkLangs)} on ${targets.length} account${targets.length === 1 ? "" : "s"}.`
+          : `Languages cleared on ${targets.length} account${targets.length === 1 ? "" : "s"}.`,
+      );
+      setTicked(new Set());
+      setBulkLangs([]);
+      await mutate();
+    } catch (e) {
+      setErr(errorText(e, "Couldn't set the languages."));
+    } finally {
+      setLangBusy(false);
+    }
+  };
 
   const priceOf = (t: Target, f: string, field: Field) => {
     const e = edits[keyOf(t)]?.prices[pk(f, field)];
@@ -154,7 +208,27 @@ export default function RateCardsPage() {
         <label className="inline-flex items-center gap-2 text-[12.5px] text-ds-t2 ml-1">
           <input type="checkbox" checked={onlyPriced} onChange={(e) => setOnlyPriced(e.target.checked)} /> Priced only
         </label>
+        <label className="inline-flex items-center gap-2 text-[12.5px] text-ds-t2 ml-1">
+          <input type="checkbox" checked={notTagged} onChange={(e) => setNotTagged(e.target.checked)} /> Not tagged{data ? <span className="tabular-nums text-ds-t4">({untagged})</span> : null}
+        </label>
       </div>
+
+      {ticked.size > 0 && (
+        <section className={`${CARD} p-4 mb-4`} aria-label="Set languages on the ticked accounts">
+          <div className="flex flex-wrap items-center gap-3 mb-2">
+            <span className="text-[13px] font-semibold text-ds-text">{ticked.size} account{ticked.size === 1 ? "" : "s"} ticked — set their languages</span>
+            <span className="flex-1" />
+            <button type="button" className="text-[12.5px] text-ds-t3 hover:text-ds-text" onClick={() => { setTicked(new Set()); setBulkLangs([]); }}>Clear ticks</button>
+          </div>
+          <LanguageChips value={bulkLangs} onChange={setBulkLangs} disabled={langBusy} idPrefix="bulk-lang" />
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button type="button" className={bulkLangs.length ? BTN_GOLD : BTN_GHOST} disabled={langBusy} onClick={applyLanguages}>
+              {langBusy ? "Saving…" : bulkLangs.length ? `Set ${languagesText(bulkLangs)}` : "Clear their languages"}
+            </button>
+            <span className="text-[12px] text-ds-t3">This replaces the languages on every ticked account. Brands can filter by language; the client app shows them only on accounts that have one.</span>
+          </div>
+        </section>
+      )}
 
       {error && <ErrorBar message="Couldn't load accounts." />}
       {err && <div className="mb-3"><ErrorBar message={err} onClose={() => setErr("")} /></div>}
@@ -162,11 +236,16 @@ export default function RateCardsPage() {
 
       <section className={`${CARD} overflow-hidden`}>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1420px] text-[13px]">
+          <table className="w-full min-w-[1760px] text-[13px]">
             <thead>
               <tr className="bg-ds-inset text-[10.5px] uppercase tracking-[.1em] text-ds-t3">
-                <th className="text-left font-semibold px-5 h-[46px]">Account</th>
+                <th className="pl-5 pr-1 w-[36px]">
+                  <input type="checkbox" className="h-4 w-4 accent-[#E9BD62]" checked={allShownTicked} disabled={rows.length === 0} onChange={toggleAllShown} aria-label="Tick every account shown" />
+                </th>
+                <th className="text-left font-semibold px-3 h-[46px]">Account</th>
                 <th className="text-right font-semibold px-3">Followers</th>
+                <th className="text-left font-semibold px-3 w-[170px]" title="The median views of the account's recent posts — an estimate, not a promise">Typical views</th>
+                <th className="text-left font-semibold px-3 w-[150px]">Languages</th>
                 <th className="text-left font-semibold px-3 w-[170px]">Category</th>
                 {ALL_FORMATS.map((f) => (
                   <th key={f} className="text-left font-semibold px-2">
@@ -179,11 +258,14 @@ export default function RateCardsPage() {
               </tr>
             </thead>
             <tbody>
-              {!data && !error && <tr><td colSpan={6} className="py-12 text-center text-ds-t3">Loading…</td></tr>}
-              {data && rows.length === 0 && <tr><td colSpan={6} className="py-12 text-center text-ds-t3">No accounts match.</td></tr>}
+              {!data && !error && <tr><td colSpan={9} className="py-12 text-center text-ds-t3">Loading…</td></tr>}
+              {data && rows.length === 0 && <tr><td colSpan={9} className="py-12 text-center text-ds-t3">No accounts match.</td></tr>}
               {rows.map((t) => (
                 <tr key={keyOf(t)} className={`border-t border-[#132430] ${edits[keyOf(t)] ? "bg-[rgba(233,189,98,.04)]" : ""}`}>
-                  <td className="px-5 py-2.5">
+                  <td className="pl-5 pr-1">
+                    <input type="checkbox" className="h-4 w-4 accent-[#E9BD62]" checked={ticked.has(keyOf(t))} onChange={() => toggleTick(t)} aria-label={`Tick ${t.name}`} />
+                  </td>
+                  <td className="px-3 py-2.5">
                     <div className="flex items-center gap-2 min-w-0">
                       <PlatformDot platform={t.platform} />
                       <span className="font-semibold text-ds-text truncate max-w-[260px]">{t.name}</span>
@@ -191,6 +273,10 @@ export default function RateCardsPage() {
                     {t.username && <div className="text-[11.5px] text-ds-t3 pl-[18px]">@{t.username}</div>}
                   </td>
                   <td className="px-3 text-right tabular-nums text-ds-t2">{compact(t.followers)}</td>
+                  <td className="px-3 py-2"><TypicalViewsCell t={t} /></td>
+                  <td className="px-3 py-2 text-[12.5px]">
+                    {(t.languages ?? []).length ? <span className="text-ds-t2">{languagesText(t.languages)}</span> : <span className="text-ds-t4">Not tagged</span>}
+                  </td>
                   <td className="px-3">
                     <input className={`${INPUT} h-9`} value={categoryOf(t)} maxLength={60} placeholder="e.g. Bollywood news" onChange={(e) => setCategory(t, e.target.value)} aria-label={`Category for ${t.name}`} />
                   </td>
@@ -230,6 +316,31 @@ export default function RateCardsPage() {
           <button type="button" className={BTN_GOLD} disabled={busy} onClick={save}>{busy ? "Saving…" : "Save prices"}</button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The account's typical views: overall, then per kind of post, with the date it was measured. */
+function TypicalViewsCell({ t }: { t: Target }) {
+  const s = t.stats ?? null;
+  const overall = t.typicalViews ?? s?.medianViews ?? null;
+  const formats = t.platform === "youtube" ? (["reel", "post"] as const) : (["reel", "post", "carousel"] as const);
+  const per = s
+    ? formats
+        .map((f) => (s.typicalViews?.[f] ? `${formatLabelFor(t.platform, f)} ${compact(s.typicalViews[f]!.views)}` : null))
+        .filter((x): x is string => !!x)
+    : [];
+  const asOf = s?.fetchedAt ?? t.statsFetchedAt ?? null;
+  return (
+    <div className="text-[12px] leading-snug">
+      <div className="tabular-nums font-semibold text-ds-text">{overall != null ? `~${compact(overall)}` : "—"}</div>
+      {per.length > 0 && <div className="text-ds-t3">{per.join(" · ")}</div>}
+      {asOf && (
+        <div className={s && !s.fresh ? "text-ds-gold" : "text-ds-t4"} title={s && !s.fresh ? "Over 7 days old: brands see “—” until it is measured again" : undefined}>
+          as of {fmtInstantDay(asOf)}{s && !s.fresh ? " · brands see —" : ""}
+        </div>
+      )}
+      {t.statsError && <div className="text-ds-t4 truncate max-w-[160px]" title={t.statsError}>Last try: {t.statsError}</div>}
     </div>
   );
 }

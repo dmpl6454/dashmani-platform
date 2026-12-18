@@ -138,16 +138,16 @@ router.get("/sales/clients/:id/statement", ...view, asyncHandler(async (req, res
 // (guarded status transitions, the live network-duplicate re-check before a page is turned on,
 // the emails to the creator) live in one place. Reading needs sales:view, deciding sales:manage.
 router.get("/sales/creators", ...view, asyncHandler(async (req, res) => success(res, await creatorReview.listCreators({ status: str(req.query.status), q: str(req.query.q) }))));
-router.get("/sales/creators/:id", ...view, asyncHandler(async (req, res) => success(res, await creatorReview.getCreatorDetail(req.params.id))));
-router.post("/sales/creators/:id/approve", ...manage, validate(creatorReviewSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "approve", staffId(req), req.body.note))));
-router.post("/sales/creators/:id/reject", ...manage, validate(creatorReviewNoteRequiredSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "reject", staffId(req), req.body.note))));
-router.post("/sales/creators/:id/suspend", ...manage, validate(creatorReviewNoteRequiredSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "suspend", staffId(req), req.body.note))));
-router.post("/sales/creators/:id/reinstate", ...manage, validate(creatorReviewSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "reinstate", staffId(req), req.body.note))));
+router.get("/sales/creators/:id", ...view, asyncHandler(async (req, res) => success(res, await creatorReview.getCreatorDetail(req.params.id, { fullTax: false }))));
+router.post("/sales/creators/:id/approve", ...manage, validate(creatorReviewSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "approve", staffId(req), req.body.note, { fullTax: false }))));
+router.post("/sales/creators/:id/reject", ...manage, validate(creatorReviewNoteRequiredSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "reject", staffId(req), req.body.note, { fullTax: false }))));
+router.post("/sales/creators/:id/suspend", ...manage, validate(creatorReviewNoteRequiredSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "suspend", staffId(req), req.body.note, { fullTax: false }))));
+router.post("/sales/creators/:id/reinstate", ...manage, validate(creatorReviewSchema), asyncHandler(async (req, res) => success(res, await creatorReview.reviewCreator(req.params.id, "reinstate", staffId(req), req.body.note, { fullTax: false }))));
 router.put("/sales/creators/:id/assets/:assetId", ...manage, validate(creatorAssetToggleSchema), asyncHandler(async (req, res) => success(res, await creatorReview.setAssetEnabled(req.params.id, req.params.assetId, req.body.enabled, staffId(req)))));
 // A page the creator added by link: mark it verified (X — we can't read X bios) or undo it.
 router.put("/sales/creators/:id/assets/:assetId/verified", ...manage, validate(creatorLinkVerifySchema), asyncHandler(async (req, res) => {
   await setLinkPageVerified(req.params.id, req.params.assetId, req.body.verified, staffId(req));
-  return success(res, await creatorReview.getCreatorDetail(req.params.id));
+  return success(res, await creatorReview.getCreatorDetail(req.params.id, { fullTax: false }));
 }));
 
 // ── Campaign bookings (client self-serve, reviewed in the staff portal) — read-only here ──

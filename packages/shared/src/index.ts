@@ -102,6 +102,9 @@ export type { SiteEnquiryInput } from "./validators/site-enquiry";
 export * from "./validators/campaign";
 export * as linkAnalytics from "./link-analytics/parse";
 export * as linkAnalyticsValidators from "./validators/link-analytics";
+// Creator marketplace growth (2026-12-14): the portals import ./campaign/* and this module BY PATH;
+// only the API uses the namespace.
+export * as marketplaceValidators from "./validators/marketplace";
 
 // Outreach (sales portal /outreach, 2026-12-02): the pure rules (classifier, message
 // personalisation, checks) and the request validators. The sales portal imports the files under

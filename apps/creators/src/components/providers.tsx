@@ -4,11 +4,12 @@ import { usePathname, useRouter } from "next/navigation";
 import { AuthContext } from "@/lib/auth";
 import { apiFetch, clearSession, isPrivatePath, PENDING_CONNECT_KEY, storeSession, TOKEN_KEYS } from "@/lib/api";
 import { safeNext } from "@/lib/safe-next";
+import { clearSwrCache } from "@/lib/swr-cache";
 import type { CreatorMe, CreatorSession } from "@/lib/types";
 import { AppShell } from "./app-shell";
 
 // Client-side auth guard. The app is a static export, so there is no server to check a session:
-// the signed-in pages (PRIVATE_ROUTES: /dashboard, /connect, /settings and anything under them)
+// the signed-in pages (PRIVATE_ROUTES in lib/api.ts, and anything under them)
 // render a placeholder until we have read localStorage, and a visitor without a session is sent
 // to /login?next=<where they were going>. Every other path — the public pages and unknown URLs,
 // so the 404 page can show — renders as is. The API is the real gate — every signed-in request
@@ -58,6 +59,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   const adoptSession = useCallback((session: CreatorSession) => {
+    // A new session must never read the previous creator's cached answers (shared browsers).
+    void clearSwrCache();
     storeSession(session);
     setCreator(session.creator);
     // replace, not push: Back from the dashboard must not land on the sign-in form again.
@@ -84,6 +87,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
       apiFetch("/creator/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken }) }).catch(() => {});
     }
     clearSession();
+    void clearSwrCache();
     setCreator(null);
     router.push("/login");
   }, [router]);

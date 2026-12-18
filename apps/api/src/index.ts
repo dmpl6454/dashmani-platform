@@ -13,6 +13,7 @@ import { runMetaTokenHealth } from "./cron/meta-token-health.cron";
 import { startPostingWatchCron } from "./cron/posting-watch.cron";
 import { startCampaignCrons } from "./cron/campaign.cron";
 import { startCreatorCrons } from "./cron/creator.cron";
+import { startMarketplaceCrons } from "./cron/marketplace.cron";
 import { startPipelineSelfCheck, startPipelineStatsLog } from "./services/pipeline";
 import { startPipelineDueCron } from "./cron/pipeline-due.cron";
 import { startPipelineEmailCron } from "./cron/pipeline-email.cron";
@@ -261,6 +262,12 @@ app.listen(PORT, () => {
 
   // Campaign booking: render worker (30 s, one file per tick, low priority) + retention (6 h).
   startCampaignCrons();
+
+  // Creator marketplace: tracked-link click counts (written every 30 s), post results of creator
+  // and YouTube posts (30 min, first +8 min), typical views of every bookable page (3 h, first
+  // +15 min). Bounded per run; MARKETPLACE_CRONS_ENABLED=0 stops the two measuring jobs (clicks are
+  // always written).
+  startMarketplaceCrons();
 
   // Low-disk alert (hourly, first +5 min): emails the admin inbox at most once a day when
   // free space drops below DISK_ALERT_FREE_GB / DISK_ALERT_FREE_PCT. Kill switch DISK_WATCH_ENABLED=0.

@@ -24,7 +24,7 @@ import {
   resetPostingWatchStateForTests,
   runPostingWatchTick,
 } from "../src/services/meta-oauth/posting-watch.service";
-import { alertId, istClock, whatsappTo } from "../src/services/meta-oauth/posting-alert";
+import { alertId, isSundayIST, istClock, resetAlertPeopleForTests, whatsappTo } from "../src/services/meta-oauth/posting-alert";
 import "./setup";
 
 const mockedFetch = vi.mocked(oauthGraphFetch);
@@ -49,6 +49,7 @@ function feed(): OauthGraphResult {
   };
 }
 
+const EXTRA = ["POSTING_ALERT_SKIP_EMAILS"];
 const ENV = {
   POSTING_ALERT_ENABLED: "1",
   WHATSAPP_ENABLED: "1",
@@ -73,6 +74,11 @@ describe("posting alert — pure helpers", () => {
     expect(alertId("u1", "c1", 2000)).not.toBe(a);
     expect(alertId("u2", "c1", 1000)).not.toBe(a);
   });
+  it("knows an IST Sunday", () => {
+    expect(isSundayIST(ist("00:10", "2026-10-04").getTime())).toBe(true); // Sun 00:10 IST = Sat in UTC
+    expect(isSundayIST(ist("23:59", "2026-10-03").getTime())).toBe(false);
+    expect(isSundayIST(ist("07:00", "2026-10-05").getTime())).toBe(false);
+  });
   it("prints IST clock time", () => {
     expect(istClock(ist("14:05").getTime())).toBe("2:05 PM");
     expect(istClock(ist("07:00").getTime())).toBe("7:00 AM");
@@ -86,7 +92,9 @@ describe("posting alert — through the posting-watch tick", () => {
 
   beforeEach(async () => {
     for (const k of Object.keys(ENV)) { saved[k] = process.env[k]; process.env[k] = (ENV as any)[k]; }
+    for (const k of EXTRA) { saved[k] = process.env[k]; delete process.env[k]; }
     resetPostingWatchStateForTests();
+    resetAlertPeopleForTests();
     invalidatePostingWatchCache();
     failFeed = false;
     lastPost = ist("10:00");
@@ -109,7 +117,7 @@ describe("posting alert — through the posting-watch tick", () => {
   });
 
   afterEach(() => {
-    for (const k of Object.keys(ENV)) { if (saved[k] == null) delete process.env[k]; else process.env[k] = saved[k]; }
+    for (const k of [...Object.keys(ENV), ...EXTRA]) { if (saved[k] == null) delete process.env[k]; else process.env[k] = saved[k]; }
   });
 
   const alerts = () => prisma.notification.findMany({ where: { metadata: { path: ["kind"], equals: "posting_alert" } }, orderBy: { userId: "asc" } });
@@ -204,4 +212,37 @@ describe("posting alert — through the posting-watch tick", () => {
     expect(mockedSend).not.toHaveBeenCalled();
     expect(await alerts()).toHaveLength(0);
   });
+  it("Sunday: nobody is alerted and no extra check is made", async () => {
+    const sun = (t: string) => ist(t, "2026-10-04");
+    lastPost = sun("10:00");
+    await tick(sun("10:30")); // learns the newest post
+    mockedFetch.mockClear();
+    await tick(sun("11:46"));
+    expect(mockedFetch).not.toHaveBeenCalled(); // only the dashboard's own 12:01 check runs
+    await tick(sun("12:01"));
+    await tick(sun("15:00"));
+    expect(mockedSend).not.toHaveBeenCalled();
+    expect(await alerts()).toHaveLength(0);
+  });
+
+  it("a channel whose every assignee is skipped gets no extra check and no alert", async () => {
+    process.env.POSTING_ALERT_SKIP_EMAILS = "pa-asha@zz.test,PA-RAVI@zz.test";
+    await tick(ist("10:30"));
+    mockedFetch.mockClear();
+    await tick(ist("11:46"));
+    expect(mockedFetch).not.toHaveBeenCalled(); // only the dashboard's own 12:01 check
+    await tick(ist("12:01"));
+    expect(mockedSend).not.toHaveBeenCalled();
+    expect(await alerts()).toHaveLength(0);
+  });
+
+  it("a skipped person is never alerted; the others still are", async () => {
+    process.env.POSTING_ALERT_SKIP_EMAILS = "nobody@zz.test, pa-asha@zz.test";
+    await tick(ist("10:30"));
+    await tick(ist("11:46"));
+    await tick(ist("13:00"));
+    expect(mockedSend).not.toHaveBeenCalled();
+    expect((await alerts()).map((r) => r.userId)).toEqual([ravi.id]);
+  });
 });
+

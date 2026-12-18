@@ -39,7 +39,7 @@ import { decryptToken, scrubSecrets } from "../../utils/token-crypto";
 import { recordApiUsage } from "../api-usage.service";
 import { createSingleFlightMemo } from "../../utils/single-flight-memo";
 import { warnThrottled } from "../../utils/throttled-warn";
-import { alertRules, postingAlertConfig, sendPostingAlerts } from "./posting-alert";
+import { alertPlan, alertRules, postingAlertConfig, sendPostingAlerts } from "./posting-alert";
 import {
   DEFAULT_RULES,
   asErrorKind,
@@ -773,19 +773,23 @@ async function tickInner(opts: TickOptions): Promise<TickResult> {
 
   // Who is due, most urgent first. Each Page is judged against its channel's newest post.
   const candidates: Array<{ key: string; due: Due; page: PageAsset; snap: FoldedSnapshot }> = [];
-  // WhatsApp alert (posting-alert.ts): one extra CONFIRMING check at its earlier deadline.
+  // WhatsApp alert (posting-alert.ts): one extra CONFIRMING check at each alert deadline the
+  // channel's assignees need (07:00 + gap, or a later start). None on Sunday or for skipped people.
   const alert = postingAlertConfig();
-  const aRules = alert.enabled && alert.gapMs < cfg.rules.gapMs ? alertRules(cfg.rules, alert.gapMs) : null;
+  const plan = alert.enabled ? await alertPlan(cfg.rules, nowMs, alert.gapMs) : null;
+  const aRules = plan ? alertRules(cfg.rules, alert.gapMs) : null;
   for (const ch of set.channels) {
     const snaps = ch.pages.map((p) => snapshotOf(set.watch.get(p.key)));
     const channelLast = groupLastPostAt(snaps);
+    const early = plan ? plan.rulesForChannel(ch.assignees) : [];
     ch.pages.forEach((page, i) => {
       if ((cooldownUntil.get(page.key) ?? 0) > nowMs) return;
       const eff = effectiveSnapshot(snaps[i], channelLast);
       let due = dueFor(eff, nowMs, cfg.rules, win);
-      if (!due && aRules) {
-        const early = dueFor(eff, nowMs, aRules, win);
-        if (early?.reason === "confirm") due = early;
+      for (const r of early) {
+        if (due) break;
+        const d = dueFor(eff, nowMs, r, windowAt(nowMs, r));
+        if (d?.reason === "confirm") due = d;
       }
       if (due) candidates.push({ key: page.key, due, page, snap: snaps[i] });
     });

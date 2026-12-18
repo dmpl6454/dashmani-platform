@@ -1,7 +1,7 @@
 // WhatsApp alert to the people assigned to a channel that has not posted for
 // POSTING_ALERT_GAP_MINUTES (default 105 = 1 h 45 min), inside the posting watch's
-// 07:00–23:00 IST window. Owner decisions 2026-12-16: only the assigned employees, ONE
-// message per gap (a new gap starts when the channel posts again, or at 07:00 the next day),
+// 07:00–23:00 IST window, Monday–Saturday, except the people on the skip list (see
+// "Who is alerted"). Owner decisions 2026-12-16: only the assigned employees, ONE message per gap (a new gap starts when the channel posts again, or at 07:00 the next day),
 // the dashboard keeps its own 2 h threshold.
 //
 // It rides on the posting watch: the same Meta reads decide it (no extra API besides one
@@ -43,6 +43,54 @@ export function alertRules(rules: WatchRules, gapMs = postingAlertConfig().gapMs
   return { ...rules, gapMs };
 }
 
+// ── Who is alerted (owner, 2026-12-18) ──────────────────────────────────────────
+// No alert on Sunday (IST). POSTING_ALERT_SKIP_EMAILS: people never alerted (comma-separated
+// emails, case-insensitive) — e.g. the Moviefied team, who post on their own schedule.
+
+export function isSundayIST(nowMs: number): boolean {
+  return new Date(nowMs + IST_OFFSET_MS).getUTCDay() === 0;
+}
+
+export interface AlertPlan {
+  /** The rules an alert to this person is judged by; null = never alert them. */
+  rulesFor(userId: string): WatchRules | null;
+  /** The rule sets a channel's alerts need (for the early confirming check); [] = none. */
+  rulesForChannel(assignees: ReadonlyArray<{ id: string }>): WatchRules[];
+}
+
+let skipMemo: { at: number; key: string; ids: Set<string> } | null = null;
+const SKIP_TTL_MS = 5 * MINUTE;
+
+async function skippedIds(nowMs: number): Promise<Set<string>> {
+  const key = process.env.POSTING_ALERT_SKIP_EMAILS ?? "";
+  if (skipMemo && skipMemo.key === key && nowMs >= skipMemo.at && nowMs - skipMemo.at < SKIP_TTL_MS) return skipMemo.ids;
+  const emails = [...new Set(key.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  const rows = emails.length
+    ? await prisma.user.findMany({ where: { OR: emails.map((e) => ({ email: { equals: e, mode: "insensitive" as const } })) }, select: { id: true } })
+    : [];
+  skipMemo = { at: nowMs, key, ids: new Set(rows.map((r) => r.id)) };
+  return skipMemo.ids;
+}
+
+/** null = no alerts at all right now (Sunday, or the skip list can't be read). */
+export async function alertPlan(watchRules: WatchRules, nowMs: number, gapMs = postingAlertConfig().gapMs): Promise<AlertPlan | null> {
+  if (isSundayIST(nowMs)) return null;
+  let skip: Set<string>;
+  try {
+    skip = await skippedIds(nowMs);
+  } catch (e) {
+    console.warn(`[posting-alert] skip list unreadable, no alerts this run: ${errText(e)}`);
+    return null;
+  }
+  const rules = alertRules(watchRules, gapMs);
+  const rulesFor = (userId: string) => (skip.has(userId) ? null : rules);
+  return { rulesFor, rulesForChannel: (assignees) => (assignees.some((a) => !skip.has(a.id)) ? [rules] : []) };
+}
+
+export function resetAlertPeopleForTests(): void {
+  skipMemo = null;
+}
+
 /** "98765 43210" → "919876543210"; "+91 98765 43210" stays; anything else → null (not sent). */
 export function whatsappTo(phone: string | null | undefined): string | null {
   const d = (phone ?? "").replace(/\D/g, "");
@@ -80,20 +128,28 @@ export interface DueAlert {
   silentSince: number;
 }
 
-/** Pure: who should be alerted now. Only CONFIRMED silence (never "verifying" or "can't check"). */
+/** Pure: who should be alerted now. Only CONFIRMED silence (never "verifying" or "can't check"),
+ *  each person judged by their own rules (plan.rulesFor: their day's start, or never). */
 export function alertsDue(
   channels: AlertChannel[],
   snapOf: (pageKey: string) => WatchSnapshot,
   nowMs: number,
-  rules: WatchRules,
+  plan: Pick<AlertPlan, "rulesFor">,
 ): DueAlert[] {
-  const win = windowAt(nowMs, rules);
-  if (!win.active) return [];
   const out: DueAlert[] = [];
   for (const ch of channels) {
-    const st = classifyChannel(ch.pageKeys.map(snapOf), nowMs, rules, win);
-    if (st.state !== "silent") continue;
+    const snaps = ch.pageKeys.map(snapOf);
+    const byRules = new Map<WatchRules, ReturnType<typeof classifyChannel>>();
     for (const a of ch.assignees) {
+      const rules = plan.rulesFor(a.id);
+      if (!rules) continue;
+      let st = byRules.get(rules);
+      if (!st) {
+        const win = windowAt(nowMs, rules);
+        st = win.active ? classifyChannel(snaps, nowMs, rules, win) : { state: "closed" };
+        byRules.set(rules, st);
+      }
+      if (st.state !== "silent") continue;
       out.push({ userId: a.id, userName: a.name, channelKey: ch.key, channelName: ch.name, silentSince: st.silentSince });
     }
   }
@@ -117,7 +173,9 @@ export async function sendPostingAlerts(
   const cfg = postingAlertConfig();
   if (!cfg.enabled) return res;
   try {
-    const due = alertsDue(channels, snapOf, nowMs, alertRules(watchRules, cfg.gapMs));
+    const plan = await alertPlan(watchRules, nowMs, cfg.gapMs);
+    if (!plan) return res;
+    const due = alertsDue(channels, snapOf, nowMs, plan);
     if (due.length === 0) return res;
 
     const ids = due.map((d) => alertId(d.userId, d.channelKey, d.silentSince));

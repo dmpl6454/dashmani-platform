@@ -1279,7 +1279,8 @@
 }
 .ds-colophon-row.fine {
   gap: 12px;
-  padding: 8px var(--gutter) 36px;
+  /* At least the Help button's room (--ds-help-clear), so Privacy and the email sit above it. */
+  padding: 8px var(--gutter) max(36px, var(--ds-help-clear, 36px));
   font-family: var(--font-jetbrains, "JetBrains Mono"), monospace;
   font-size: 11px;
   opacity: 0.55;

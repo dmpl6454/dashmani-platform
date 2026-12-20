@@ -41,7 +41,9 @@ export function PortalShell({ children, fitViewport = false }: PortalShellProps)
   return (
     <div className="min-h-screen flex bg-bg text-ink">
       <HrSidebar />
-      <main className="flex-1 min-w-0 flex flex-col overflow-hidden min-h-screen pt-14 lg:pt-0">
+      {/* Bottom padding = the Help button's room (--ds-help-clear), so a page's last card or button can
+          scroll clear of it. (The fixed-height Pipeline layout above lays out its own bottom edge.) */}
+      <main className="flex-1 min-w-0 flex flex-col overflow-hidden min-h-screen pt-14 lg:pt-0 pb-[var(--ds-help-clear,0px)]">
         {children}
       </main>
     </div>

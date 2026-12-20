@@ -203,7 +203,7 @@ export function ReplySheet({
         </button>
         <h2 className="min-w-0 flex-1 truncate text-[15px] font-bold">Replies</h2>
       </div>
-      <div ref={scroller} className="pl-scroll flex-1 min-w-0">
+      <div ref={scroller} className="pl-scroll pl-thread-scroll flex-1 min-w-0">
         {body}
       </div>
       {root && (

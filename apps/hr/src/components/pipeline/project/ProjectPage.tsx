@@ -383,7 +383,7 @@ export function ProjectPage({ id }: { id: string }) {
         <div className="flex-1 min-h-0 flex min-w-0">
           <div className="flex-1 min-w-0 min-h-0 flex flex-col">{thread}</div>
           {t ? (
-            <aside className="w-[400px] shrink-0 min-h-0 border-l border-rule bg-surface" aria-label="Replies">
+            <aside className="w-[400px] shrink-0 min-h-0 border-l border-rule bg-surface" aria-label="Replies" data-pl-edge-composer>
               {replies}
             </aside>
           ) : (
@@ -402,7 +402,7 @@ export function ProjectPage({ id }: { id: string }) {
                   </button>
                 ))}
               </div>
-              <div className="flex-1 min-h-0 pl-scroll">{sideTab === "details" ? side : <WorkPanel projectId={id} readOnly={readOnly} />}</div>
+              <div className="flex-1 min-h-0 pl-scroll pb-[var(--ds-help-clear,0px)]">{sideTab === "details" ? side : <WorkPanel projectId={id} readOnly={readOnly} />}</div>
             </aside>
           )}
         </div>

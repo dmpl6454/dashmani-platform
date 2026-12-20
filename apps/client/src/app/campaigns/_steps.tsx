@@ -633,8 +633,12 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
 
       </Card>
 
-      <div className="fixed bottom-0 left-0 right-0 lg:left-auto lg:right-6 lg:bottom-6 z-20 bg-surface border-t-2 lg:border-2 border-ink lg:rounded-2xl shadow-hard-ink px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-        {error && <div role="alert" className="basis-full order-first text-[12px] text-danger font-medium">{error}</div>}
+      {/* From lg the bar floats at the right, above the Help button (--ds-help-clear), which would
+          otherwise sit on "Continue". Below lg it is the full-width bar under the raised button. */}
+      <div className="fixed bottom-0 left-0 right-0 lg:left-auto lg:right-6 lg:bottom-[var(--ds-help-clear,1.5rem)] z-20 bg-surface border-t-2 lg:border-2 border-ink lg:rounded-2xl shadow-hard-ink px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+        {/* Below lg an error makes the bar taller than the raised Help button's offset: the line keeps
+            the button's width free at its right end (52 px, or ~96 px with its label from md). */}
+        {error && <div role="alert" className="basis-full order-first text-[12px] text-danger font-medium pr-16 md:pr-28 lg:pr-0">{error}</div>}
         <div className="min-w-0 flex-1">
           <div className="text-[12px] text-ink-3">{selected.length} account{selected.length === 1 ? "" : "s"} · {compact(reach)} followers</div>
           <div className="text-[17px] font-bold text-ink tabular-nums">{rupees(total)} <span className="text-[12px] font-medium text-ink-3">+ GST</span></div>

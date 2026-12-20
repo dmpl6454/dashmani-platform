@@ -191,7 +191,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <DsSidebar />
               <div className="flex flex-col flex-1 min-w-0 mt-14 h-[calc(100dvh-3.5rem)] lg:mt-0 lg:h-[100dvh] overflow-y-auto">
                 <DsTopNav onOpenSearch={() => setCmdOpen(true)} />
-                <main className="flex-1 px-4 sm:px-6 pb-6 overflow-x-hidden">
+                {/* Bottom padding = the Help button's room (--ds-help-clear), so the last card can scroll clear of it. */}
+                <main className="flex-1 px-4 sm:px-6 pb-[var(--ds-help-clear,1.5rem)] overflow-x-hidden">
                   {children}
                 </main>
               </div>

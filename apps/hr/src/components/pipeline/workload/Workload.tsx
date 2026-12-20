@@ -57,7 +57,7 @@ export function Workload() {
     <div className="flex flex-col min-h-0 flex-1 min-w-0">
       <PipelineHeader title="Workload" left={back} />
       <div className="pl-scroll flex-1 min-h-0">
-        <div className="max-w-3xl mx-auto px-4 py-4">
+        <div className="max-w-3xl mx-auto px-4 pt-4 pb-[max(1rem,var(--ds-help-clear,1rem))]">
           <p className="mb-3 text-[13px] text-ink-3">
             What each person has open in the Pipeline, busiest first. Leave is approved leave only.
           </p>

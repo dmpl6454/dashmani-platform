@@ -476,7 +476,7 @@ export function Board({ newPrefill, onPrefillDone }: { newPrefill?: NewProjectPr
           ) : (
             <PhaseTabs phases={phases} counts={counts} active={currentPhase} onPick={setActivePhase} />
           )}
-          <div className="pl-scroll flex-1 px-3 py-3">
+          <div className="pl-scroll flex-1 px-3 pt-3 pb-[max(0.75rem,var(--ds-help-clear,0.75rem))]">
             {ph && (
               <>
                 <CardList

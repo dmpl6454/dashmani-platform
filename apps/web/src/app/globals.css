@@ -178,6 +178,19 @@ input[type="date"].input { color-scheme: dark; }
 }
 .channel::-webkit-scrollbar { width: 6px; }
 .channel::-webkit-scrollbar-thumb { background: var(--accent); }
+/* The floating Help button (packages/shared WhatsAppSupport) sits above this screen's own bottom bars:
+   the footer ticker (44px), or on a phone the footer + tab bar (139px), and the edge hint (33px) above
+   them. --ds-wa-bottom places the button; --ds-help-clear (set by the button) is the room it takes. */
+:root:has(.shell) { --ds-wa-bottom: 88px; --ds-shell-bottom: 44px; }
+@media (max-width: 699px) { :root:has(.shell) { --ds-wa-bottom: 184px; --ds-shell-bottom: 139px; } }
+/* At 344px and below the footer's portal links wrap to a second row (+27px; measured with the shipped
+   Manrope): the bars and the hint move up with it. */
+@media (max-width: 344px) { :root:has(.shell) { --ds-wa-bottom: 211px; --ds-shell-bottom: 166px; } }
+/* Each channel ends with that room spare above the bars, so its last line scrolls clear of the button. */
+/* flex: none — most channels are also .pad flex columns, where an empty item would shrink to nothing.
+   grid-column: 1 — CH 07 (.contact) is an auto-fit grid: an auto-placed spare would fill the empty third
+   track on wide screens and split the page into three columns. In column 1 it starts a row of its own. */
+.channel::after { content: ""; display: block; flex: none; grid-column: 1; height: calc(var(--ds-help-clear, 0px) - var(--ds-shell-bottom, 0px)); }
 .pad { padding: clamp(20px, 4vw, 56px); display: flex; flex-direction: column; }
 .head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 20px; }
 .stack-12 { display: flex; flex-direction: column; gap: 12px; }
@@ -574,7 +587,8 @@ input[type="date"].input { color-scheme: dark; }
 
 /* Report a problem (/report-bug, 2026-12-03). body is overflow:hidden for the channel surf,
    so this page scrolls inside its own box. */
-.rb-page { height: 100dvh; overflow-y: auto; background: var(--bg); padding: 48px 16px 120px; }
+/* Bottom padding: at least the Help button's room (--ds-help-clear), so the form's last line clears it. */
+.rb-page { height: 100dvh; overflow-y: auto; background: var(--bg); padding: 48px 16px max(120px, var(--ds-help-clear, 120px)); }
 .rb-wrap { max-width: 640px; margin: 0 auto; }
 .rb-back { color: var(--text-2); font-size: 14px; }
 .rb-h1 { font-size: clamp(36px, 7vw, 56px); font-weight: 800; letter-spacing: -0.03em; line-height: 1; margin: 20px 0 14px; }

@@ -56,7 +56,8 @@ export default function CampaignsPage() {
               style={i < rows.length - 1 ? { borderBottom: "1px solid rgba(255,255,255,0.10)" } : undefined}
             >
               <div className="min-w-0 flex-1">
-                <div className="text-[14px] font-semibold text-ink truncate">{r.name}</div>
+                {/* Two lines on a phone (the row stacks there), one line beside the figures from sm; full name on hover. */}
+                <div className="text-[14px] font-semibold text-ink line-clamp-2 [overflow-wrap:anywhere] sm:line-clamp-none sm:truncate" title={r.name}>{r.name}</div>
                 <div className="text-[12px] text-ink-3 truncate">
                   {r.brand} · {r.postTiming === "now" ? "Post now" : postingWhen(r) ?? "dates not set"}
                 </div>

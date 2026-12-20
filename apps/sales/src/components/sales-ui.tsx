@@ -205,7 +205,8 @@ export function PageHead({ kicker, title, children }: { kicker: string; title: R
 export function Confirm({ title, body, confirmLabel = "Confirm", onConfirm, onClose, danger }: { title: string; body?: ReactNode; confirmLabel?: string; onConfirm: () => void | Promise<void>; onClose: () => void; danger?: boolean }) {
   const [busy, setBusy] = useState(false);
   return (
-    <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={onClose}>
+    // z-[46]: dialogs sit above the floating Help button (z-45), below toasts (z-50).
+    <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={onClose}>
       <div className="card p-6 max-w-md w-full" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <h3 className="font-extrabold text-lg mb-2">{title}</h3>
         {body && <div className="text-sm text-ink-3 mb-5">{body}</div>}

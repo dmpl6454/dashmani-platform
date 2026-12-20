@@ -235,7 +235,7 @@ function TaxChoice({ message, onChoose, onClose }: { message: string; onChoose: 
   const [busy, setBusy] = useState<null | "recompute" | "keep">(null);
   const go = async (r: "recompute" | "keep") => { setBusy(r); try { await onChoose(r); } finally { setBusy(null); } };
   return (
-    <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={busy ? undefined : onClose}>
+    <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={busy ? undefined : onClose}>
       <div className="card p-6 max-w-md w-full" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="tax-choice-title">
         <h3 id="tax-choice-title" className="font-extrabold text-lg mb-2">The GST on this draft is out of date</h3>
         <p className="text-sm text-ink-3 mb-5">{message}</p>
@@ -267,7 +267,7 @@ function ApplyReceipt({ receipts, balancePaise, onApply, onClose }: { receipts: 
   const r = receipts.find((x) => x.id === pid);
   const over = !!r && (amount > r.amountPaise || tds > r.tdsPaise || amount + tds > balancePaise);
   return (
-    <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={busy ? undefined : onClose}>
+    <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={busy ? undefined : onClose}>
       <div className="card p-6 max-w-md w-full" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="apply-receipt-title">
         <h3 id="apply-receipt-title" className="font-extrabold text-lg mb-2">Apply a receipt</h3>
         <p className="text-sm text-ink-3 mb-4">Money already recorded for this client but not yet on an invoice. Balance due here: <Money paise={balancePaise} />.</p>

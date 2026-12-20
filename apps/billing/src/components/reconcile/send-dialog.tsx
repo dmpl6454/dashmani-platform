@@ -22,7 +22,7 @@ export function SendDialog({ rows, company, asOf, from, onClose, onSent, initial
   };
   return (
     <ModalPortal>
-      <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={onClose}>
+      <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={onClose}>
         <div className="card p-5 w-full max-w-lg grid grid-cols-[minmax(0,1fr)] gap-3" role="dialog" aria-modal="true" aria-label="Send statements" onClick={(e) => e.stopPropagation()}>
           <h3 className="font-extrabold text-lg">Send to {list.length}</h3>
           <ul className="text-sm max-h-64 overflow-y-auto divide-y divide-rule">

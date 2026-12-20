@@ -64,7 +64,7 @@ function NewClientDialog({ onClose, onCreated }: { onClose: () => void; onCreate
 
   return (
     <ModalPortal>
-      <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4 overflow-y-auto">
+      <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4 overflow-y-auto">
         <form onSubmit={create} className="card p-4 sm:p-6 w-full max-w-3xl my-auto grid grid-cols-[minmax(0,1fr)] gap-4 text-sm" role="dialog" aria-modal="true" aria-labelledby="new-client-title">
           <div className="flex items-start justify-between gap-3">
             <div>

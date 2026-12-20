@@ -14,6 +14,7 @@ import { apiFetch, API_BASE } from "@/lib/api";
 import { QuickAnnounceModal } from "@/components/top-nav";
 // Deep import on purpose (see top-nav.tsx): the barrel would pull zod into every page.
 import { bellListView, pipelineNotificationUrl, salesNotificationUrl } from "@dashmani/shared/src/pipeline/bell";
+import { useRoomAboveHelp } from "@dashmani/shared/src/support/help-room";
 
 function initials(name?: string | null) {
   const parts = (name || "").trim().split(/\s+/).filter(Boolean);
@@ -45,6 +46,8 @@ export function DsTopNav({ onOpenSearch }: { onOpenSearch?: () => void }) {
   // Remembers WHICH url failed, so a later, different picture is still tried.
   const [avatarFailed, setAvatarFailed] = useState<string | null>(null);
   const bellRef = useRef<HTMLDivElement>(null);
+  const bellPanelRef = useRef<HTMLDivElement>(null);
+  const bellRoom = useRoomAboveHelp(bellPanelRef, bellOpen, selectedNotif?.id ?? null);
   const userRef = useRef<HTMLDivElement>(null);
 
   // Client-only values (avoid SSR/hydration mismatch).
@@ -170,14 +173,17 @@ export function DsTopNav({ onOpenSearch }: { onOpenSearch?: () => void }) {
             )}
           </button>
 
+          {/* The header is sticky (its own stacking layer, under the floating Help button), so the panel
+              keeps clear of the button by height: useRoomAboveHelp ends its list 8 px above the button
+              whenever the two overlap (on a phone, where the panel spans the screen). */}
           {bellOpen && (
-            <div className={`fixed inset-x-4 top-[128px] sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 z-50 sm:w-80 ${panel}`}>
+            <div ref={bellPanelRef} className={`fixed inset-x-4 top-[128px] sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 z-50 sm:w-80 ${panel}`}>
               {selectedNotif ? (
                 <>
                   <div className="px-4 py-3 border-b border-ds-line">
                     <button onClick={() => setSelectedNotif(null)} className="text-xs font-medium text-ds-t3 hover:text-ds-text">‹ Back</button>
                   </div>
-                  <div className="p-4 space-y-3 max-h-96 overflow-y-auto">
+                  <div data-help-room className="p-4 space-y-3 max-h-96 overflow-y-auto" style={bellRoom != null ? { maxHeight: Math.min(384, bellRoom) } : undefined}>
                     <p className="text-sm font-semibold text-ds-text leading-snug">{selectedNotif.title}</p>
                     <p className="text-xs text-ds-t3">{new Date(selectedNotif.createdAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</p>
                     <p className="text-sm text-ds-t2 leading-relaxed whitespace-pre-wrap">{selectedNotif.message}</p>
@@ -218,7 +224,7 @@ export function DsTopNav({ onOpenSearch }: { onOpenSearch?: () => void }) {
                       </button>
                     )}
                   </div>
-                  <div className="max-h-96 overflow-y-auto divide-y divide-ds-grid">
+                  <div data-help-room className="max-h-96 overflow-y-auto divide-y divide-ds-grid" style={bellRoom != null ? { maxHeight: Math.min(384, bellRoom) } : undefined}>
                     {notifView.loading ? (
                       <div role="status">
                         <span className="sr-only">Loading notifications…</span>

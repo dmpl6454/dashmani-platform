@@ -1,5 +1,6 @@
 "use client";
 import { useState, useRef, useEffect } from "react";
+import { useRoomAboveHelp } from "@dashmani/shared/src/support/help-room";
 import { useRouter } from "next/navigation";
 import { useSWRConfig } from "swr";
 import { Bell, BellOff, CheckCheck } from "lucide-react";
@@ -14,7 +15,10 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [selectedNotif, setSelectedNotif] = useState<any>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [rightOffset, setRightOffset] = useState(0);
+  // Measured again when the panel moves sideways (rightOffset is set after it opens) or its view changes.
+  const room = useRoomAboveHelp(panelRef, open, `${selectedNotif?.id ?? ""}|${rightOffset}`);
   const router = useRouter();
   const { mutate: globalMutate } = useSWRConfig();
   const { data: countData, mutate: mutateCount } = useNotificationCount();
@@ -142,8 +146,12 @@ export function NotificationBell() {
         )}
       </button>
 
+      {/* Its headers are sticky or animated (their own stacking layers, under the floating Help
+          button), so the panel keeps clear of the button by height: useRoomAboveHelp ends its list
+          8 px above the button whenever the two overlap. */}
       {open && (
         <div
+          ref={panelRef}
           style={{ right: rightOffset }}
           className="absolute top-full mt-2 z-50 w-80 max-w-[calc(100vw-1.5rem)] bg-white rounded-2xl shadow-[0_8px_32px_rgba(0,0,0,0.12)] border border-[#E8E0D0] overflow-hidden"
         >
@@ -161,7 +169,7 @@ export function NotificationBell() {
                   Back
                 </button>
               </div>
-              <div className="p-4 space-y-3 max-h-[420px] overflow-y-auto">
+              <div data-help-room className="p-4 space-y-3 max-h-[420px] overflow-y-auto" style={room != null ? { maxHeight: Math.min(420, room) } : undefined}>
                 <p className="text-sm font-semibold text-[#1A1A1A] leading-snug">{selectedNotif.title}</p>
                 <p className="text-xs text-[#B0B0B0]">
                   {new Date(selectedNotif.createdAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
@@ -198,7 +206,7 @@ export function NotificationBell() {
                 )}
               </div>
 
-              <div className="max-h-[400px] overflow-y-auto divide-y divide-[#E8E0D0]">
+              <div data-help-room className="max-h-[400px] overflow-y-auto divide-y divide-[#E8E0D0]" style={room != null ? { maxHeight: Math.min(400, room) } : undefined}>
                 {view.loading ? (
                   /* ── Loading: skeleton, never a false "No notifications yet" ── */
                   <div role="status" className="divide-y divide-[#E8E0D0]">

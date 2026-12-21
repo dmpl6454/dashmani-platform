@@ -6,7 +6,7 @@ import { todayIST } from "@dashmani/shared/src/utils/date";
 import { useAuth } from "@/lib/auth";
 import { InfoForm } from "../_steps";
 import { StepNav } from "../_step-nav";
-import { mutateJson, type Campaign } from "@/lib/campaign";
+import { mutateJson, useCampaignOptions, type Campaign } from "@/lib/campaign";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -24,6 +24,8 @@ export default function NewCampaignPage() {
   // The draft once it exists: when the link or code then fails to save, pressing Continue again
   // updates this draft instead of creating a second one.
   const created = useRef<Campaign | null>(null);
+  // Whether tracked links are on: while they are off, the form offers only the coupon code.
+  const { data: options } = useCampaignOptions();
 
   return (
     <>
@@ -34,6 +36,7 @@ export default function NewCampaignPage() {
           // Remount once the session is read, so the prefill lands in the fields.
           key={user?.id ?? "anon"}
           initial={real ? { brand: company.slice(0, 200), name: `${company} — ${monthLabel}`.slice(0, 200) } : undefined}
+          linksAvailable={options?.linksAvailable}
           submitLabel="Continue"
           onSubmit={async (values) => {
             const c = created.current

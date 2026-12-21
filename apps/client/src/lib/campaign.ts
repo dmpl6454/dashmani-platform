@@ -350,6 +350,16 @@ export function useCatalogue(enabled: boolean) {
   return useSWR<CatalogueEntry[]>(enabled ? "/client/campaigns/catalogue" : null, unwrap, { revalidateOnFocus: false, dedupingInterval: 60_000 });
 }
 
+/** What step 1 of a new campaign needs before any draft exists (a campaign carries the same on itself). */
+export interface CampaignOptions {
+  /** false while tracked links are switched off on our side: only a coupon code can be set. */
+  linksAvailable: boolean;
+}
+
+export function useCampaignOptions() {
+  return useSWR<CampaignOptions>("/client/campaign-options", unwrap, { revalidateOnFocus: false });
+}
+
 export function useResults(id: string | null, enabled: boolean) {
   return useSWR<CampaignResults>(id && enabled ? `/client/campaigns/${id}/results` : null, unwrap, { revalidateOnFocus: true, refreshInterval: 120_000 });
 }

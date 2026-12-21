@@ -354,6 +354,25 @@ describe("marketplace tracked links and post results", () => {
       expect(staff.body.error.code).toBe("LINKS_OFF");
     });
 
+    it("tells the new-campaign step whether tracked links are on, before any draft exists", async () => {
+      // Without it the Start a campaign form offered the link field while links were off, and a
+      // typed link was refused.
+      const on = await asClient().get("/client/campaign-options");
+      expect(on.status).toBe(200);
+      expect(on.body.data).toEqual({ linksAvailable: true });
+      expect(on.headers["cache-control"]).toContain("no-store");
+      vi.stubEnv("NODE_ENV", "production");
+      expect((await asClient().get("/client/campaign-options")).body.data).toEqual({ linksAvailable: false });
+      vi.stubEnv("TRACKED_LINK_BASE_URL", "https://go.brandlinks.test");
+      expect((await asClient().get("/client/campaign-options")).body.data).toEqual({ linksAvailable: true });
+      // Only for a signed-in client.
+      expect((await request(app).get("/v1/client/campaign-options")).status).toBe(401);
+      expect((await asAdmin().get("/client/campaign-options")).status).toBe(403);
+      // Kept out of /client/campaigns/<id>: the portal's /campaigns/<id> page reads that path, and a
+      // hand-typed /campaigns/options must stay "Campaign not found", not this answer.
+      expect((await asClient().get("/client/campaigns/options")).status).toBe(404);
+    });
+
     it("locks the link and codes while staff review the campaign, and opens them again when changes are asked", async () => {
       // What staff approve must be what goes live: a change during review would reach the posts unseen.
       const b = await makeBooking({ status: "paid_pending_review", items: [{ targetId: igAssetId, platform: "instagram" }], tracking: { landingUrl: LANDING, couponCode: "DIWALI10" } });

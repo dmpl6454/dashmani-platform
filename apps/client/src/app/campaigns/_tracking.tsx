@@ -79,7 +79,11 @@ export function TrackingInputs({ idPrefix, link, coupon, onLink, onCoupon, linkE
   return (
     <div className={hideLink ? "grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,220px)]"}>
       {hideLink ? (
-        <p className="text-[12.5px] text-ink-3">{LINKS_OFF_TEXT}</p>
+        <div>
+          <p role="status" className="text-[12.5px] text-ink-3">{LINKS_OFF_TEXT}</p>
+          {/* A link that was refused just before the field gave way: its error stays readable. */}
+          {linkError && <div className="mt-1 text-[12px] text-danger font-medium" role="alert">{linkError}</div>}
+        </div>
       ) : (
       <Field label="Link people should visit (optional)" htmlFor={`${idPrefix}-link`} error={linkError} hint={linksOff ? "Tracked links are switched off for now — this link stays saved." : LINK_HINT}>
         <input
@@ -222,6 +226,11 @@ function TrackingForm({ campaign: c, onCancel, onSaved, onStale }: {
 }) {
   const [link, setLink] = useState(c.tracking?.landingUrl ?? "");
   const [coupon, setCoupon] = useState(c.tracking?.couponCode ?? "");
+  // While links are off the server keeps only the saved link (or none): an unsaved edit made
+  // before links were switched off goes back to it, instead of sitting locked in the field.
+  useEffect(() => {
+    if (c.linksAvailable === false) setLink(c.tracking?.landingUrl ?? "");
+  }, [c.linksAvailable, c.tracking?.landingUrl]);
   const [fieldErr, setFieldErr] = useState<{ field: "link" | "coupon"; msg: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -270,7 +279,11 @@ function TrackingForm({ campaign: c, onCancel, onSaved, onStale }: {
         couponHint="Each post says “Use code …”. You can give an account its own code under Your posts."
         linksOff={c.linksAvailable === false}
       />
-      <p className="text-[12px] text-ink-3">You can change both until the campaign goes to our team for review. Leave both empty for no link and no code.</p>
+      <p className="text-[12px] text-ink-3">
+        {c.linksAvailable === false
+          ? "You can change the code until the campaign goes to our team for review. Leave it empty for no code."
+          : "You can change both until the campaign goes to our team for review. Leave both empty for no link and no code."}
+      </p>
       {error && <ErrorBanner>{error}</ErrorBanner>}
       <div className="flex justify-end gap-2">
         <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>

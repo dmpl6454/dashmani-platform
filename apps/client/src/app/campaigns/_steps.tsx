@@ -80,7 +80,10 @@ export function InfoForm({ initial, initialTracking, linksAvailable, submitLabel
   initial?: Partial<Pick<Campaign, "name" | "brand" | "objective" | "launchFrom" | "launchTo" | "campaignType" | "postTiming" | "postAt">>;
   /** The campaign's saved link + coupon code (none on a new campaign). */
   initialTracking?: CampaignTracking | null;
-  /** false while tracked links are switched off on our side (the campaign says so); unknown for a new campaign. */
+  /**
+   * false while tracked links are switched off on our side: said by the campaign, or for a new
+   * campaign by GET /client/campaign-options. Undefined until known (the link field shows).
+   */
   linksAvailable?: boolean;
   submitLabel: string;
   /** Save the details (create or update); resolves to the saved campaign. */
@@ -108,6 +111,14 @@ export function InfoForm({ initial, initialTracking, linksAvailable, submitLabel
   const [hm, setHm] = useState(initial?.postAt ? istHm(initial.postAt) : "18:00");
   const [link, setLink] = useState(initialTracking?.landingUrl ?? "");
   const [coupon, setCoupon] = useState(initialTracking?.couponCode ?? "");
+  // While links are off the server keeps only the saved link (or none), so the field holds exactly
+  // that. A new campaign learns whether links are on only after the page loads: a link typed before
+  // the answer "off" could never be saved and would sit locked in the field, so it gives way to the
+  // note saying links aren't available. The same when links are switched off mid-edit: an unsaved
+  // change goes back to the saved link, which is what stays.
+  useEffect(() => {
+    if (linksAvailable === false) setLink(initialTracking?.landingUrl ?? "");
+  }, [linksAvailable, initialTracking?.landingUrl]);
   // The details as this form last saved them. When only the link or code then failed to save,
   // pressing the button again saves just those — never a second campaign, never the details twice.
   const lastSaved = useRef<{ key: string; campaign: Campaign } | null>(null);
@@ -140,11 +151,14 @@ export function InfoForm({ initial, initialTracking, linksAvailable, submitLabel
   const couponText = coupon.trim() && !couponProblem(coupon) ? coupon.trim() : "…";
 
   const fail = (f: { field: InfoField; msg: string } | null, msg: string) => {
-    setFieldErr(f);
     // A message that belongs to a field is shown (and announced) on that field only; the banner
     // is for errors with no field, so nothing is read twice or left behind once the field is fixed.
-    setError(f ? null : msg);
-    if (f) document.getElementById(f.field)?.focus();
+    // A field no longer on the page can't show it (the link field gives way to a note once links
+    // turn out to be off, even while a save is on its way): then the banner does.
+    const el = f ? document.getElementById(f.field) : null;
+    setFieldErr(el ? f : null);
+    setError(el ? null : msg);
+    el?.focus();
   };
   /** The error under one field, cleared as soon as that field is edited. */
   const errFor = (f: InfoField) => (fieldErr?.field === f ? fieldErr.msg : null);
@@ -245,7 +259,8 @@ export function InfoForm({ initial, initialTracking, linksAvailable, submitLabel
               linksOff={linksAvailable === false}
             />
             <p className="text-[12px] text-ink-3">
-              {!link.trim() && coupon.trim() ? `${COUPON_ONLY_TEXT} ` : ""}You can change both until the campaign goes to our team for review.
+              {!link.trim() && coupon.trim() ? `${COUPON_ONLY_TEXT} ` : ""}
+              {linksAvailable === false ? "You can change the code" : "You can change both"} until the campaign goes to our team for review.
             </p>
           </fieldset>
           <fieldset>

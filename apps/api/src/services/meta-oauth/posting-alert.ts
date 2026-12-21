@@ -77,8 +77,10 @@ export function alertRules(rules: WatchRules, gapMs = postingAlertConfig().gapMs
 }
 
 // ── Who is alerted (owner, 2026-12-18) ──────────────────────────────────────────
-// No alert on Sunday (IST). POSTING_ALERT_SKIP_EMAILS: people never alerted (comma-separated
-// emails, case-insensitive) — e.g. the Moviefied team, who post on their own schedule.
+// No alert on Sunday (IST). Never alerted: everyone in a team named in POSTING_ALERT_SKIP_TEAMS
+// (org chart, comma-separated, case-insensitive; default "Moviefied" — they post on their own
+// schedule; set it to "" for none), plus anyone in POSTING_ALERT_SKIP_EMAILS. A team member is
+// anyone with the team as primary team or in team_memberships.
 
 export function isSundayIST(nowMs: number): boolean {
   return new Date(nowMs + IST_OFFSET_MS).getUTCDay() === 0;
@@ -94,13 +96,25 @@ export interface AlertPlan {
 let skipMemo: { at: number; key: string; ids: Set<string> } | null = null;
 const SKIP_TTL_MS = 5 * MINUTE;
 
+const csvLower = (v: string) => [...new Set(v.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean))];
+
 async function skippedIds(nowMs: number): Promise<Set<string>> {
-  const key = process.env.POSTING_ALERT_SKIP_EMAILS ?? "";
+  const emailsRaw = process.env.POSTING_ALERT_SKIP_EMAILS ?? "";
+  const teamsRaw = process.env.POSTING_ALERT_SKIP_TEAMS ?? "Moviefied";
+  const key = `${emailsRaw}|${teamsRaw}`;
   if (skipMemo && skipMemo.key === key && nowMs >= skipMemo.at && nowMs - skipMemo.at < SKIP_TTL_MS) return skipMemo.ids;
-  const emails = [...new Set(key.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean))];
-  const rows = emails.length
-    ? await prisma.user.findMany({ where: { OR: emails.map((e) => ({ email: { equals: e, mode: "insensitive" as const } })) }, select: { id: true } })
+  const emails = csvLower(emailsRaw);
+  const teams = csvLower(teamsRaw);
+  const insensitive = (v: string) => ({ equals: v, mode: "insensitive" as const });
+  const units = teams.length
+    ? await prisma.orgUnit.findMany({ where: { OR: teams.map((t) => ({ name: insensitive(t) })) }, select: { id: true } })
     : [];
+  const unitIds = units.map((u) => u.id);
+  const or = [
+    ...emails.map((e) => ({ email: insensitive(e) })),
+    ...(unitIds.length ? [{ orgUnitId: { in: unitIds } }, { teamMemberships: { some: { orgUnitId: { in: unitIds } } } }] : []),
+  ];
+  const rows = or.length ? await prisma.user.findMany({ where: { OR: or }, select: { id: true } }) : [];
   skipMemo = { at: nowMs, key, ids: new Set(rows.map((r) => r.id)) };
   return skipMemo.ids;
 }

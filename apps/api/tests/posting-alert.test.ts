@@ -49,7 +49,7 @@ function feed(): OauthGraphResult {
   };
 }
 
-const EXTRA = ["POSTING_ALERT_SKIP_EMAILS", "POSTING_ALERT_WHATSAPP_EVERY_DAYS"];
+const EXTRA = ["POSTING_ALERT_SKIP_EMAILS", "POSTING_ALERT_SKIP_TEAMS", "POSTING_ALERT_WHATSAPP_EVERY_DAYS"];
 const ENV = {
   POSTING_ALERT_ENABLED: "1",
   WHATSAPP_ENABLED: "1",
@@ -266,6 +266,30 @@ describe("posting alert — through the posting-watch tick", () => {
     await tick(ist("12:01"));
     expect(mockedSend).not.toHaveBeenCalled();
     expect(await alerts()).toHaveLength(0);
+  });
+
+  it("the Moviefied team (org chart, by default) is never alerted; others still are", async () => {
+    const team = await prisma.orgUnit.create({ data: { name: "moviefied", type: "TEAM" } }); // case-insensitive
+    await prisma.teamMembership.create({ data: { userId: asha.id, orgUnitId: team.id } });
+    await tick(ist("10:30"));
+    await tick(ist("11:46"));
+    expect(mockedSend).not.toHaveBeenCalled();
+    expect((await alerts()).map((r) => r.userId)).toEqual([ravi.id]);
+
+    // Primary team counts too, and the list is re-read (memo reset here; 5 min in prod).
+    await prisma.user.update({ where: { id: ravi.id }, data: { orgUnitId: team.id } });
+    resetAlertPeopleForTests();
+    lastPost = ist("12:30");
+    await tick(ist("12:31"));
+    await tick(ist("14:16"));
+    expect((await alerts()).map((r) => r.userId)).toEqual([ravi.id]); // no new row for either
+
+    // POSTING_ALERT_SKIP_TEAMS="" turns the team rule off.
+    process.env.POSTING_ALERT_SKIP_TEAMS = "";
+    lastPost = ist("15:00");
+    await tick(ist("15:01"));
+    await tick(ist("16:46"));
+    expect(mockedSend).toHaveBeenCalledTimes(1);
   });
 
   it("a skipped person is never alerted; the others still are", async () => {

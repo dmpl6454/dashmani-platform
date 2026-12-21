@@ -869,7 +869,9 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
 
       </Card>
 
-      <div ref={barRef} className="fixed bottom-0 left-0 right-0 lg:left-auto lg:right-6 lg:bottom-6 z-20 bg-surface border-t-2 lg:border-2 border-ink lg:rounded-2xl shadow-hard-ink px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+      {/* From lg the bar floats at the right, 48 px up: the channel keys' hint (.edge-hint, fixed at the
+          bottom right from 1024 px with a mouse, ~34 px tall) would otherwise cover its bottom edge. */}
+      <div ref={barRef} className="fixed bottom-0 left-0 right-0 lg:left-auto lg:right-6 lg:bottom-12 z-20 bg-surface border-t-2 lg:border-2 border-ink lg:rounded-2xl shadow-hard-ink px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
         {error && <div role="alert" className="basis-full order-first text-[12px] text-danger font-medium">{error}</div>}
         <div className="min-w-0 flex-1">
           <div className="text-[12px] text-ink-3">{selected.length} account{selected.length === 1 ? "" : "s"} · {compact(reach)} followers</div>

@@ -844,7 +844,9 @@ function ConfirmRecord({
   const paidTo = body.mode === "other" ? "Other (not through the details on file)" : desk.payoutAccount?.hint ?? "—";
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onCancel(); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="record-title" className={`${CARD} w-full max-w-[520px] p-5`}>
+      {/* Capped at the screen and scrolls inside: on a short screen (a phone held sideways) the
+          buttons at the end of a long summary stayed below the edge, out of reach. */}
+      <div role="dialog" aria-modal="true" aria-labelledby="record-title" className={`${CARD} w-full max-w-[520px] max-h-[calc(100dvh-2rem)] overflow-y-auto p-5`}>
         <h2 id="record-title" className="text-[16px] font-semibold text-ds-text">{moneyMoves ? "Record this payment?" : "Record these posts as not paid?"}</h2>
         <dl className="mt-3 grid gap-1.5 text-[13px]">
           <SumKv k="Creator" v={`${desk.creator.name} (${desk.creator.email})`} />
@@ -1078,7 +1080,7 @@ function VoidDialog({ record, onCancel, onVoided }: { record: PayoutRecord; onCa
   };
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onCancel(); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="void-title" className={`${CARD} w-full max-w-[480px] p-5`}>
+      <div role="dialog" aria-modal="true" aria-labelledby="void-title" className={`${CARD} w-full max-w-[480px] max-h-[calc(100dvh-2rem)] overflow-y-auto p-5`}>
         <h2 id="void-title" className="text-[16px] font-semibold text-ds-text">Void {record.code}?</h2>
         <p className="mt-1.5 text-[13px] text-ds-t2">
           The record stays, marked as cancelled, and its {record.posts} post{record.posts === 1 ? " becomes" : "s become"} payable again. Only void a record that was made by mistake — money already sent isn&apos;t reversed.

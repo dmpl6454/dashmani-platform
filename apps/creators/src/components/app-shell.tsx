@@ -64,7 +64,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 export function SiteFooter() {
   return (
     <footer className="border-t-2 border-border">
-      <div className="mx-auto max-w-6xl px-4 sm:px-6 py-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-ink-3">
+      {/* Bottom padding = the Help button's room (--ds-help-clear): the links and the email sit above it. */}
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 pt-5 pb-[var(--ds-help-clear,1.25rem)] flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-ink-3">
         <span>© {new Date().getFullYear()} Digital Sukoon</span>
         <Link href="/terms" className="hover:text-white">Creator terms</Link>
         <Link href="/privacy" className="hover:text-white">Privacy</Link>

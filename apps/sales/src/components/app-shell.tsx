@@ -150,7 +150,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <main className="flex-1 w-full mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-10 min-w-0">{children}</main>
       )}
       {!fit && <footer className="border-t-2 border-border">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 py-5 text-[13px] text-ink-3">© {new Date().getFullYear()} Digital Sukoon · internal</div>
+        {/* Bottom padding = the Help button's room (--ds-help-clear), so the line sits above it. */}
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 pt-5 pb-[var(--ds-help-clear,1.25rem)] text-[13px] text-ink-3">© {new Date().getFullYear()} Digital Sukoon · internal</div>
       </footer>}
     </div>
   );

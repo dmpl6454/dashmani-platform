@@ -88,7 +88,8 @@ export function PageHead({ title, sub, right }: { title: string; sub?: ReactNode
     <section className="pt-[30px] pb-[22px] flex flex-wrap items-end gap-4">
       {/* basis: on a phone the buttons wrap below the title instead of squeezing it to "Creator …". */}
       <div className="min-w-0 flex-1 basis-[16rem]">
-        <h1 className="text-[30px] sm:text-[34px] font-bold tracking-[-.03em] text-ds-text leading-tight truncate">{title}</h1>
+        {/* Wraps instead of cutting: a long campaign or creator name must stay readable on a phone. */}
+        <h1 className="text-[30px] sm:text-[34px] font-bold tracking-[-.03em] text-ds-text leading-tight [overflow-wrap:anywhere]">{title}</h1>
         {sub && <p className="mt-1.5 text-[13.5px] text-ds-t2">{sub}</p>}
       </div>
       {right}

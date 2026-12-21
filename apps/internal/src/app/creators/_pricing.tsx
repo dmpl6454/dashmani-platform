@@ -3,6 +3,7 @@ import { useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { useCreatorPricing, type CreatorPricedPage } from "@/lib/hooks/use-creators";
 import { creatorClientPricePaise } from "@dashmani/shared/src/validators/creator";
+import { formatLabelFor } from "@dashmani/shared/src/validators/campaign";
 import { BTN_GOLD, CARD, INPUT, ErrorBar, Pill, compact, fmtWhen, rupees } from "../campaigns/_ds";
 
 // Creator page prices (owner decision 2026-11-04): the CREATOR sets their own price per format on
@@ -14,7 +15,8 @@ import { BTN_GOLD, CARD, INPUT, ErrorBar, Pill, compact, fmtWhen, rupees } from 
 // Inputs are kept as typed text until Save (no reformatting under the cursor).
 
 type Field = "marginBps" | "entertainmentMarginBps" | "audioAddonPaise";
-const FORMAT_LABEL: Record<string, string> = { reel: "Reel", post: "Post", carousel: "Carousel" };
+/** What kind of page it is, by the platform the API reports (a creator page can be any of the four). */
+const PLATFORM_LABEL: Record<CreatorPricedPage["platform"], string> = { facebook: "Facebook Page", instagram: "Instagram", youtube: "YouTube", x: "X" };
 
 const pctText = (bps: number | null) => (bps == null ? "" : String(bps / 100));
 const rupeeText = (p: number | null) => (p == null ? "" : String(p / 100));
@@ -27,6 +29,7 @@ function parsePct(raw: string): number | null | undefined {
 }
 
 function PageCard({ page, creatorId, onSaved }: { page: CreatorPricedPage; creatorId: string; onSaved: (pages: CreatorPricedPage[]) => void }) {
+  const formatName = (format: string) => formatLabelFor(page.platform, format);
   const [vals, setVals] = useState(() =>
     Object.fromEntries(page.formats.map((f) => [f.format, {
       marginBps: pctText(f.marginBps),
@@ -52,14 +55,14 @@ function PageCard({ page, creatorId, onSaved }: { page: CreatorPricedPage; creat
       const v = vals[f.format];
       const m = parsePct(v.marginBps);
       const em = parsePct(v.entertainmentMarginBps);
-      if (m === undefined || em === undefined) return setErr(`Check the ${FORMAT_LABEL[f.format]} margin — a percentage from 0 to 1000.`);
+      if (m === undefined || em === undefined) return setErr(`Check the ${formatName(f.format)} margin — a percentage from 0 to 1000.`);
       let audio: number | null = null;
       if (f.format === "reel" && v.audioAddonPaise.trim() !== "") {
         const r = Number(v.audioAddonPaise.replace(/[,₹\s]/g, ""));
-        if (!Number.isFinite(r) || r < 1) return setErr("Check the reel song add-on.");
+        if (!Number.isFinite(r) || r < 1) return setErr(`Check the ${formatName(f.format)} song add-on.`);
         audio = Math.round(r * 100);
       }
-      if (m == null && (em != null || audio != null)) return setErr(`Set the ${FORMAT_LABEL[f.format]} brand margin first — it's what lists the format.`);
+      if (m == null && (em != null || audio != null)) return setErr(`Set the ${formatName(f.format)} brand margin first — it's what lists the format.`);
       const touched = m != null || f.marginBps != null || f.entertainmentMarginBps != null || f.audioAddonPaise != null || v.active !== f.active;
       if (!touched) continue;
       cards.push({
@@ -92,7 +95,7 @@ function PageCard({ page, creatorId, onSaved }: { page: CreatorPricedPage; creat
     <div id={`price-${page.assetId}`} className="px-5 py-4 border-t border-[#132430] scroll-mt-20">
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <span className="font-semibold text-ds-text">{page.name}</span>
-        <span className="text-[12px] text-ds-t3">{page.username ? `@${page.username} · ` : ""}{page.platform === "instagram" ? "Instagram" : "Facebook Page"} · {compact(page.followers)} followers</span>
+        <span className="text-[12px] text-ds-t3">{page.username ? `@${page.username} · ` : ""}{PLATFORM_LABEL[page.platform] ?? page.platform} · {compact(page.followers)} followers</span>
         <span className="flex-1" />
         {page.listed ? (
           <Pill label="Listed to clients" color="#00D7A0" />
@@ -110,7 +113,7 @@ function PageCard({ page, creatorId, onSaved }: { page: CreatorPricedPage; creat
               <th className="py-1.5 pr-3 font-semibold">Client pays</th>
               <th className="py-1.5 pr-3 font-semibold" title="Empty = not offered for film / OTT / music campaigns">Ent. margin %</th>
               <th className="py-1.5 pr-3 font-semibold">Client pays (ent.)</th>
-              <th className="py-1.5 pr-3 font-semibold" title="Reels only, a fixed charge on top — paid to the creator in full, no margin. Empty = no song.">Song add-on ₹ (to creator)</th>
+              <th className="py-1.5 pr-3 font-semibold" title={`${formatName("reel")} row only — a fixed charge on top, paid to the creator in full, no margin. Empty = no song.`}>Song add-on ₹ (to creator)</th>
               <th className="py-1.5 pr-3 font-semibold">On</th>
             </tr>
           </thead>
@@ -119,7 +122,7 @@ function PageCard({ page, creatorId, onSaved }: { page: CreatorPricedPage; creat
               const v = vals[f.format];
               return (
                 <tr key={f.format} className="align-middle">
-                  <td className="py-1.5 pr-3 text-ds-t2">{FORMAT_LABEL[f.format] ?? f.format}</td>
+                  <td className="py-1.5 pr-3 text-ds-t2">{formatName(f.format)}</td>
                   <td className="py-1.5 pr-3 tabular-nums">
                     {f.creatorPricePaise != null ? (
                       <span title={f.creatorUpdatedAt ? `Set by the creator ${fmtWhen(f.creatorUpdatedAt)}` : undefined}>{rupees(f.creatorPricePaise)}</span>
@@ -128,22 +131,22 @@ function PageCard({ page, creatorId, onSaved }: { page: CreatorPricedPage; creat
                     )}
                   </td>
                   <td className="py-1.5 pr-3 w-[110px]">
-                    <input inputMode="decimal" className={`${INPUT} h-9`} value={v.marginBps} placeholder="—" aria-label={`${FORMAT_LABEL[f.format]} brand margin percent`} onChange={(e) => set(f.format, { marginBps: e.target.value })} />
+                    <input inputMode="decimal" className={`${INPUT} h-9`} value={v.marginBps} placeholder="—" aria-label={`${formatName(f.format)} brand margin percent`} onChange={(e) => set(f.format, { marginBps: e.target.value })} />
                   </td>
                   <td className="py-1.5 pr-3 tabular-nums text-ds-text">{preview(f.creatorPricePaise, v.marginBps)}</td>
                   <td className="py-1.5 pr-3 w-[110px]">
-                    <input inputMode="decimal" className={`${INPUT} h-9`} value={v.entertainmentMarginBps} placeholder="—" aria-label={`${FORMAT_LABEL[f.format]} entertainment margin percent`} onChange={(e) => set(f.format, { entertainmentMarginBps: e.target.value })} />
+                    <input inputMode="decimal" className={`${INPUT} h-9`} value={v.entertainmentMarginBps} placeholder="—" aria-label={`${formatName(f.format)} entertainment margin percent`} onChange={(e) => set(f.format, { entertainmentMarginBps: e.target.value })} />
                   </td>
                   <td className="py-1.5 pr-3 tabular-nums text-ds-text">{preview(f.creatorPricePaise, v.entertainmentMarginBps)}</td>
                   <td className="py-1.5 pr-3 w-[120px]">
                     {f.format === "reel" ? (
-                      <input inputMode="decimal" className={`${INPUT} h-9`} value={v.audioAddonPaise} placeholder="—" aria-label="Reel song add-on" onChange={(e) => set(f.format, { audioAddonPaise: e.target.value })} />
+                      <input inputMode="decimal" className={`${INPUT} h-9`} value={v.audioAddonPaise} placeholder="—" aria-label={`${formatName(f.format)} song add-on`} onChange={(e) => set(f.format, { audioAddonPaise: e.target.value })} />
                     ) : (
                       <span className="text-ds-t4">—</span>
                     )}
                   </td>
                   <td className="py-1.5 pr-3">
-                    <input type="checkbox" className="h-4 w-4 accent-[#E9BD62]" checked={v.active} onChange={(e) => set(f.format, { active: e.target.checked })} aria-label={`${FORMAT_LABEL[f.format]} listed`} />
+                    <input type="checkbox" className="h-4 w-4 accent-[#E9BD62]" checked={v.active} onChange={(e) => set(f.format, { active: e.target.checked })} aria-label={`${formatName(f.format)} listed`} />
                   </td>
                 </tr>
               );
@@ -177,7 +180,7 @@ export function CreatorPricing({ creatorId, creatorApproved }: { creatorId: stri
         <h2 className="text-[15px] font-semibold text-ds-text">Prices</h2>
         <p className="mt-1 text-[12.5px] text-ds-t3">
           The creator sets their own price per format — that is their payout, paid by hand after the post is live. You add our margin as a percentage on top
-          (the reel song add-on carries no margin: it is added to the creator&apos;s payout in full);
+          (the song add-on on a reel — a Short on YouTube — carries no margin: it is added to the creator&apos;s payout in full);
           the client pays the creator&apos;s price + margin (rounded up to the rupee, + GST). A format is listed {creatorApproved ? "" : "once the creator is approved, "}when the page is on,
           the creator has set a price and you have set a brand margin. If the creator changes their price, the client price for new bookings follows;
           posts already booked keep the price and payout they were booked at. The creator never sees the margin or the client price.

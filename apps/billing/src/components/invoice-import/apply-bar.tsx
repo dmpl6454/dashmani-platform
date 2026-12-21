@@ -64,6 +64,7 @@ export function ApplyBar({ imp, onChanged, refresh, notify }: { imp: ImportView;
   const seriesLine = (s?.byRegistration ?? []).filter((r) => r.live).map((r) => `${r.label.split(" (")[0]} at ${r.nextAfter}`).join(" and ");
 
   return (
+    <>
     <div className="sticky bottom-0 bg-bg border-t-2 border-border p-3 flex flex-wrap gap-2 items-center mt-4 z-10">
       {admin ? (
         <>
@@ -82,12 +83,15 @@ export function ApplyBar({ imp, onChanged, refresh, notify }: { imp: ImportView;
       <button type="button" className="btn btn-ghost" onClick={recheck}>Check again</button>
       <button type="button" className="btn btn-ghost" onClick={report}>Download check report</button>
       <button type="button" className="btn btn-ghost" onClick={() => setModal("discard")}>Discard this upload</button>
+    </div>
+    {/* Outside the sticky bar: inside it (a stacking context at z-10) the dialogs and the toast were
+        drawn under the floating Help button (z-45), which hid the end of every toast. */}
       {modal === "apply" && s && (
         <Confirm title={`Import ${int(ready)} invoices into ${companyName(imp.companyKey).replace(/ Private Limited$/, "")}?`} confirmLabel="Import" onClose={() => setModal(null)} onConfirm={apply}
           body={<p>They will be issued with their Swipe numbers, dates and amounts; {int(s.toImport.receipts)} receipts will be recorded and {int(s.clientGroups.filter((g) => g.decision.action === "create").length)} clients created. No emails are sent. {s.outcomes.error ? `${int(s.outcomes.error)} invoices with errors are left out. ` : ""}{seriesLine ? `The series continue: ${seriesLine}. ` : ""}You can undo the whole import while no payment or credit note is recorded against these invoices.</p>} />
       )}
       {modal === "discard" && <Confirm danger title="Discard this upload?" confirmLabel="Discard" body="Nothing was imported from it; you can upload the file again." onClose={() => setModal(null)} onConfirm={discard} />}
       {toast && <Toast message={toast.message} tone={toast.tone} onDone={() => setToast(null)} />}
-    </div>
+    </>
   );
 }

@@ -127,7 +127,7 @@ export function ProjectListView({ view }: { view: PipelineListView }) {
           </Link>
         }
       />
-      <div className="pl-scroll flex-1 px-3 sm:px-5 py-4 max-w-3xl w-full mx-auto">{body}</div>
+      <div className="pl-scroll flex-1 px-3 sm:px-5 pt-4 pb-[max(1rem,var(--ds-help-clear,1rem))] max-w-3xl w-full mx-auto">{body}</div>
     </div>
   );
 }

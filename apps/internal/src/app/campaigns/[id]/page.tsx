@@ -344,7 +344,7 @@ function ItemRow({ item: i, booking: b, files, bookingId, postable, autoPublish,
       <div className="flex flex-wrap items-center gap-2.5">
         <PlatformDot platform={i.platform} />
         <div className="min-w-0 flex-1">
-          <div className="text-[13.5px] font-semibold text-ds-text truncate">{i.accountName}{i.accountHandle && <span className="text-ds-t3 font-normal"> @{i.accountHandle}</span>}</div>
+          <div className="text-[13.5px] font-semibold text-ds-text line-clamp-2 [overflow-wrap:anywhere]" title={i.accountName}>{i.accountName}{i.accountHandle && <span className="text-ds-t3 font-normal"> @{i.accountHandle}</span>}</div>
           <div className="text-[12px] text-ds-t3">{i.platform} · {i.format} · {rupees(i.pricePaise)}{i.audioAddonPaise > 0 ? ` (incl. ${rupees(i.audioAddonPaise)} audio)` : ""}{i.postedAt ? ` · posted ${fmtWhen(i.postedAt)}` : ""}</div>
           {isCreator && (
             <div className="text-[12px] text-[#7DD3FC]">

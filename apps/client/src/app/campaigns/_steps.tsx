@@ -370,14 +370,17 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
   const [picked, setPicked] = useState<Set<string>>(() => new Set(campaign.items.map((i) => i.rateCardId)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The floating Help button (layout: fixed, 64 px up) covered the middle of Continue once the
-  // bottom bar grew a line (expected views): while this step is shown, it sits 12 px above the bar.
+  // The floating Help button (client portal: 64 px up) covered the middle of Continue once the
+  // bottom bar grew a line (expected views): while this step is shown it sits 12 px above the bar,
+  // wherever the bar's top is (an error line makes the bar taller). The height goes on <html> as
+  // --ds-wa-bottom, so --ds-help-clear, the room the shell keeps at the end of the page, follows it.
   const barRef = useRef<HTMLDivElement>(null);
-  const [helpLift, setHelpLift] = useState<number | null>(null);
   useEffect(() => {
     const bar = barRef.current;
     if (!bar) return;
-    const measure = () => setHelpLift(Math.max(0, Math.round(window.innerHeight - bar.getBoundingClientRect().top + 12)));
+    const root = document.documentElement;
+    const measure = () =>
+      root.style.setProperty("--ds-wa-bottom", `${Math.max(0, Math.round(window.innerHeight - bar.getBoundingClientRect().top + 12))}px`);
     measure();
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     ro?.observe(bar);
@@ -385,6 +388,7 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
     return () => {
       ro?.disconnect();
       window.removeEventListener("resize", measure);
+      root.style.removeProperty("--ds-wa-bottom");
     };
   }, []);
 
@@ -662,8 +666,9 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
   return (
     // grid-cols-1 = minmax(0, 1fr): a bare `grid` sizes its one column to the widest content, so a
     // long account name (truncate = nowrap) pushed the card — and the price — off a phone screen.
-    // pb-32 keeps the last row clear of the bottom bar, which grew a line (expected views).
-    <div className="grid grid-cols-1 gap-4 pb-32">
+    // No bottom padding of its own: the shell keeps --ds-help-clear at the end of the page, and
+    // while this step is shown that room follows the bottom bar (the Help button sits above it).
+    <div className="grid grid-cols-1 gap-4">
       <Card
         title="Choose accounts"
         sub={<span className="hidden sm:inline">{`Accounts on our network that carry a ${fmt}. Prices are per account, for ${CAMPAIGN_TYPE_LABELS[campaign.campaignType].toLowerCase()}${withAudio ? ", including the song" : ""}.`}</span>}
@@ -864,7 +869,6 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
 
       </Card>
 
-      {helpLift != null && <style>{`.ds-wa-support{bottom:${helpLift}px !important}`}</style>}
       <div ref={barRef} className="fixed bottom-0 left-0 right-0 lg:left-auto lg:right-6 lg:bottom-6 z-20 bg-surface border-t-2 lg:border-2 border-ink lg:rounded-2xl shadow-hard-ink px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
         {error && <div role="alert" className="basis-full order-first text-[12px] text-danger font-medium">{error}</div>}
         <div className="min-w-0 flex-1">

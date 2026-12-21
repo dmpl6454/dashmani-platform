@@ -135,7 +135,7 @@ function RefundDialog({ payment, onDone, onError, onClose }: { payment: Payment;
     } catch (err) { onError(err); } finally { setBusy(false); }
   }
   return (
-    <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={busy ? undefined : onClose}>
+    <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={busy ? undefined : onClose}>
       <div className="card p-6 max-w-md w-full" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="refund-title">
         <h3 id="refund-title" className="font-extrabold text-lg mb-2">Refund to {payment.client.companyName}</h3>
         <p className="text-sm text-ink-3 mb-4">Money paid back out of {payment.number}. <Money paise={payment.unallocatedPaise} /> is free to refund; money already on an invoice comes back only through a credit note.</p>

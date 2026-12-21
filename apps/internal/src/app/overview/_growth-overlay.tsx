@@ -11,8 +11,8 @@
  * rings), and inside `.ov-root` they would inherit the overview's own resets instead.
  * ⚠️ data-theme="dark": the overview plane is always dark, so this panel pins the dark
  * palette even when the portal is in light theme.
- * ⚠️ z-index 45/46: above every overview layer (drawer tops out at 43) — the callers close
- * those layers before opening this anyway.
+ * ⚠️ z-index 50/51: above every overview layer (drawer tops out at 49) and above the
+ * floating Help button (45) — the callers close those layers before opening this anyway.
  */
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -70,13 +70,13 @@ export function GrowthOverlay({ onClose, initialTab = "meta" }: { onClose: () =>
   return (
     <ModalPortal>
       <div className="ds-root contents" data-theme="dark">
-        <div className="fixed inset-0 z-[45] bg-[rgba(2,6,10,.72)] backdrop-blur-[3px]" onClick={onClose} aria-hidden="true" />
+        <div className="fixed inset-0 z-[50] bg-[rgba(2,6,10,.72)] backdrop-blur-[3px]" onClick={onClose} aria-hidden="true" />
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Account Growth"
           style={PANEL_PALETTE}
-          className="fixed z-[46] inset-2 sm:inset-4 lg:inset-y-6 lg:left-1/2 lg:-translate-x-1/2 lg:w-[min(1320px,calc(100vw-48px))] flex flex-col rounded-[16px] border border-ds-line3 bg-ds-bg text-ds-text shadow-[0_0_0_1px_rgba(233,189,98,.08),0_30px_90px_rgba(0,0,0,.7)] overflow-hidden"
+          className="fixed z-[51] inset-2 sm:inset-4 lg:inset-y-6 lg:left-1/2 lg:-translate-x-1/2 lg:w-[min(1320px,calc(100vw-48px))] flex flex-col rounded-[16px] border border-ds-line3 bg-ds-bg text-ds-text shadow-[0_0_0_1px_rgba(233,189,98,.08),0_30px_90px_rgba(0,0,0,.7)] overflow-hidden"
         >
           {/* Gold hairline — the same accent the portal's feature cards carry. */}
           <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-[linear-gradient(90deg,transparent,rgba(233,189,98,.85),transparent)]" />

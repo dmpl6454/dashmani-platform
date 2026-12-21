@@ -43,7 +43,7 @@ export function BrsReconcileDialog({ v, onSubmit, onClose }: { v: BrsView; onSub
   const closing = askClosing ? typedSigned : v.balances.closingPaise;
   const workedOpening = askClosing && typedSigned !== null ? typedSigned - v.balances.creditsPaise + v.balances.debitsPaise : null;
   return (
-    <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={onClose}>
       <div className="card p-6 max-w-lg w-full grid grid-cols-[minmax(0,1fr)] gap-3 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={`Mark ${v.month.label} reconciled`}>
         <h3 className="font-extrabold text-lg">Mark {v.month.label} reconciled</h3>
         <p className="text-sm text-ink-3">

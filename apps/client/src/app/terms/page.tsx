@@ -12,7 +12,8 @@ export default function ClientTermsPage() {
   useEffect(() => { document.title = "Terms · Digital Sukoon"; }, []);
   return (
     <main className="min-h-screen bg-bg text-ink">
-      <div className="max-w-[760px] mx-auto px-4 sm:px-6 py-10 sm:py-14">
+      {/* Bottom padding: at least the Help button's room (--ds-help-clear), so the last lines clear it. */}
+      <div className="max-w-[760px] mx-auto px-4 sm:px-6 pt-10 sm:pt-14 pb-[max(2.5rem,var(--ds-help-clear,2.5rem))] sm:pb-[max(3.5rem,var(--ds-help-clear,3.5rem))]">
         <Link href="/login" className="text-[12.5px] text-ink-3 hover:text-ink">← Digital Sukoon client portal</Link>
         <p className="kicker mt-6">Client agreement</p>
         <h1 className="text-[28px] sm:text-[34px] font-bold mt-1">Terms for campaigns</h1>

@@ -309,7 +309,8 @@ function DashCampaigns({ rows, error, loading }: { rows: CampaignListRow[] | und
               <li key={r.id} style={i < arr.length - 1 ? { borderBottom: "1px solid rgba(255,255,255,0.10)" } : undefined}>
                 <Link href={`/campaigns/${r.id}`} className="px-5 py-3.5 flex items-center gap-3 v3-row">
                   <div className="min-w-0 flex-1">
-                    <div className="text-[13.5px] font-semibold text-ink truncate">{r.name}</div>
+                    {/* Two lines, not one: the status badge beside it leaves a phone ~100 px for the name. */}
+                    <div className="text-[13.5px] font-semibold text-ink line-clamp-2 [overflow-wrap:anywhere]" title={r.name}>{r.name}</div>
                     {hint && <div className="text-[12px] text-ink-2 truncate">{hint}</div>}
                   </div>
                   <CampaignStatus status={r.status} liveCount={r.liveCount} />

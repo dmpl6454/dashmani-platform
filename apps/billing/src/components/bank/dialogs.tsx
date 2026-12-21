@@ -16,7 +16,7 @@ const STAFF_REASONS = ["own_transfer", "gst_refund", "tax_refund", "interest", "
 function Shell({ title, children, onClose, wide }: { title: string; children: React.ReactNode; onClose: () => void; wide?: boolean }) {
   return (
     <ModalPortal>
-      <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={onClose}>
+      <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={onClose}>
         <div className={`card p-6 w-full ${wide ? "max-w-2xl max-h-[90vh] overflow-y-auto" : "max-w-md"}`} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
           <h3 className="font-extrabold text-lg mb-3">{title}</h3>
           {children}

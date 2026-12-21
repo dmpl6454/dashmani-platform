@@ -309,8 +309,9 @@ export default function RateCardsPage() {
         </div>
       </section>
 
+      {/* Above the floating Help button (--ds-help-clear), which would otherwise sit on "Save prices". */}
       {changed > 0 && (
-        <div className="fixed bottom-5 right-5 z-30 rounded-[14px] border border-ds-line3 bg-ds-card px-4 py-3 flex items-center gap-3 shadow-[0_12px_32px_rgba(0,0,0,.5)]">
+        <div className="fixed bottom-[var(--ds-help-clear,1.25rem)] right-5 z-30 rounded-[14px] border border-ds-line3 bg-ds-card px-4 py-3 flex items-center gap-3 shadow-[0_12px_32px_rgba(0,0,0,.5)]">
           <span className="text-[13px] text-ds-t2">{changed} account{changed === 1 ? "" : "s"} changed</span>
           <button type="button" className="text-[12.5px] text-ds-t3 hover:text-ds-text" onClick={() => setEdits({})}>Discard</button>
           <button type="button" className={BTN_GOLD} disabled={busy} onClick={save}>{busy ? "Saving…" : "Save prices"}</button>

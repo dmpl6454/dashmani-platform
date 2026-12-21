@@ -2,7 +2,9 @@
 /**
  * Drives the self-serve client journey in a real browser and reports what happened:
  *
- *   website CTA → /signup?next=/campaigns/new → details (prefilled) → content upload (the render
+ *   website CTA → /signup?next=/campaigns/new → details (prefilled; "When should it go live?" starts
+ *   on Post now, a past Schedule time is refused on its field, the journey books Flexible dates) →
+ *   content upload (the render
  *   worker prepares the preview) → accounts → review & submit (offline payment mode) → staff ask
  *   for a change → the client edits the caption only and re-sends → staff approve, drop one post
  *   and mark the others live → the client sees every post link → home page → a 390 px pass over
@@ -139,9 +141,32 @@ try {
   clientToken = await page.evaluate(() => localStorage.getItem("clientAccessToken"));
   step("signed up → /campaigns/new", { email });
 
-  // 2. Details: brand and name come from the signup, the window defaults to tomorrow → +7.
+  // 2. Details: brand and name come from the signup. "When should it go live?" starts on Post now
+  //    (since 2026-11-30); Schedule asks for a day and a time; Flexible dates is the old window, which
+  //    defaults to tomorrow → +7 and is what this journey books (the later steps check its wording).
   await page.waitForSelector("#c-name", { timeout: 30_000 });
   await waitEnabled(page, "form button[type=submit]");
+  const timingNow = await page.$eval("input[name=ctiming]:checked", (el) => el.value).catch(() => null);
+  step("details: go-live choice", { checked: timingNow });
+  check("details: asks when it should go live, Post now first", /When should it go live\?/i.test(await bodyText(page)) && timingNow === "now", timingNow);
+  check("details: Post now shows no date fields", (await page.$("#c-from")) === null && (await page.$("#c-day")) === null);
+  // 2a. Schedule: a time that has passed is refused on its field, before any request.
+  let createPosts = 0;
+  const countCreate = (r) => { if (r.method() === "POST" && /\/v1\/client\/campaigns$/.test(r.url())) createPosts++; };
+  page.on("request", countCreate);
+  await page.check("input[name=ctiming][value=schedule]");
+  await page.waitForSelector("#c-day", { timeout: 10_000 });
+  const sched = { day: await page.inputValue("#c-day"), time: await page.inputValue("#c-time") };
+  check("details: Schedule defaults to tomorrow (IST) at 6 pm", sched.day === addDays(istToday(), 1) && sched.time === "18:00", sched);
+  await page.fill("#c-day", istToday());
+  await page.fill("#c-time", "00:00");
+  await page.click("form button[type=submit]");
+  await page.waitForTimeout(500);
+  check("details: a scheduled time in the past is refused on its field", (await bodyText(page)).includes("Pick a time at least") && (await page.getAttribute("#c-time", "aria-invalid")) === "true" && createPosts === 0, { createPosts });
+  await shot(page, "02a-schedule-past");
+  // 2b. Flexible dates: the window this journey books.
+  await page.check("input[name=ctiming][value=window]");
+  await page.waitForSelector("#c-from", { timeout: 10_000 });
   const det = { brand: await page.inputValue("#c-brand"), name: await page.inputValue("#c-name"), from: await page.inputValue("#c-from"), to: await page.inputValue("#c-to") };
   step("details step", det);
   const tomorrow = addDays(istToday(), 1);
@@ -155,10 +180,7 @@ try {
   check("details: step indicator shows 4 steps, step 1 current, later steps locked", nav1 && nav1.pills.length === 4 && nav1.pills[0].current && nav1.pills.slice(1).every((p) => p.disabled), nav1);
   await shot(page, "02-details");
 
-  // 2b. A window over 60 days is caught before any request.
-  let createPosts = 0;
-  const countCreate = (r) => { if (r.method() === "POST" && /\/v1\/client\/campaigns$/.test(r.url())) createPosts++; };
-  page.on("request", countCreate);
+  // 2c. A window over 60 days is caught before any request.
   await page.fill("#c-to", addDays(det.from, 61));
   await page.click("form button[type=submit]");
   await page.waitForTimeout(500);
@@ -261,7 +283,7 @@ try {
   step("review step reached", { buttonText: (await submitButton(page).textContent())?.trim(), picked });
   check("review: step 4 is called 'Review & submit' in offline mode", nav4?.pills[3]?.name.includes("Review & submit"), nav4?.pills[3]);
   check("review: says how the wait works while the preview is prepared", /Preparing your preview: \d+ file/.test(revText) && /you can leave this page/i.test(revText), revText.match(/Preparing your preview[^\n]*/)?.[0]);
-  check("review: rows say 'Post between' and 'Printed text'", revText.includes("Post between") && revText.includes("Printed text"));
+  check("review: rows say 'Goes live' and 'Printed text'", revText.includes("Goes live") && revText.includes("Printed text"));
   check("review: per-account text is folded behind one toggle", revText.includes("Customise per account"));
   await shot(page, "06-review-waiting");
 
@@ -270,9 +292,27 @@ try {
   await waitSubmitEnabled(page);
   out.timings.renderWaitMs = Date.now() - tRender;
   const btnText = (await submitButton(page).textContent())?.trim() ?? "";
-  const expectTotal = picked.reduce((a, b) => a + b, 0);
+  const pickedSum = picked.reduce((a, b) => a + b, 0);
   step("preview ready", { renderWaitMs: out.timings.renderWaitMs, buttonText: btnText });
-  check("review: the total on the button is the sum of the picked prices", rupeesToNum(btnText.split("·")[1] ?? "") === expectTotal && expectTotal > 0, { btnText, expectTotal });
+  // GST is added on top of the rate-card prices (2026-10-27): the picked prices are the subtotal.
+  // This client has no billing state, so the GST is all IGST (taxModeFor: no buyer state → inter-state).
+  // Each figure is read from its own line, so a total without GST fails here instead of passing.
+  const priceText = await bodyText(page);
+  const cents = (n) => (n == null ? null : Math.round(n * 100));
+  const subtotal = cents(rupeesToNum(priceText.match(/Subtotal\s*₹([\d,.]+)/)?.[1] ?? ""));
+  const igst = priceText.match(/IGST \(([\d.]+)%\)\s*₹([\d,.]+)/);
+  const gstRate = igst ? Number(igst[1]) : null;
+  const gst = igst ? cents(rupeesToNum(igst[2])) : null;
+  const roundM = priceText.match(/Round-off\s*([+−-])₹([\d,.]+)/);
+  const roundOff = roundM ? (roundM[1] === "+" ? 1 : -1) * cents(rupeesToNum(roundM[2])) : 0;
+  const totalM = priceText.match(/Total incl\. GST\s*₹([\d,.]+)/);
+  const pageTotal = totalM ? cents(rupeesToNum(totalM[1])) : null;
+  const btnTotal = cents(rupeesToNum(btnText.split("·")[1] ?? ""));
+  const apiPricing = (await api(`/client/campaigns/${campaignId}`, { token: clientToken }))?.pricing ?? null;
+  check("review: the picked prices make the subtotal", pickedSum > 0 && subtotal === cents(pickedSum), { pickedSum, subtotal });
+  check("review: IGST at the stated rate is added on top", gstRate > 0 && gst > 0 && Math.abs(gst - Math.round((subtotal * gstRate) / 100)) <= 1, { subtotal, gstRate, gst });
+  check("review: Total incl. GST = subtotal + GST + round-off", pageTotal != null && pageTotal > subtotal && pageTotal === subtotal + gst + roundOff, { subtotal, gst, roundOff, pageTotal });
+  check("review: the button and the page show the server's total", apiPricing?.totalPaise > 0 && btnTotal === apiPricing.totalPaise && pageTotal === apiPricing.totalPaise, { btnTotal, pageTotal, api: apiPricing && { totalPaise: apiPricing.totalPaise, gstPaise: apiPricing.gstPaise, taxMode: apiPricing.taxMode } });
   check("review: preview sub says the printed text is in place", (await bodyText(page)).includes("with your printed text in place"));
   await shot(page, "07-review-ready");
 
@@ -293,7 +333,7 @@ try {
   const subText = await bodyText(page);
   step("submitted", { statusCopy: subText.match(/Submitted\.[^\n]*/)?.[0] });
   check("after submit: names the confirmation email", subText.includes(`We're sending a confirmation to ${email}`));
-  check("after submit: shows the go-live window", /Go-live window: /.test(subText));
+  check("after submit: shows when it goes live", /Goes live: /.test(subText));
   check("after submit: never claims a payment", !/Payment received|Paid ₹/.test(subText));
   await shot(page, "08-submitted");
   const again = await api(`/client/campaigns/${campaignId}/checkout`, { method: "POST", token: clientToken, raw: true });
@@ -305,7 +345,7 @@ try {
   await api(`/admin/campaigns/${campaignId}/request-changes`, { method: "POST", token: tok, body: { note: "Please shorten the caption." } });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForSelector("text=A change is needed", { timeout: 30_000 });
-  check("changes requested: shows the go-live window", /Go-live window: /.test(await bodyText(page)));
+  check("changes requested: shows when it goes live", /Goes live: /.test(await bodyText(page)));
   await page.getByRole("button", { name: /Update/ }).first().click();
   await page.waitForSelector("#c-caption", { timeout: 15_000 });
   await page.fill("#c-caption", "E2E launch #diwali");
@@ -344,7 +384,8 @@ try {
 
   // 10. Home is campaign-first for a client with no agency projects.
   await page.goto(`${BASE}/dashboard`, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => /Your campaigns|Could not load/.test(document.body.innerText), null, { timeout: 30_000 }).catch(() => {});
+  // Wait for the list, not the card: its "Your campaigns" header shows while the rows are still skeletons.
+  await page.waitForFunction(() => /E2E Diwali launch|Could not load|No campaigns yet/.test(document.body.innerText), null, { timeout: 30_000 }).catch(() => {});
   const home = await bodyText(page);
   check("home: lists the client's campaigns", home.includes("Your campaigns") && home.includes("E2E Diwali launch"));
   check("home: offers 'Start a campaign', not the agency 'New brief'", (await page.getByRole("button", { name: /Start a campaign/ }).count()) > 0 && !home.includes("New brief"));
@@ -427,6 +468,14 @@ try {
   await waitEnabled(m, "form button[type=submit]");
   out.mobile.details = { ...(await overflow(m)), nav: await stepNav(m), stepLine: (await bodyText(m)).includes("Step 1 of 4") };
   await shot(m, "m2-details");
+  // The form opens on Post now, which has no date fields: measure the other two choices as well.
+  await m.check("input[name=ctiming][value=schedule]");
+  await m.waitForSelector("#c-day", { timeout: 10_000 });
+  out.mobile.detailsSchedule = await overflow(m);
+  await m.check("input[name=ctiming][value=window]");
+  await m.waitForSelector("#c-from", { timeout: 10_000 });
+  out.mobile.detailsWindow = await overflow(m);
+  await shot(m, "m2b-details-dates");
   await m.fill("#c-name", "E2E mobile post");
   await m.click("form button[type=submit]");
   await m.waitForURL(/\/campaigns\/[0-9a-f-]{36}/, { timeout: 30_000 });
@@ -484,7 +533,7 @@ try {
   await m.waitForFunction(() => document.body.innerText.includes("E2E mobile post") && /Cancelled/i.test(document.body.innerText), null, { timeout: 15_000 }).catch(() => {});
   out.mobile.cancelled = { url: m.url(), text: (await bodyText(m)).includes("Cancelled") };
   check("mobile: cancelling lands on the list with the row cancelled", /\/campaigns$/.test(out.mobile.cancelled.url) && out.mobile.cancelled.text, out.mobile.cancelled);
-  for (const k of ["landing", "list", "details", "creative", "accounts", "review", "live"]) {
+  for (const k of ["landing", "list", "details", "detailsSchedule", "detailsWindow", "creative", "accounts", "review", "live"]) {
     if (!out.mobile[k]) continue;
     check(`mobile: nothing runs off the screen on ${k}`, out.mobile[k].overflowPx === 0 && out.mobile[k].clippedPx <= 0, { overflowPx: out.mobile[k].overflowPx, clippedPx: out.mobile[k].clippedPx, worst: out.mobile[k].worst });
   }

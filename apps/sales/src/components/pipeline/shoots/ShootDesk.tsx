@@ -318,7 +318,7 @@ export function ShootDesk({ initialView }: { initialView: View }) {
         }
       />
       <div className="pl-scroll flex-1 min-h-0">
-        <div className="max-w-2xl mx-auto px-4 py-4">
+        <div className="max-w-2xl mx-auto px-4 pt-4 pb-[max(1rem,var(--ds-help-clear,1rem))]">
           {adding && (
             <NewShoot
               onDone={() => {

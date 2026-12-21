@@ -130,8 +130,9 @@ export interface CreatorFormatPrice {
 
 export interface CreatorPricedPage {
   assetId: string;
-  kind: "facebook_page" | "instagram_account";
-  platform: "facebook" | "instagram";
+  kind: "facebook_page" | "instagram_account" | "youtube_channel" | "x_account";
+  /** YouTube and X pages are added by link (CREATOR_KIND_PLATFORM in the API). */
+  platform: "facebook" | "instagram" | "youtube" | "x";
   name: string;
   username: string | null;
   followers: number | null;

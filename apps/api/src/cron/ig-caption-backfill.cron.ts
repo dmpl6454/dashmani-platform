@@ -34,7 +34,54 @@ const ACCOUNTS_PER_RUN = Number(process.env.IG_BACKFILL_ACCOUNTS_PER_RUN) || 4;
 const MAX_PAGES = Number(process.env.IG_BACKFILL_CRON_MAX_PAGES) || 30;
 // No submitted link predates ~Apr 7; stop paging an account past this.
 const CORPUS_START = new Date("2026-03-25T00:00:00.000Z");
-const KEY_CHUNK = 20_000; // Postgres bind-variable cap guard
+const LINK_BATCH = 5_000; // rows read per query; bounds memory (also under the bind-var cap)
+
+/** Gap accounts with >=1 missing key, sorted by handle for a STABLE rotation order. */
+export async function buildGap(batch = LINK_BATCH): Promise<Array<{ handle: string; missing: string[] }>> {
+  const handleOf = new Map<string, string>(); // accountId → handle ("" = none)
+  const byHandle = new Map<string, { handle: string; missing: Set<string> }>();
+  let after: string | undefined;
+  for (;;) {
+    const links = await prisma.reportLink.findMany({
+      where: { isScheduled: false, url: { contains: "instagram.com", mode: "insensitive" }, ...(after ? { id: { gt: after } } : {}) },
+      select: { id: true, url: true, accountId: true },
+      orderBy: { id: "asc" },
+      take: batch,
+    });
+    if (links.length === 0) break;
+    after = links[links.length - 1].id;
+
+    const unknown = [...new Set(links.map((l) => l.accountId))].filter((id) => !handleOf.has(id));
+    if (unknown.length) {
+      const accts = await prisma.socialAccount.findMany({ where: { id: { in: unknown } }, select: { id: true, handle: true } });
+      for (const id of unknown) handleOf.set(id, "");
+      for (const a of accts) handleOf.set(a.id, (a.handle || "").replace(/^@/, "").trim());
+    }
+
+    const keyed: Array<{ key: string; handle: string }> = [];
+    for (const l of links) {
+      const handle = handleOf.get(l.accountId) || "";
+      const key = l.url ? canonicalKey(l.url) : null;
+      if (handle && key && key.startsWith("ig:")) keyed.push({ key, handle });
+    }
+    if (keyed.length === 0) continue;
+    const ok = new Set(
+      (await prisma.linkContent.findMany({
+        where: { canonicalKey: { in: [...new Set(keyed.map((k) => k.key))] }, status: "ok" },
+        select: { canonicalKey: true },
+      })).map((r) => r.canonicalKey),
+    );
+    for (const { key, handle } of keyed) {
+      if (ok.has(key)) continue;
+      const hk = handle.toLowerCase();
+      if (!byHandle.has(hk)) byHandle.set(hk, { handle, missing: new Set() });
+      byHandle.get(hk)!.missing.add(key);
+    }
+  }
+  return [...byHandle.values()]
+    .map((h) => ({ handle: h.handle, missing: [...h.missing] }))
+    .sort((a, b) => a.handle.toLowerCase().localeCompare(b.handle.toLowerCase()));
+}
 
 export async function runIgCaptionBackfill(): Promise<void> {
   const startedAt = Date.now();
@@ -46,41 +93,10 @@ export async function runIgCaptionBackfill(): Promise<void> {
   // 1. Build the gap: distinct IG accounts (by handle) owning >=1 submitted link
   //    whose ig:<shortcode> key has no 'ok' caption yet. Host-matched, not the
   //    dirty platform column.
-  const igLinks = await prisma.reportLink.findMany({
-    where: { isScheduled: false, url: { contains: "instagram.com", mode: "insensitive" } },
-    select: { url: true, account: { select: { handle: true } } },
-  });
-
-  const submittedKeys = new Set<string>();
-  const byHandle = new Map<string, { handle: string; keys: Set<string> }>();
-  for (const l of igLinks) {
-    if (!l.url) continue;
-    const key = canonicalKey(l.url);
-    if (!key || !key.startsWith("ig:")) continue;
-    submittedKeys.add(key);
-    const handle = (l.account?.handle || "").replace(/^@/, "").trim();
-    if (!handle) continue;
-    const hk = handle.toLowerCase();
-    if (!byHandle.has(hk)) byHandle.set(hk, { handle, keys: new Set() });
-    byHandle.get(hk)!.keys.add(key);
-  }
-
-  // Which submitted keys are already ok? (chunked — bind-var cap)
-  const allKeys = [...submittedKeys];
-  const okSet = new Set<string>();
-  for (let i = 0; i < allKeys.length; i += KEY_CHUNK) {
-    const rows = await prisma.linkContent.findMany({
-      where: { canonicalKey: { in: allKeys.slice(i, i + KEY_CHUNK) }, status: "ok" },
-      select: { canonicalKey: true },
-    });
-    for (const r of rows) okSet.add(r.canonicalKey);
-  }
-
-  // Gap accounts with >=1 missing key, sorted by handle for a STABLE rotation order.
-  const gap = [...byHandle.values()]
-    .map((h) => ({ handle: h.handle, missing: [...h.keys].filter((k) => !okSet.has(k)) }))
-    .filter((h) => h.missing.length > 0)
-    .sort((a, b) => a.handle.toLowerCase().localeCompare(b.handle.toLowerCase()));
+  //    ⚠️ Read in id-ordered BATCHES and keep only the MISSING keys. Loading every
+  //    Instagram link at once (214k rows on 2026-12-17) pushed the API past pm2's
+  //    800M cap ~15 s after each run — an hourly restart of the whole API.
+  const gap = await buildGap();
 
   if (gap.length === 0) {
     console.log("[ig-caption-backfill] no IG caption gap remaining — idle");

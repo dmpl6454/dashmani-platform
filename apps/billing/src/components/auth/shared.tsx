@@ -302,6 +302,10 @@ export function AuthStyles() {
       .auth-lines a { font-weight: 700; color: #fff; text-decoration: underline; text-underline-offset: 3px; }
       .auth-form-col { padding: clamp(24px, 4vw, 56px); display: flex; flex-direction: column; justify-content: center; animation: auth-in 0.5s var(--ease) 0.08s both; min-width: 0; }
       @media (min-width: 900px) { .auth-panel { order: -1; } }
+      /* The column that ends the page — the form from 900 px, the gradient panel below that — keeps the
+         Help button's room (--ds-help-clear, less the ~46 px footer) at its end. */
+      @media (min-width: 900px) { .auth-form-col { padding-bottom: max(clamp(24px, 4vw, 56px), calc(var(--ds-help-clear, 0px) - 46px)); } }
+      @media (max-width: 899px) { .auth-panel { padding-bottom: max(clamp(24px, 4vw, 56px), calc(var(--ds-help-clear, 0px) - 46px)); } }
       .auth-form-inner { width: 100%; max-width: 440px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
       .auth-form-head h2 { margin: 0; font-weight: 800; letter-spacing: -0.04em; font-size: clamp(28px, 3vw, 40px); line-height: 1; }
       .auth-form-head p { margin: 10px 0 0; font-size: 15px; line-height: 1.5; color: var(--text-2); max-width: 40ch; }
@@ -402,6 +406,9 @@ export function AuthStyles() {
       .auth-ticker-track .alt { color: var(--light); }
       .auth-views { padding: 12px 18px; border-left: 2px solid var(--divider); color: var(--text-2); white-space: nowrap; background: #000; }
       .auth-views a { color: var(--text-2); }
+      /* The floating Help button (WhatsAppSupport) rises above this footer, as on the client and
+         creator portals, instead of sitting on the ticker. */
+      :root:has(.auth-footer) { --ds-wa-bottom: 64px; }
 
       .auth-modal-overlay { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,.75); }
       .auth-modal { position: relative; width: 100%; max-width: 420px; background: var(--surface); border: 2px solid rgba(255,255,255,.3); padding: 28px; display: flex; flex-direction: column; gap: 14px; animation: auth-in 0.3s var(--ease); }

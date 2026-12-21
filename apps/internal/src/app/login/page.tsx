@@ -303,7 +303,8 @@ export default function LoginPage() {
       </section>
 
       {/* Footer */}
-      <footer className="relative z-10 max-w-[1320px] mx-auto px-6 lg:px-10 pt-6 pb-4 flex flex-wrap items-end justify-between gap-6">
+      {/* Bottom padding: at least the Help button's room (--ds-help-clear), so Contact is not under it. */}
+      <footer className="relative z-10 max-w-[1320px] mx-auto px-6 lg:px-10 pt-6 pb-[max(1rem,var(--ds-help-clear,1rem))] flex flex-wrap items-end justify-between gap-6">
         <div className="flex items-center gap-3">
           <Logo size={28} />
           <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#a7a7b0] font-semibold">© {new Date().getFullYear()} Digital Sukoon · Mumbai</p>

@@ -16,6 +16,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Copy, Paperclip, Send, X } from "lucide-react";
+import { useHelpAboveEdgeComposer } from "../help-raise";
 import {
   composerLengthState,
   findMentionTrigger,
@@ -83,6 +84,9 @@ export function Composer({
   const restored = useRef(false);
   const [files, setFiles] = useState<PendingFile[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
+  // At the right edge of the screen the Help button floats just above this composer (help-raise.ts).
+  const rootEl = useRef<HTMLDivElement>(null);
+  useHelpAboveEdgeComposer(rootEl);
   const uploading = files.some((f) => !f.docId && !f.error);
   const readyIds = files.filter((f) => f.docId).map((f) => f.docId!);
 
@@ -275,7 +279,7 @@ export function Composer({
   };
 
   return (
-    <div className="relative shrink-0 px-3 sm:px-5 pt-2 pb-3" style={{ paddingBottom: "max(12px, env(safe-area-inset-bottom))" }}>
+    <div ref={rootEl} className="relative shrink-0 px-3 sm:px-5 pt-2 pb-3" style={{ paddingBottom: "max(12px, env(safe-area-inset-bottom))" }}>
       {readOnly && readOnlyReason && (
         // The page banner is the live region; this repeat by the composer is visual only.
         <p className="mb-1.5 text-[12.5px] text-ink-3">

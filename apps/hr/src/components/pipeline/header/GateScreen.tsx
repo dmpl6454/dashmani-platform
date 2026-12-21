@@ -95,7 +95,7 @@ export function GateScreen({
   return (
     <div className="flex flex-col min-h-0 flex-1">
       <PipelineHeader title="Pipeline" />
-      <div className="pl-scroll flex-1">{body}</div>
+      <div className="pl-scroll flex-1 pb-[var(--ds-help-clear,0px)]">{body}</div>
     </div>
   );
 }

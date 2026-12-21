@@ -244,6 +244,11 @@ export function AuthStyles() {
       .auth-form-col { padding: clamp(24px, 4vw, 56px); display: flex; flex-direction: column; justify-content: center; animation: auth-in 0.5s var(--ease) 0.08s both; }
       /* Two columns: the panel sits on the left although it follows the form in the DOM. */
       @media (min-width: 900px) { .auth-panel { order: -1; } }
+      /* The floating Help button (WhatsAppSupport) floats just above the footer ticker. The column that
+         ends the page — the form from 900 px, the gradient panel below that — keeps the button's room
+         (--ds-help-clear, less the ~46 px footer) at its end, so its last line scrolls clear of it. */
+      @media (min-width: 900px) { .auth-form-col { padding-bottom: max(clamp(24px, 4vw, 56px), calc(var(--ds-help-clear, 0px) - 46px)); } }
+      @media (max-width: 899px) { .auth-panel { padding-bottom: max(clamp(24px, 4vw, 56px), calc(var(--ds-help-clear, 0px) - 46px)); } }
       .auth-form-inner { width: 100%; max-width: 440px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
       .auth-form-head h2 { margin: 0; font-weight: 800; letter-spacing: -0.04em; font-size: clamp(28px, 3vw, 40px); line-height: 1; }
       .auth-form-head p { margin: 10px 0 0; font-size: 15px; line-height: 1.5; color: var(--text-2); max-width: 40ch; }

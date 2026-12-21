@@ -7,6 +7,7 @@ import { apiFetch } from "@/lib/api";
 import { Pencil, Trash2, Search, BarChart2, ChevronDown, X, Users, Link2, TrendingUp, TrendingDown } from "lucide-react";
 import Link from "next/link";
 import { BoxesLoader } from "@/components/boxes-loader";
+import { ModalPortal } from "@/components/modal-portal";
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip,
   ResponsiveContainer, CartesianGrid,
@@ -479,8 +480,13 @@ export default function AccountDetailPage() {
         )}
       </div>
 
-      {/* Delete Confirmation Modal */}
+      {/* Delete Confirmation Modal — portalled to <body>: the page wrapper's entry animation leaves a
+          transform on it, which would trap a fixed overlay inside it (positioned against the wrapper,
+          painted below the floating Help button). The portal lands outside the dark shell, so it
+          re-applies the shell's typography scope (display:contents paints no box). */}
       {showDeleteConfirm && (
+        <ModalPortal>
+        <div className="ds-root contents">
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[rgba(2,6,10,.7)]" onClick={() => !deleting && setShowDeleteConfirm(false)}>
           <div role="dialog" aria-modal="true" aria-label="Delete account" className="w-full max-w-[400px] rounded-[10px] border border-ds-line2 bg-ds-card p-[22px] shadow-[0_20px_50px_rgba(0,0,0,.6)]" onClick={(e) => e.stopPropagation()}>
             <div>
@@ -514,6 +520,8 @@ export default function AccountDetailPage() {
             </div>
           </div>
         </div>
+        </div>
+        </ModalPortal>
       )}
 
       {/* Past assignments */}

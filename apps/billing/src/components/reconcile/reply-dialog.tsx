@@ -41,7 +41,7 @@ export function ReplyDialog({ c, name, company, onClose, onSaved }: { c: Confirm
   };
   return (
     <ModalPortal>
-      <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={onClose}>
+      <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={onClose}>
         <div className="card p-5 w-full max-w-lg grid grid-cols-[minmax(0,1fr)] gap-3" role="dialog" aria-modal="true" aria-label={`Record ${name}'s reply`} onClick={(e) => e.stopPropagation()}>
           <h3 className="font-extrabold text-lg">Record reply · {name}</h3>
           <p className="text-sm text-ink-3">Our figure: {drCrText(c.ourBalancePaise)}</p>

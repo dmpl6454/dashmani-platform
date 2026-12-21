@@ -197,7 +197,7 @@ function InventoryPicker({ campaignType, onPick, onClose }: { campaignType: Camp
   const term = q.trim().toLowerCase();
   const rows = (data ?? []).filter((c) => (platform === "all" || c.platform === platform) && (!term || c.name.toLowerCase().includes(term) || (c.handle ?? "").toLowerCase().includes(term) || (c.category ?? "").toLowerCase().includes(term))).slice(0, 80);
   return (
-    <div className="fixed inset-0 z-40 bg-black/70 p-4 overflow-y-auto" onClick={onClose}>
+    <div className="fixed inset-0 z-[46] bg-black/70 p-4 overflow-y-auto" onClick={onClose}>
       <div className="card max-w-4xl mx-auto my-6 p-4" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="flex items-center justify-between gap-3 mb-3">
           <h3 className="font-extrabold">Add a placement from the inventory</h3>

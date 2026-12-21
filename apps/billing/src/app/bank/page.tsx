@@ -187,7 +187,7 @@ function IgnoreBefore({ company, accounts, onClose, onDone, onError }: { company
     );
   }
   return (
-    <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={busy ? undefined : onClose}>
+    <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={busy ? undefined : onClose}>
       <div className="card p-6 max-w-md w-full" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="ib-title">
         <h3 id="ib-title" className="font-extrabold text-lg mb-2">Ignore old unmatched credits</h3>
         <p className="text-sm text-ink-3 mb-4">Every credit dated before the day below that has no receipt on it is marked ignored with this reason. Credits with a receipt are never touched; each one can be reopened later.</p>

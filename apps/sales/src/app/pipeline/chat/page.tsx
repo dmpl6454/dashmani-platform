@@ -26,7 +26,7 @@ function Route() {
           </Link>
         }
       />
-      <div className="pl-scroll flex-1">
+      <div className="pl-scroll flex-1 pb-[var(--ds-help-clear,0px)]">
         <div className="max-w-xl mx-auto w-full">
           <ChatSidebar variant="page" />
         </div>

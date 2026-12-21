@@ -98,7 +98,7 @@ export function PhaseColumn(props: {
           {props.total}
         </span>
       </header>
-      <div ref={setNodeRef} className="pl-scroll flex-1 p-3">
+      <div ref={setNodeRef} className="pl-scroll flex-1 px-3 pt-3 pb-[max(0.75rem,var(--ds-help-clear,0.75rem))]">
         <CardList {...props} />
         <TruncationNote count={props.count} />
       </div>

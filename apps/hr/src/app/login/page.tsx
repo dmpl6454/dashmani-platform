@@ -1230,7 +1230,8 @@ export default function LoginPage() {
       </section>
 
       {/* ── Footer ── */}
-      <footer className="relative z-10 max-w-[1340px] mx-auto px-6 lg:px-10 pb-10 flex flex-wrap items-end justify-between gap-6">
+      {/* Bottom padding: at least the Help button's room (--ds-help-clear), so the links are not under it. */}
+      <footer className="relative z-10 max-w-[1340px] mx-auto px-6 lg:px-10 pb-[max(2.5rem,var(--ds-help-clear,2.5rem))] flex flex-wrap items-end justify-between gap-6">
         <div className="flex items-center gap-3">
           <Mark size={26} />
           <p className="font-mono text-[10.5px] uppercase tracking-[0.18em] text-[#6C6555] font-bold">© 2026 Digital Sukoon · Mumbai · Empowering your digital journey</p>

@@ -38,6 +38,16 @@
 
 .pl-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 
+/* The floating Help button (packages/shared WhatsAppSupport) sits at the bottom-right of the screen.
+   A conversation whose composer ends at the right edge (the desktop Replies panel; a sales chat with
+   no side panel) marks its column data-pl-edge-composer. The composer then keeps the button 8 px
+   above its top edge, however tall it grows (help-raise.ts sets --ds-wa-bottom; 88 px below is only
+   the value before it runs), and the column's conversation keeps the button's room at its end —
+   52 + 8 + 16 px — so the newest message scrolls clear of it. Every other pane that reaches the
+   bottom of the screen reserves var(--ds-help-clear) at its own end. */
+:root:has([data-pl-edge-composer]) { --ds-wa-bottom: 88px; }
+[data-pl-edge-composer] .pl-thread-scroll { padding-bottom: 76px; }
+
 .pl-clamp2 {
   display: -webkit-box;
   -webkit-line-clamp: 2;

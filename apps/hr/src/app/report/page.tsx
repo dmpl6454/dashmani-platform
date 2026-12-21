@@ -1142,12 +1142,14 @@ export default function ReportPage() {
           block for position:fixed, which pinned the toast to the bottom of the form
           instead of the viewport (had to scroll down to see it). Rendering outside
           that subtree restores true viewport-fixed behaviour.
-          z-40 floats above content but below the mobile sidebar drawer (z-50). */}
+          z-40 floats above content but below the mobile sidebar drawer (z-50).
+          On a phone it sits above the floating Help button (--ds-help-clear), which would
+          otherwise cover its right side; from sm the centred notice is clear of it. */}
       {mounted && dedupeNotice && (dedupeNotice.inSubmission > 0 || dedupeNotice.crossDay > 0) && createPortal((() => {
         const total = dedupeNotice.inSubmission + dedupeNotice.crossDay;
         return (
           <div
-            className="fixed inset-x-0 bottom-4 z-40 flex justify-center px-4 pointer-events-none"
+            className="fixed inset-x-0 bottom-[var(--ds-help-clear,1rem)] sm:bottom-4 z-40 flex justify-center px-4 pointer-events-none"
             role="status"
             aria-live="polite"
             style={{ paddingBottom: "env(safe-area-inset-bottom)" }}

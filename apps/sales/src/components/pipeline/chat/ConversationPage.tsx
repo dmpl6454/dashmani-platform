@@ -367,12 +367,13 @@ export function ConversationPage({ id }: { id: string }) {
       {main}
       {header && (
         <div className="flex-1 min-h-0 flex min-w-0">
-          <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+          {/* With no side panel the composer (or the join bar) ends at the right edge: see pipeline.css. */}
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col" data-pl-edge-composer={!t && !showSide ? "" : undefined}>
             {thread}
             {joinBar}
           </div>
           {t ? (
-            <aside className="w-[400px] shrink-0 min-h-0 border-l border-rule bg-surface" aria-label="Replies">
+            <aside className="w-[400px] shrink-0 min-h-0 border-l border-rule bg-surface" aria-label="Replies" data-pl-edge-composer>
               {replies}
             </aside>
           ) : showSide ? (
@@ -393,7 +394,7 @@ export function ConversationPage({ id }: { id: string }) {
                   ))}
                 </div>
               )}
-              <div className="flex-1 min-h-0 pl-scroll">
+              <div className="flex-1 min-h-0 pl-scroll pb-[var(--ds-help-clear,0px)]">
                 {docs && sideTab === "docs" ? docs : activity && sideTab === "activity" ? activity : details}
               </div>
             </aside>

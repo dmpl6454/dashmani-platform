@@ -175,7 +175,10 @@ export default function CampaignPage() {
 
   return (
     <>
-      <Topstrip title={c.name} sub={c.brand} right={<CampaignStatus status={c.status} liveCount={c.items.filter((i) => i.status === "posted_manual" || i.status === "published").length} />} />
+      {/* The one-line header has no room for a campaign name (up to 200 characters, cut even on a
+          tablet, where there is no hover to read the rest): it says "Campaign", and the full name
+          and brand open the page below, wrapped, at every width. */}
+      <Topstrip title="Campaign" right={<CampaignStatus status={c.status} liveCount={c.items.filter((i) => i.status === "posted_manual" || i.status === "published").length} />} />
       <div className="px-4 sm:px-6 py-6 max-w-[900px] mx-auto w-full flex-1 overflow-y-auto">
         <div className="mb-4 flex items-center justify-between gap-3">
           <Link href="/campaigns" className="text-[12.5px] text-ink-3 hover:text-ink inline-flex items-center gap-1"><Icon.ChevLeft size={14} />All campaigns</Link>
@@ -184,6 +187,10 @@ export default function CampaignPage() {
               {withdraw ? (cancelBusy ? "Withdrawing…" : "Withdraw campaign") : cancelBusy ? "Cancelling…" : "Cancel campaign"}
             </Button>
           )}
+        </div>
+        <div className="mb-4">
+          <h2 className="text-[22px] font-extrabold tracking-[-0.03em] leading-tight text-ink [overflow-wrap:anywhere]">{c.name}</h2>
+          <p className="kicker mt-1 [overflow-wrap:anywhere]">{c.brand}</p>
         </div>
         {cancelError && <div className="mb-4"><ErrorBanner>{cancelError}</ErrorBanner></div>}
 
@@ -447,7 +454,18 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
           {c.items.map((i) => (
             <li key={i.id} className="py-2.5 flex items-center gap-3 text-[13px]">
               <PlatformDot platform={i.platform} />
-              <span className="min-w-0 flex-1 truncate"><span className="font-semibold text-ink">{i.accountName}</span>{i.accountHandle && <span className="text-ink-3"> @{i.accountHandle}</span>}{i.targetType === "creator_asset" && <> <CreatorTag /></>}</span>
+              {/* The name wraps (two lines at most) and the handle and the Creator tag have a line of
+                  their own: in one cut line a phone lost the tag, the client's only sign that the
+                  creator decides the post. */}
+              <span className="min-w-0 flex-1">
+                <span className="font-semibold text-ink line-clamp-2 [overflow-wrap:anywhere]" title={i.accountName}>{i.accountName}</span>
+                {(i.accountHandle || i.targetType === "creator_asset") && (
+                  <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-ink-3">
+                    {i.accountHandle && <span className="min-w-0 truncate">@{i.accountHandle}</span>}
+                    {i.targetType === "creator_asset" && <CreatorTag />}
+                  </span>
+                )}
+              </span>
               <span className="text-ink-3 hidden sm:inline">{PLATFORM_LABEL[i.platform]}</span>
               <span className="text-right">
                 <span className="block font-semibold tabular-nums">{rupees(i.pricePaise)}</span>
@@ -771,7 +789,13 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
               <div className="min-w-0 flex-1 flex items-center gap-2">
                 <PlatformDot platform={i.platform} />
                 <div className="min-w-0">
-                  <div className="text-[13.5px] font-semibold text-ink truncate">{i.accountName}{i.accountHandle && <span className="text-ink-3 font-normal"> @{i.accountHandle}</span>}{"targetType" in i && i.targetType === "creator_asset" && <> <CreatorTag /></>}</div>
+                  <div className="text-[13.5px] font-semibold text-ink line-clamp-2 [overflow-wrap:anywhere]" title={i.accountName}>{i.accountName}</div>
+                  {(i.accountHandle || ("targetType" in i && i.targetType === "creator_asset")) && (
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-[12px] text-ink-3">
+                      {i.accountHandle && <span className="min-w-0 truncate">@{i.accountHandle}</span>}
+                      {"targetType" in i && i.targetType === "creator_asset" && <CreatorTag />}
+                    </div>
+                  )}
                   <div className="text-[12px] text-ink-3">
                     {PLATFORM_LABEL[i.platform]} · {formatLabelFor(i.platform, i.format)}
                     {i.postedAt ? ` · posted ${fmtDateTime(i.postedAt)}` : ""}

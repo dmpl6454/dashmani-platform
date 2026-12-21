@@ -86,7 +86,7 @@ export function PhaseColumn(props: {
         <h2 className="min-w-0 flex-1 truncate text-[13px] font-bold text-ink">{props.phase.name}</h2>
         <span className="text-[12px] font-semibold text-ink-4 tabular-nums">{props.total}</span>
       </header>
-      <div ref={setNodeRef} className="pl-scroll flex-1 px-2 pb-2">
+      <div ref={setNodeRef} className="pl-scroll flex-1 px-2 pb-[max(0.5rem,var(--ds-help-clear,0.5rem))]">
         <CardList {...props} />
         <TruncationNote count={props.count} />
       </div>

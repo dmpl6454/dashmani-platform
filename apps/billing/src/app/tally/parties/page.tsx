@@ -114,7 +114,7 @@ function MatchDialog({ company, pushReady, onClose, onApplied }: { company: stri
     } catch (e) { setErr(errorSentence(e)); } finally { setBusy(false); }
   };
   return (
-    <div className="fixed inset-0 z-40 bg-black/70 grid place-items-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[46] bg-black/70 grid place-items-center p-4" onClick={onClose}>
       <div className="card p-5 max-w-2xl w-full max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <h3 className="font-extrabold text-lg mb-3">Match from Tally</h3>
         {!result && (

@@ -114,7 +114,8 @@ export default function CampaignBookingsPage() {
             className={`flex flex-col md:flex-row md:items-center gap-2 md:gap-4 px-5 py-4 hover:bg-ds-hover transition-colors ${i < rows.length - 1 ? "border-b border-[#132430]" : ""}`}
           >
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-semibold text-ds-text truncate">{r.name}</div>
+              {/* Two lines on a phone (the row stacks there), one line beside the figures from md; full name on hover. */}
+              <div className="text-[14px] font-semibold text-ds-text line-clamp-2 [overflow-wrap:anywhere] md:line-clamp-none md:truncate" title={r.name}>{r.name}</div>
               <div className="text-[12px] text-ds-t3 truncate">{r.client} · {r.brand} · {CAMPAIGN_TYPE_SHORT[r.campaignType as CampaignType] ?? r.campaignType} · {r.format ?? "—"}{r.audioIntegration ? " + audio" : ""} · {r.postTiming === "now" ? "post now" : postingWhen(r) ?? "—"}</div>
             </div>
             <div className="flex items-center gap-4 shrink-0 text-[12.5px] text-ds-t2">

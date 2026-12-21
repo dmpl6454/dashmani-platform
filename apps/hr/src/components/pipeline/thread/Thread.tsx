@@ -76,6 +76,29 @@ export function Thread({
     [shown, divider, meId],
   );
 
+  // Stay with the newest message when the pane's room changes while at the bottom: the Help
+  // button's room appears at the end when the column reaches the right edge (pipeline.css), the
+  // window is resized, the composer grows. The first callback is the initial size — positioning
+  // on open is done below.
+  const atBottomRef = useRef(atBottom);
+  useEffect(() => {
+    atBottomRef.current = atBottom;
+  }, [atBottom]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let initial = true;
+    const ro = new ResizeObserver(() => {
+      if (initial) {
+        initial = false;
+        return;
+      }
+      if (atBottomRef.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const measureBottom = useCallback(() => {
     const el = scroller.current;
     if (!el) return true;
@@ -300,7 +323,7 @@ export function Thread({
       <div
         ref={scroller}
         onScroll={onScroll}
-        className="pl-scroll flex-1 min-w-0"
+        className="pl-scroll pl-thread-scroll flex-1 min-w-0"
         role="log"
         aria-label="Conversation"
         aria-relevant="additions"

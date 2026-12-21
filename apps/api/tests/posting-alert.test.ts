@@ -49,7 +49,7 @@ function feed(): OauthGraphResult {
   };
 }
 
-const EXTRA = ["POSTING_ALERT_SKIP_EMAILS"];
+const EXTRA = ["POSTING_ALERT_SKIP_EMAILS", "POSTING_ALERT_WHATSAPP_EVERY_DAYS"];
 const ENV = {
   POSTING_ALERT_ENABLED: "1",
   WHATSAPP_ENABLED: "1",
@@ -156,14 +156,45 @@ describe("posting alert — through the posting-watch tick", () => {
     expect(await alerts()).toHaveLength(0);
   });
 
-  it("a new gap after a new post gets a new message", async () => {
+  it("one WhatsApp per person per 15 days: later gaps are bell-only, day 15 sends again", async () => {
     await tick(ist("11:46"));
     expect(mockedSend).toHaveBeenCalledTimes(1);
-    lastPost = ist("12:30");
-    await tick(ist("12:31")); // recheck sees the new post
-    await tick(ist("14:16")); // 12:30 + 1h45 + 1 min
+
+    lastPost = ist("12:30"); // a new gap the same day: bell row, no WhatsApp
+    await tick(ist("12:31"));
+    await tick(ist("14:16"));
+    expect(mockedSend).toHaveBeenCalledTimes(1);
+    const ashaRows = (await alerts()).filter((r) => r.userId === asha.id).map((r) => (r.metadata as any).whatsapp).sort();
+    expect(ashaRows).toEqual(["recent", "sending"]);
+
+    const day = async (d: string) => {
+      lastPost = ist("10:00", d);
+      await tick(ist("10:30", d));
+      await tick(ist("11:46", d));
+    };
+    await day("2026-10-19"); // 14 days later: still bell-only
+    expect(mockedSend).toHaveBeenCalledTimes(1);
+    await day("2026-10-20"); // 15 days after the first: WhatsApp again
     expect(mockedSend).toHaveBeenCalledTimes(2);
-    expect((mockedSend.mock.calls[1][0] as any).template.components[0].parameters[2].text).toBe("12:30 PM");
+    expect((mockedSend.mock.calls[1][0] as any).template.components[0].parameters[2].text).toBe("10:00 AM");
+  });
+
+  it("two silent channels at once still send only one WhatsApp per person", async () => {
+    const admin = await prisma.user.findFirstOrThrow({ where: { email: "pa-admin@zz.test" } });
+    const fbP = await prisma.platform.findFirstOrThrow({ where: { slug: "facebook" } });
+    const acc2 = await prisma.socialAccount.create({ data: { handle: "Second Page", displayName: "Second Page", platformId: fbP.id, status: "ACTIVE" } });
+    await prisma.accountAssignment.create({ data: { accountId: acc2.id, employeeId: asha.id, assignedBy: admin.id } });
+    const conn = await prisma.metaConnection.findFirstOrThrow({ where: { metaUserId: "mu-pa-1" } });
+    await prisma.metaAsset.create({
+      data: { connectionId: conn.id, kind: "FACEBOOK_PAGE", metaId: "1002", name: "Second Page", followerCount: 10, socialAccountId: acc2.id, pageTokenEnc: encryptToken("page-token-1002") },
+    });
+    mockedFetch.mockImplementation(async (path) => (["1001/published_posts", "1002/published_posts"].includes(String(path)) ? feed() : { ok: false, rateLimited: false, authInvalid: false, status: 0, usage: null, error: "unexpected" }));
+    invalidatePostingWatchCache();
+    await tick(ist("10:30"));
+    await tick(ist("11:46"));
+    expect(mockedSend).toHaveBeenCalledTimes(1);
+    const ashaRows = (await alerts()).filter((r) => r.userId === asha.id).map((r) => (r.metadata as any).whatsapp).sort();
+    expect(ashaRows).toEqual(["recent", "sending"]);
   });
 
   it("nothing outside 07:00–23:00 IST", async () => {
@@ -181,6 +212,7 @@ describe("posting alert — through the posting-watch tick", () => {
   });
 
   it("a transient WhatsApp failure is retried later; a permanent one is not", async () => {
+    process.env.POSTING_ALERT_WHATSAPP_EVERY_DAYS = "0"; // no 15-day limit: this is about retries
     mockedSend.mockRejectedValueOnce(Object.assign(new Error("HTTP 500"), { permanent: false }));
     await tick(ist("11:46"));
     expect((await alerts()).map((r) => r.userId)).toEqual([ravi.id]); // Asha's record dropped for a retry

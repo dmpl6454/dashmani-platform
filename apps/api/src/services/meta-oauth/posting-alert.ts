@@ -2,7 +2,8 @@
 // POSTING_ALERT_GAP_MINUTES (default 105 = 1 h 45 min), inside the posting watch's
 // 07:00–23:00 IST window, Monday–Saturday, except the people on the skip list (see
 // "Who is alerted"). Owner decisions 2026-12-16: only the assigned employees, ONE message per gap (a new gap starts when the channel posts again, or at 07:00 the next day),
-// the dashboard keeps its own 2 h threshold.
+// the dashboard keeps its own 2 h threshold. Since 2026-12-19 a person gets at most ONE WhatsApp
+// in POSTING_ALERT_WHATSAPP_EVERY_DAYS (default 15); other gaps in that window are bell-only.
 //
 // It rides on the posting watch: the same Meta reads decide it (no extra API besides one
 // confirming check at the alert deadline), and the same "silent only when confirmed" rule
@@ -24,6 +25,7 @@ import { scrubSecrets } from "../../utils/token-crypto";
 import { classifyChannel, windowAt, type WatchRules, type WatchSnapshot } from "./posting-watch-rules";
 
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const IST_OFFSET_MS = 330 * MINUTE;
 /** At most this many WhatsApp messages per tick; the rest go on the next one. */
 const MAX_SENDS_PER_RUN = 30;
@@ -35,7 +37,38 @@ export function postingAlertConfig() {
     enabled: process.env.POSTING_ALERT_ENABLED === "1" && whatsappConfig.enabled(),
     gapMs: gapMinutes * MINUTE,
     template: (process.env.WHATSAPP_POSTING_ALERT_TEMPLATE || "posting_work_alert").trim(),
+    whatsappEveryMs: whatsappEveryDays() * DAY,
   };
+}
+
+/** Owner, 2026-12-19: at most ONE WhatsApp per person in this many days (default 15); later
+ *  gaps in that window are bell-only (`whatsapp: "recent"`). 0 = no limit. */
+function whatsappEveryDays(): number {
+  const raw = process.env.POSTING_ALERT_WHATSAPP_EVERY_DAYS;
+  const v = raw == null || raw.trim() === "" ? 15 : Number(raw);
+  return Number.isFinite(v) && v >= 0 && v <= 365 ? v : 15;
+}
+
+/** When each person was last sent a posting-alert WhatsApp (epoch ms). Rows store `sentAt`;
+ *  rows from before it existed fall back to createdAt. */
+async function lastWhatsappSent(userIds: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (userIds.length === 0) return out;
+  const rows = await prisma.notification.findMany({
+    where: {
+      userId: { in: userIds },
+      type: "GENERAL",
+      AND: [{ metadata: { path: ["kind"], equals: "posting_alert" } }, { metadata: { path: ["whatsapp"], equals: "sending" } }],
+    },
+    select: { userId: true, metadata: true, createdAt: true },
+    orderBy: { createdAt: "desc" },
+    take: 20 * userIds.length,
+  });
+  for (const r of rows) {
+    const at = Date.parse(String((r.metadata as { sentAt?: unknown } | null)?.sentAt ?? "")) || r.createdAt.getTime();
+    if (at > (out.get(r.userId) ?? -Infinity)) out.set(r.userId, at);
+  }
+  return out;
 }
 
 /** The watch rules with the alert's gap: what "silent" means for an alert. */
@@ -190,12 +223,15 @@ export async function sendPostingAlerts(
       select: { id: true, phone: true },
     });
     const phoneOf = new Map(users.map((u) => [u.id, u.phone]));
+    const lastSent = cfg.whatsappEveryMs > 0 ? await lastWhatsappSent(users.map((u) => u.id)) : new Map<string, number>();
 
     for (const d of fresh) {
       if (!phoneOf.has(d.userId)) continue; // left or deactivated since the set was read
       const id = alertId(d.userId, d.channelKey, d.silentSince);
       const since = istClock(d.silentSince);
-      const to = whatsappTo(phoneOf.get(d.userId));
+      const number = whatsappTo(phoneOf.get(d.userId));
+      const recent = number != null && nowMs - (lastSent.get(d.userId) ?? -Infinity) < cfg.whatsappEveryMs;
+      const to = recent ? null : number;
       // Claim first: whoever inserts the row is the only one who sends.
       const claimed = await prisma.notification.createMany({
         data: [{
@@ -204,7 +240,7 @@ export async function sendPostingAlerts(
           type: "GENERAL",
           title: `No post on ${d.channelName}`,
           message: `${d.channelName} has had no new post since ${since}. Please post now.`,
-          metadata: { kind: "posting_alert", channelKey: d.channelKey, silentSince: new Date(d.silentSince).toISOString(), whatsapp: to ? "sending" : "no_number" },
+          metadata: { kind: "posting_alert", channelKey: d.channelKey, silentSince: new Date(d.silentSince).toISOString(), whatsapp: to ? "sending" : recent ? "recent" : "no_number", ...(to ? { sentAt: new Date(nowMs).toISOString() } : {}) },
         }],
         skipDuplicates: true,
       });
@@ -225,6 +261,7 @@ export async function sendPostingAlerts(
           },
         });
         res.sent++;
+        lastSent.set(d.userId, nowMs); // a second silent channel in this run is bell-only too
       } catch (e) {
         res.failed++;
         const permanent = (e as { permanent?: boolean })?.permanent === true;

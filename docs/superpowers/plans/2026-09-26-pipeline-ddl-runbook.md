@@ -14,7 +14,7 @@
   - That lock blocks **writes** to `users`. It does not block reads (login's user lookup) or login's refresh-token insert, whose FK check only needs `ROW SHARE`.
   - `lock_timeout = '3s'` caps any wait. If the lock is not granted within 3 s, the script aborts and rolls back. Writes to `users` can queue behind the waiting request for at most those 3 s.
 - The column and index definitions are byte-identical to `prisma migrate diff` output, so after the apply Prisma sees **no pipeline drift**.
-- The apply window runs **no full database dump**. The only dump inside it is schema-only, which takes seconds. The full backup is the recent scheduled weekly one, checked read-only in Step 0.
+- The apply window runs **no full database dump**. The only dump inside it is schema-only, which takes seconds. The full backup is last night's scheduled one, checked read-only in Step 0.
 
 ---
 
@@ -25,17 +25,17 @@
 - [ ] PR 5 is reviewed, and CI is green on its head commit. Record that head SHA as `$PR5_SHA`.
   - CI includes the "Rehearse the pipeline DDL script" step. It executes the script twice on a scratch database and requires no Prisma drift, so a green run means every statement in it has actually run.
 - [ ] The P10 sandbox result is recorded in `.planning/PIPELINE-P9-BASELINE.md`. It is the rollback evidence for the permanent enum value (spec §12, sequence step 2).
-- [ ] **A recent full backup exists.** The scheduled weekly `scripts/backup.sh` run (crontab, Sunday 02:00 UTC = 07:30 IST, a quiet hour) succeeded within the last 7 days. The check is read-only and runs no dump:
+- [ ] **A recent full backup exists.** The scheduled nightly `scripts/backup.sh` run (crontab, 21:00 UTC = 02:30 IST; weekly until 2026-12-23) succeeded within the last 2 days. The check is read-only and runs no dump:
 
   ```bash
   ssh dashmani-prod
   LAST_OK=$(grep -oE '\[[0-9]{8}_[0-9]{6}\] BACKUP OK' /var/log/dashmani-backup.log | tail -1 | tr -dc '0-9_')
   echo "last BACKUP OK: ${LAST_OK:-none}"
-  find /opt/backups/dashmani -maxdepth 1 -name "db_${LAST_OK}.sql.gz" -mtime -7 -size +1M | grep -q . \
-    && echo FULL-BACKUP-RECENT-OK || echo "STOP: no successful full backup in the last 7 days"
+  find /opt/backups/dashmani -maxdepth 1 -name "db_${LAST_OK}.sql.gz" -mtime -2 -size +1M | grep -q . \
+    && echo FULL-BACKUP-RECENT-OK || echo "STOP: no successful full backup in the last 2 days"
   ```
 
-  If it prints `STOP`, do not start a dump in the business window. Either wait for the next Sunday run, or ask the owner to approve a fresh full backup **the night before** (see "Full backup, only if Step 0 says STOP" below).
+  If it prints `STOP`, do not start a dump in the business window. Find out why (`/var/log/dashmani-backup.log`), then wait for tonight's run, or ask the owner to approve a fresh full backup **the night before** (see "Full backup, only if Step 0 says STOP" below).
 - [ ] The owner has given approval #1 (apply).
 
 ### Full backup: why it never runs in a business window
@@ -46,17 +46,17 @@
 - The dump holds **one snapshot for its whole duration**. Until it ends, vacuum cannot clean up after the tables the insights sweep writes continuously (`link_metrics`, `link_metrics_latest`).
 - The same script then tars `uploads/` with no `nice` or `ionice` at all.
 
-This DDL is additive and single-transaction. Its rollback is `DROP TABLE` (§7), never a data restore, so a full dump adds no rollback capability for this change. The schema-only dump in Step 2c plus the recent weekly full backup are enough.
+This DDL is additive and single-transaction. Its rollback is `DROP TABLE` (§7), never a data restore, so a full dump adds no rollback capability for this change. The schema-only dump in Step 2c plus last night's full backup are enough.
 
 ### Full backup, only if Step 0 says STOP (owner-approved, the night before)
 
-Start it inside **01:00–05:00 IST**, early enough that it finishes by 06:00 IST. Never run it in 17:30–00:30 (the submit rush) or 09:00–10:00 (the login rush). To estimate how long it takes, subtract the timestamp in the newest `manifest_*.txt` name from that file's modification time: that is how long the Sunday run took. If it would not finish by 06:00 IST, wait for the next Sunday run instead.
+Start it inside **01:00–05:00 IST**, early enough that it finishes by 06:00 IST. Never run it in 17:30–00:30 (the submit rush) or 09:00–10:00 (the login rush). To estimate how long it takes, subtract the timestamp in the newest `manifest_*.txt` name from that file's modification time: that is how long last night's run took. If it would not finish by 06:00 IST, wait for tonight's 02:30 run instead.
 
 ```bash
 ssh dashmani-prod
 mkdir -p /root/pipeline-m1
 # 1. Disk. The dump lands on the same disk as Postgres, and backup.sh deletes the oldest of
-#    its 8 sets only AFTER it has written the new one. Size it from the LARGEST retained dump:
+#    its 7 sets only AFTER it has written the new one. Size it from the LARGEST retained dump:
 #    a failed run can leave a small partial file as the newest. No previous dump: stop and ask.
 df -h /opt/backups/dashmani
 LARGEST=$(ls -1S /opt/backups/dashmani/db_*.sql.gz | head -1)

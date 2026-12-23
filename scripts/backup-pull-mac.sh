@@ -2,9 +2,9 @@
 # =============================================================
 # Off-server copy of the production backups, run on the office Mac.
 #
-# The weekly backup (scripts/backup.sh) writes to /opt/backups/dashmani on the SAME
-# server it protects, and keeps only 4 weeks. This copies every complete set to the
-# external "Sud" drive and keeps ~6 months there, so losing the server (or its disk,
+# The nightly backup (scripts/backup.sh) writes to /opt/backups/dashmani on the SAME
+# server it protects, and keeps only 7 nights. This copies every complete set to the
+# external "Sud" drive and keeps ~7 months there, so losing the server (or its disk,
 # or the Linode account) does not lose the backups.
 #
 # Run daily by launchd (installed by scripts/install-backup-pull-mac.sh). Steps:
@@ -13,14 +13,18 @@
 #      server holds). The SSH key is limited on the server to `rrsync -ro` of that one
 #      folder, so it can read backups and nothing else;
 #   3. each set in the mirror whose SHA256SUMS_<ts>.txt exists (written LAST by the
-#      server, so the set is complete) is checked file by file with `shasum -a 256 -c`.
-#      Sets from before checksums existed are checked with `gzip -t` instead;
-#   4. a verified set is hard-linked into $DEST/sets/<ts>/ (no extra space while the
-#      mirror still holds it; it survives when the server prunes it), with a VERIFIED
-#      marker. Sets are never overwritten once verified;
-#   5. sets beyond KEEP_SETS (newest first) are deleted from $DEST/sets;
-#   6. alert when the newest verified set is older than STALE_DAYS — the server's
-#      weekly run failed (the 2026-10-25 run died in the disk-full outage, and the
+#      server, so the set is complete) is hard-linked into $DEST/sets/<ts>/ (no extra space
+#      while the mirror still holds it; it survives when the server prunes it). A set
+#      without that file is unfinished (the server was cut off half-way) and never taken;
+#   4. there every file is checked with `shasum -a 256 -c`, and only then a VERIFIED marker
+#      is written. Verified sets are never overwritten; one that fails is copied again;
+#   5. old sets are thinned out: the newest KEEP_NIGHTLY sets all stay; of the older ones,
+#      the newest set of each week stays, for KEEP_WEEKLY weeks. Both count sets, never
+#      days, so if the server stops making backups the ones we have are not aged away.
+#      At most MAX_DELETE sets go per run, so neither a mistake here nor a flood of fake
+#      sets on a hacked server can empty the drive in one go;
+#   6. alert when the newest verified set is older than STALE_HOURS — last night's run on
+#      the server failed (the 2026-10-25 run died in the disk-full outage, and the
 #      May–July 2026 runs failed silently for 15 weeks).
 # The status of the last run is in $DEST/STATUS.txt and ~/Library/Logs/dashmani-backup-pull.log.
 #
@@ -34,8 +38,10 @@ set -uo pipefail
 HOST="${BACKUP_HOST:-root@172.105.53.101}"
 KEY="${BACKUP_KEY:-$HOME/.ssh/dashmani_backup_pull}"
 DEST="${BACKUP_DEST:-/Volumes/Sud/dashmani-backups}"
-KEEP_SETS="${KEEP_SETS:-26}"     # weekly sets ≈ 6 months, ~45 GB at today's 1.7 GB/set
-STALE_DAYS="${STALE_DAYS:-8}"
+KEEP_NIGHTLY="${KEEP_NIGHTLY:-31}"  # then one a week:
+KEEP_WEEKLY="${KEEP_WEEKLY:-26}"    # together ~7 months, ~20 GB at 0.35 GB a set
+MAX_DELETE="${MAX_DELETE:-3}"
+STALE_HOURS="${STALE_HOURS:-26}"    # a set is made every 24 h; at 09:30 a missed night is 31 h
 # rsync 3.x (Homebrew). macOS's built-in openrsync sends options the server's `rrsync`
 # refuses ("invalid rsync-command syntax or options"), so it cannot be used here.
 RSYNC="${RSYNC:-$( [ -x /opt/homebrew/bin/rsync ] && echo /opt/homebrew/bin/rsync || echo /usr/local/bin/rsync )}"
@@ -70,68 +76,85 @@ if ! /usr/bin/caffeinate -i "$RSYNC" -rt --partial --delete --exclude '*.tmp' \
   status "FAILED: rsync"
   exit 1
 fi
-chmod 600 "$DEST"/mirror/* 2>/dev/null || true
+find "$DEST/mirror" -type f -exec chmod 600 {} + 2>/dev/null || true
 
 verified_new=0
 failed=0
-cd "$DEST/mirror" || exit 1
+gone() { alert "The Sud drive was disconnected during the backup copy."; exit 1; }
+cd "$DEST/mirror" || gone
 for stamp in $(ls -1 | sed -nE 's/^(db|uploads|config|manifest|SHA256SUMS)_([0-9]{8}_[0-9]{6}).*/\2/p' | sort -u); do
   set_dir="$DEST/sets/$stamp"
   [ -f "$set_dir/VERIFIED" ] && continue
-  files=( $(ls -1 | grep -E "^(db|uploads|config|manifest)_${stamp}\.") )
-  [ "${#files[@]}" -gt 0 ] || continue
-  if [ -f "SHA256SUMS_${stamp}.txt" ]; then
-    if ! /usr/bin/shasum -a 256 -c "SHA256SUMS_${stamp}.txt" > "/tmp/dashmani-sha-$stamp.log" 2>&1; then
-      alert "Backup set $stamp failed its checksum — it will be re-copied next run."
-      rm -f "db_${stamp}".* # force a fresh copy of the large file next time
-      failed=1
-      continue
-    fi
-    method="sha256 (server checksums)"
-  else
-    # Sets written before the server recorded checksums: an integrity test instead.
-    [ -f "db_${stamp}.sql.gz" ] || continue
-    ok=1
-    for f in "${files[@]}"; do
-      case "$f" in *.gz) /usr/bin/gzip -t "$f" 2>/dev/null || ok=0 ;; esac
-    done
-    if [ "$ok" != 1 ]; then
-      alert "Backup set $stamp is damaged (gzip test failed)."
-      failed=1
-      continue
-    fi
-    method="gzip -t (set predates server checksums)"
+  if [ ! -f "SHA256SUMS_${stamp}.txt" ]; then
+    log "skipping $stamp: no checksum file, so the server never finished it"
+    continue
   fi
   mkdir -p "$set_dir"
-  for f in "${files[@]}" "SHA256SUMS_${stamp}.txt"; do
-    [ -f "$f" ] && ln -f "$f" "$set_dir/$f"
+  for f in *_"$stamp".*; do
+    ln -f "$f" "$set_dir/$f" 2>/dev/null || cp -p "$f" "$set_dir/$f" # exFAT has no hard links
   done
-  printf 'verified %s by %s\n' "$(ts)" "$method" > "$set_dir/VERIFIED"
-  chmod 700 "$set_dir"
-  log "verified $stamp ($method)"
+  # Checked where it is kept and marked last, so a set that did not arrive whole never counts.
+  if ! result=$(cd "$set_dir" && /usr/bin/shasum -a 256 -c "SHA256SUMS_${stamp}.txt" 2>&1) \
+    || ! printf 'verified %s by sha256 (server checksums)\n' "$(ts)" > "$set_dir/VERIFIED"; then
+    log "$result"
+    alert "Backup set $stamp failed its check — it will be copied again at the next run."
+    rm -f ./*_"$stamp".* # the whole set: rsync would keep a damaged file of the right size
+    failed=1
+    continue
+  fi
+  log "verified $stamp"
   verified_new=$((verified_new + 1))
 done
 
-# Retention: keep the newest KEEP_SETS verified sets.
-cd "$DEST/sets" || exit 1
-ls -1d [0-9]*_[0-9]* 2>/dev/null | sort -r | tail -n +$((KEEP_SETS + 1)) | while read -r old; do
+cd "$DEST/sets" || gone
+
+# Verified sets, newest first. Exact names only: a folder kept here under any other name
+# (say 20261220_020001-keep) is never counted and never deleted.
+list_sets() {
+  local marker
+  for marker in */VERIFIED; do
+    [ -f "$marker" ] && echo "${marker%/VERIFIED}"
+  done | grep -E '^[0-9]{8}_[0-9]{6}$' | sort -r
+}
+
+# Reads list_sets, prints the sets that step 5 lets go. A date it can't read is kept.
+sets_to_delete() {
+  local name week last_week="" seen=0 weeks=0
+  while read -r name; do
+    seen=$((seen + 1))
+    [ "$seen" -le "$KEEP_NIGHTLY" ] && continue
+    week=$(date -j -f "%Y%m%d" "${name%%_*}" "+%G-%V" 2>/dev/null) || continue
+    if [ "$week" != "$last_week" ]; then
+      last_week=$week
+      weeks=$((weeks + 1))
+      [ "$weeks" -le "$KEEP_WEEKLY" ] && continue
+    fi
+    echo "$name"
+  done
+}
+
+list_sets | sets_to_delete | sort | head -n "$MAX_DELETE" | while read -r old; do
   log "removing old set $old"
   rm -rf "$DEST/sets/$old"
 done
 
-newest=$(ls -1d [0-9]*_[0-9]* 2>/dev/null | sort -r | head -1)
-count=$(ls -1d [0-9]*_[0-9]* 2>/dev/null | wc -l | tr -d ' ')
+# "Newest" ignores a set dated in the future (a wrong clock): it would hide every missed night.
+newest=$(list_sets | awk -v now="$(date -u +%Y%m%d_%H%M%S)" '$0 <= now { print; exit }')
+count=$(list_sets | wc -l | tr -d ' ')
 if [ -z "$newest" ]; then
   alert "No verified backup on the Sud drive yet."
   status "NO VERIFIED SET"
   exit 1
 fi
-newest_epoch=$(date -j -f "%Y%m%d_%H%M%S" "$newest" +%s 2>/dev/null || echo 0)
-age_days=$(( ( $(date +%s) - newest_epoch ) / 86400 ))
-if [ "$age_days" -gt "$STALE_DAYS" ]; then
-  alert "Newest backup is ${age_days} days old — the server's weekly backup has not run. Check /var/log/dashmani-backup.log on the server."
+# The set's name is the server's clock: UTC.
+newest_epoch=$(date -j -u -f "%Y%m%d_%H%M%S" "$newest" +%s 2>/dev/null || echo 0)
+age_hours=$(( ( $(date +%s) - newest_epoch ) / 3600 ))
+state="OK"
+if [ "$age_hours" -gt "$STALE_HOURS" ]; then
+  state="LATE"
+  alert "Last night's backup is missing: the newest is ${age_hours} hours old. Check /var/log/dashmani-backup.log on the server."
 fi
-summary="OK: $count verified set(s), newest $newest (${age_days}d old), $verified_new new this run$( [ "$failed" = 1 ] && echo ', SOME SETS FAILED')"
+summary="$state: $count verified set(s), newest $newest (${age_hours}h old), $verified_new new this run$( [ "$failed" = 1 ] && echo ', SOME SETS FAILED')"
 status "$summary"
 log "$summary"
 [ "$failed" = 1 ] && exit 1

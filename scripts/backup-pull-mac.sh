@@ -23,9 +23,9 @@
 #      days, so if the server stops making backups the ones we have are not aged away.
 #      At most MAX_DELETE sets go per run, so neither a mistake here nor a flood of fake
 #      sets on a hacked server can empty the drive in one go;
-#   6. alert when the newest verified set is older than STALE_HOURS — last night's run on
-#      the server failed (the 2026-10-25 run died in the disk-full outage, and the
-#      May–July 2026 runs failed silently for 15 weeks).
+#   6. alert when the set of the last nightly run is missing — that run failed on the server
+#      (the 2026-10-25 run died in the disk-full outage, and the May–July 2026 runs failed
+#      silently for 15 weeks). A set someone made by hand the day before does not hide it.
 # The status of the last run is in $DEST/STATUS.txt and ~/Library/Logs/dashmani-backup-pull.log.
 #
 # ⚠️ The sets hold the full database (client data, password hashes) and the config
@@ -41,7 +41,7 @@ DEST="${BACKUP_DEST:-/Volumes/Sud/dashmani-backups}"
 KEEP_NIGHTLY="${KEEP_NIGHTLY:-31}"  # then one a week:
 KEEP_WEEKLY="${KEEP_WEEKLY:-26}"    # together ~7 months, ~20 GB at 0.35 GB a set
 MAX_DELETE="${MAX_DELETE:-3}"
-STALE_HOURS="${STALE_HOURS:-26}"    # a set is made every 24 h; at 09:30 a missed night is 31 h
+BACKUP_HOUR_UTC="${BACKUP_HOUR_UTC:-21}"  # 02:30 IST; change it together with the server's crontab
 # rsync 3.x (Homebrew). macOS's built-in openrsync sends options the server's `rrsync`
 # refuses ("invalid rsync-command syntax or options"), so it cannot be used here.
 RSYNC="${RSYNC:-$( [ -x /opt/homebrew/bin/rsync ] && echo /opt/homebrew/bin/rsync || echo /usr/local/bin/rsync )}"
@@ -149,8 +149,10 @@ fi
 # The set's name is the server's clock: UTC.
 newest_epoch=$(date -j -u -f "%Y%m%d_%H%M%S" "$newest" +%s 2>/dev/null || echo 0)
 age_hours=$(( ( $(date +%s) - newest_epoch ) / 3600 ))
+# The last nightly run that should be here by now; it gets 2 hours to finish.
+due=$(( ( $(date +%s) - (BACKUP_HOUR_UTC + 2) * 3600 ) / 86400 * 86400 + BACKUP_HOUR_UTC * 3600 ))
 state="OK"
-if [ "$age_hours" -gt "$STALE_HOURS" ]; then
+if [ "$newest_epoch" -lt "$due" ]; then
   state="LATE"
   alert "Last night's backup is missing: the newest is ${age_hours} hours old. Check /var/log/dashmani-backup.log on the server."
 fi

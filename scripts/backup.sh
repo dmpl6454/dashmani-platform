@@ -249,7 +249,7 @@ prune_to "$MAX_BACKUPS"
 # Greppable success marker — its ABSENCE in /var/log/dashmani-backup.log after a
 # 21:00 UTC run means the backup failed; check the log. (The 2026 failure ran
 # silent for 15 weeks because nothing asserted success. Now the office Mac alerts at
-# 09:30 when the newest set is over 26 hours old.)
+# 09:30 when last night's set is missing.)
 BACKUP_DONE=1
 echo "[$TIMESTAMP] BACKUP OK"
 echo "Disk after backup: $(fmt_gb "$(avail_bytes)") free"

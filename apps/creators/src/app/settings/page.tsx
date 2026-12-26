@@ -275,7 +275,7 @@ function PayoutAccountCard({ me }: { me: CreatorMe }) {
       id="payout-account"
       title="Bank or UPI"
       intro={<>Where we pay you, in Indian rupees: a UPI id or an Indian bank account. Your details are <strong>stored encrypted</strong> and used
-        only to pay you — only our accounts team sees them. We email you whenever they change; if a change wasn&apos;t you, reply to that
+        only to pay you — only our team that makes payments sees them in full. We email you whenever they change; if a change wasn&apos;t you, reply to that
         email straight away. Outside India? Write to creators@digitalsukoon.com and we&apos;ll tell you what we need.</>}
     >
       {body}

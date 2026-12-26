@@ -26,7 +26,7 @@ export default function PrivacyPage() {
         <li>Your name, email address, country and (if you give it) phone number.</li>
         <li>Your password, stored only as a one-way hash — we can&apos;t read it. If you sign in with Google, we receive your name and verified email from Google, nothing else.</li>
         <li>When you accepted the creator terms and confirmed you are 18 or older, and your account&apos;s review status and any note our team wrote about it.</li>
-        <li>To pay you: your GSTIN or PAN and the name on it, and the bank account or UPI id you give us. These are <strong>stored encrypted</strong> and used only to pay you. Only our team that makes payments can see them in full; our accountants also see your GSTIN or PAN (and the name on it) for our tax filings.</li>
+        <li>To pay you: your GSTIN or PAN and the name on it, and the bank account or UPI id you give us. These are <strong>stored encrypted</strong> and used only to pay you and for the tax filings on those payments. Only our team that makes payments can see them in full; our accountants also see your GSTIN or PAN (and the name on it) for our tax filings.</li>
         <li>A record of each payment we make to you: the posts it covers, the amounts, GST and TDS, the GSTIN or PAN it was paid against, and where we sent the money.</li>
       </ul>
       <h3>From Facebook and Instagram (Meta)</h3>
@@ -45,7 +45,8 @@ export default function PrivacyPage() {
         <li>The page&apos;s link and name, the code you put in its bio to show it&apos;s yours, and when we checked it.</li>
         <li>
           For Instagram and YouTube pages: the public numbers of the page and its recent posts (followers, views, likes and the number of
-          comments), which we read from Instagram&apos;s and YouTube&apos;s public data while the page is on your account.
+          comments), which we read from Instagram&apos;s and YouTube&apos;s public data while the page is on your account. The numbers of a
+          YouTube video a brand booked are read for about two weeks after it went up, even if you remove the page.
         </li>
       </ul>
       <h3>Technical data</h3>
@@ -67,11 +68,13 @@ export default function PrivacyPage() {
       <h2>Who sees it</h2>
       <p>
         Our team, to review and support your account. Brands see only what is needed to choose a booking (page name, picture, public
-        statistics, your page&apos;s views and engagement rate over the last 28 days, a typical-views figure for your page, and the booking
-        price our team agrees with them) — never your asking price. We read how your page and posts perform, including figures only you
+        statistics, your page&apos;s views and engagement rate over the last 28 days, a typical-views figure for your page, the languages
+        you set for it, and the booking price our team agrees with them) — never your asking price. If you decline a booking, the brand
+        sees the reason you give. We read how your page and posts perform, including figures only you
         can see in your insights (for example views), and show brands those 28-day figures, a typical-views figure for your page and the
-        numbers of the posts they book. Your bank or UPI details are seen only by our team that makes payments. Our accountants see
-        your GSTIN or PAN and the payments we made to you, for our tax filings. We use service providers to host the service and send email, under agreements that let them use the data
+        numbers of the posts they book. Your full bank or UPI details are seen only by our team that makes payments. Our accountants see
+        your GSTIN or PAN and the payments we made to you, including a masked form of where each one went (such as the last four
+        digits), for our tax filings. We use service providers to host the service and send email, under agreements that let them use the data
         only for us. We share data with authorities only when the law requires it.
       </p>
 

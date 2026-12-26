@@ -725,7 +725,7 @@ describe("marketplace tracked links and post results", () => {
       const link = await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: LANDING });
       expect(link.status).toBe(409);
       expect(link.body.error.code).toBe("POSTS_ALREADY_LIVE");
-      expect(link.body.error.message).toContain("with a creator who is deciding or has accepted it, or with someone to post by hand — it might go up without a link, so a link can't be added now");
+      expect(link.body.error.message).toContain("with a creator who is deciding or has accepted it, or with someone to post by hand — it is up, or might go up, without a link, so a link can't be added now");
       expect((await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(409);
       // An Instagram container already holds the caption: the post goes up without the code.
       const publishing = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "queued" }] });
@@ -748,9 +748,14 @@ describe("marketplace tracked links and post results", () => {
       // A creator still deciding has the old text in front of them (the WhatsApp request was sent with
       // it, the offer page doesn't reload): they could accept it without the code. Refused too.
       const deciding = await makeBooking({
-        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "awaiting_creator", creator: true }],
+        items: [
+          { targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "awaiting_creator", creator: true },
+          { targetId: igAssetId, platform: "instagram", status: "posted_manual", permalink: "https://www.instagram.com/p/DUP2/", postedAt: new Date() },
+        ],
       });
-      expect((await asAdmin().put(`/admin/campaigns/${deciding.id}/tracking`, { landingUrl: null, couponCode: "EARLY10" })).status).toBe(409);
+      const two = await asAdmin().put(`/admin/campaigns/${deciding.id}/tracking`, { landingUrl: null, couponCode: "EARLY10" });
+      expect(two.status).toBe(409);
+      expect(two.body.error.message).toContain("2 posts of this campaign are already live, being published, with creators who are deciding or have accepted them, or with someone to post by hand — they are up, or might go up, without a code");
       expect(await prisma.campaignTracking.count({ where: { bookingId: deciding.id } })).toBe(0);
       // Our own page's post, queued but not started: the new text reaches it. No email claims a link
       // changed (there was none).
@@ -825,6 +830,40 @@ describe("marketplace tracked links and post results", () => {
       const again = await asAdmin().put(`/admin/campaigns/${coded.id}/tracking`, { landingUrl: null, couponCode: "DIWALI10" });
       expect(again.status).toBe(409);
       expect(again.body.error.code).toBe("POSTS_ALREADY_LIVE");
+    });
+
+    it("creators who accepted are told when their code comes out of a post not yet up, and only then", async () => {
+      const mails = () => vi.mocked(sendEmail).mock.calls.map((c) => ({ subject: String(c[0]?.subject ?? c[1] ?? ""), html: String(c[0]?.html ?? c[2] ?? "") }));
+      // A code-only campaign: taking the code out changes the accepted post, so the creator is emailed.
+      const codeOnly = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
+        tracking: { couponCode: "DIWALI10" },
+      });
+      await ensureLinks(codeOnly.id);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${codeOnly.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      await vi.waitFor(() => expect(mails().some((m) => m.subject.includes("coupon code for Brand Q was taken out"))).toBe(true));
+      // A link-only campaign whose post never had a code: the links-off email doesn't mention one.
+      const linkOnly = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
+        tracking: { landingUrl: LANDING },
+      });
+      await ensureLinks(linkOnly.id);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${linkOnly.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      await vi.waitFor(() => expect(mails().some((m) => m.subject.includes("link for Brand Q was turned off"))).toBe(true));
+      const off = mails().find((m) => m.subject.includes("link for Brand Q was turned off"))!;
+      expect(off.html).not.toContain("coupon code");
+      // The same with a code on the account but none on the campaign: the code comes out too, and says so.
+      const accountCode = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
+        tracking: { landingUrl: LANDING },
+      });
+      await ensureLinks(accountCode.id);
+      await prisma.campaignLink.updateMany({ where: { bookingId: accountCode.id }, data: { couponCode: "ASHA5" } });
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${accountCode.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      await vi.waitFor(() => expect(mails().some((m) => m.html.includes("without the link or the coupon code"))).toBe(true));
     });
 
     it("the history names both full links of a same-site change, however long", async () => {

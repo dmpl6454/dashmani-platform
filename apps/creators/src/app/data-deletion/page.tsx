@@ -126,7 +126,7 @@ function Instructions() {
       </p>
       <p>
         We keep a basic record of a closed account — your name, email address, country and the history of our reviews — so nobody can
-        reuse your email address to sign up as you. We also keep any GSTIN or PAN you gave us and, if we still owe you for a post or a post
+        reuse your email address to sign up as you. We also keep any GSTIN or PAN you gave us and, if we still owe you for a post, or a post
         you accepted may still go live, the bank or UPI details you gave us until that is settled. Email us if you want that record erased too.
       </p>
 
@@ -141,7 +141,9 @@ function Instructions() {
         Records of any bookings and payments are kept for as long as tax and accounting law requires, then deleted. They include the
         record of each payment we make to you, the numbers of the posts brands booked and, for a page that was added to a campaign,
         that page&apos;s details (its typical views are still deleted). A data-deletion request through Meta deletes those page details
-        at once for the pages you connected through Facebook, and the numbers of booked posts we read through your login. Everything
+        at once for the pages you connected through Facebook, along with the numbers of booked posts we read through your login and
+        the views figure kept with each booking; a campaign&apos;s record keeps the page&apos;s name and handle as the brand booked it,
+        and our price list keeps the last price set for the page. Everything
         else is deleted as described above and in the privacy policy. See the <Link href="/privacy">privacy policy</Link> for the full
         list of what we store.
       </p>

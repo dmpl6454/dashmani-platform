@@ -719,12 +719,12 @@ describe("marketplace tracked links and post results", () => {
       expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: LANDING })).status).toBe(200);
     });
 
-    it("a first link or code is refused once a creator accepted a post (to post by hand or for us to publish), or a post is being published", async () => {
+    it("a first link or code is refused once a creator has the post (deciding, to post by hand or for us to publish), or a post is being published", async () => {
       const byHand = await makeBooking({ items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "manual_pending", creator: true, accepted: true }] });
       const link = await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: LANDING });
       expect(link.status).toBe(409);
       expect(link.body.error.code).toBe("POSTS_ALREADY_LIVE");
-      expect(link.body.error.message).toContain("accepted by a creator or with someone to post by hand without a link, so a link can't be added now");
+      expect(link.body.error.message).toContain("offered to or accepted by a creator, or with someone to post by hand without a link, so a link can't be added now");
       expect((await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(409);
       // An Instagram container already holds the caption: the post goes up without the code.
       const publishing = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "queued" }] });
@@ -744,19 +744,63 @@ describe("marketplace tracked links and post results", () => {
       expect((await asAdmin().put(`/admin/campaigns/${accepted.id}/tracking`, { landingUrl: null, couponCode: "EARLY10" })).status).toBe(409);
       expect(await prisma.campaignTracking.count({ where: { bookingId: accepted.id } })).toBe(0);
       expect(await prisma.campaignLink.count({ where: { bookingId: accepted.id } })).toBe(0);
-      // Queued but not started, and a creator still deciding (they see the new text before accepting):
-      // the new text reaches them. No email claims a link changed (there was none).
-      vi.mocked(sendEmail).mockClear();
-      const queued = await makeBooking({
-        items: [
-          { targetId: igAssetId, platform: "instagram", status: "queued" },
-          { targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "awaiting_creator", creator: true },
-        ],
+      // A creator still deciding has the old text in front of them (the WhatsApp request was sent with
+      // it, the offer page doesn't reload): they could accept it without the code. Refused too.
+      const deciding = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "awaiting_creator", creator: true }],
       });
+      expect((await asAdmin().put(`/admin/campaigns/${deciding.id}/tracking`, { landingUrl: null, couponCode: "EARLY10" })).status).toBe(409);
+      expect(await prisma.campaignTracking.count({ where: { bookingId: deciding.id } })).toBe(0);
+      // Our own page's post, queued but not started: the new text reaches it. No email claims a link
+      // changed (there was none).
+      vi.mocked(sendEmail).mockClear();
+      const queued = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "queued" }] });
       expect((await asAdmin().put(`/admin/campaigns/${queued.id}/tracking`, { landingUrl: LANDING, couponCode: "EARLY10" })).status).toBe(200);
-      expect(await prisma.campaignLink.count({ where: { bookingId: queued.id, couponCode: "EARLY10" } })).toBe(2);
+      expect(await prisma.campaignLink.count({ where: { bookingId: queued.id, couponCode: "EARLY10" } })).toBe(1);
       await new Promise((r) => setTimeout(r, 50));
       expect(vi.mocked(sendEmail).mock.calls.length).toBe(0);
+    });
+
+    it("links turned back on, or a code set again, reach a creator's queued post only if they accepted it with them", async () => {
+      const S = 1000;
+      // Accepted with the link: the links go off (abuse), come back, and the post goes up as accepted.
+      const before = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
+        tracking: { landingUrl: LANDING },
+      });
+      await prisma.campaignBookingItem.update({ where: { id: before.items[0].id }, data: { creatorDecidedAt: new Date(Date.now() - 60 * S) } });
+      await ensureLinks(before.id);
+      expect((await asAdmin().put(`/admin/campaigns/${before.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      expect((await asAdmin().put(`/admin/campaigns/${before.id}/tracking`, { landingUrl: LANDING })).status).toBe(200);
+      expect((await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: before.id } })).landingUrl).toBe(LANDING);
+      // Accepted while the links were off: their text has no link, so the links stay off.
+      const after = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
+        tracking: { landingUrl: LANDING },
+      });
+      await ensureLinks(after.id);
+      expect((await asAdmin().put(`/admin/campaigns/${after.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      const offAt = (await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: after.id } })).linksOffAt!;
+      await prisma.campaignBookingItem.update({ where: { id: after.items[0].id }, data: { creatorDecidedAt: new Date(offAt.getTime() + S) } });
+      const back = await asAdmin().put(`/admin/campaigns/${after.id}/tracking`, { landingUrl: LANDING });
+      expect(back.status).toBe(409);
+      expect(back.body.error.message).toContain("offered to or accepted by a creator, while the links were off");
+      // A code taken off with the link and set again: fine for a creator who accepted it with the code,
+      // refused once a creator accepted without it.
+      const coded = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
+        tracking: { couponCode: "DIWALI10" },
+      });
+      await prisma.campaignBookingItem.update({ where: { id: coded.items[0].id }, data: { creatorDecidedAt: new Date(Date.now() - 60 * S) } });
+      await ensureLinks(coded.id); // the account's code is DIWALI10
+      expect((await asAdmin().put(`/admin/campaigns/${coded.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      expect((await asAdmin().put(`/admin/campaigns/${coded.id}/tracking`, { landingUrl: null, couponCode: "DIWALI10" })).status).toBe(200);
+      expect((await asAdmin().put(`/admin/campaigns/${coded.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      const codeOffAt = (await prisma.campaignTracking.findUniqueOrThrow({ where: { bookingId: coded.id } })).offAt!;
+      await prisma.campaignBookingItem.update({ where: { id: coded.items[0].id }, data: { creatorDecidedAt: new Date(codeOffAt.getTime() + S) } });
+      const again = await asAdmin().put(`/admin/campaigns/${coded.id}/tracking`, { landingUrl: null, couponCode: "DIWALI10" });
+      expect(again.status).toBe(409);
+      expect(again.body.error.code).toBe("POSTS_ALREADY_LIVE");
     });
 
     it("the history names both full links of a same-site change, however long", async () => {

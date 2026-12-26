@@ -26,7 +26,7 @@ export default function PrivacyPage() {
         <li>Your name, email address, country and (if you give it) phone number.</li>
         <li>Your password, stored only as a one-way hash — we can&apos;t read it. If you sign in with Google, we receive your name and verified email from Google, nothing else.</li>
         <li>When you accepted the creator terms and confirmed you are 18 or older, and your account&apos;s review status and any note our team wrote about it.</li>
-        <li>To pay you: your GSTIN or PAN and the name on it, and the bank account or UPI id you give us. These are <strong>stored encrypted</strong> and used only to pay you; only our team that makes payments can see the full numbers.</li>
+        <li>To pay you: your GSTIN or PAN and the name on it, and the bank account or UPI id you give us. These are <strong>stored encrypted</strong> and used only to pay you; only our team that makes payments, and our accountants for our tax filings, can see the full numbers.</li>
         <li>A record of each payment we make to you: the posts it covers, the amounts, GST and TDS, the GSTIN or PAN it was paid against, and where we sent the money.</li>
       </ul>
       <h3>From Facebook and Instagram (Meta)</h3>
@@ -34,12 +34,20 @@ export default function PrivacyPage() {
         <li>Your Facebook user ID and name, which permissions you granted, and when the access expires.</li>
         <li>The access tokens Meta issues for your account and your Pages. These are <strong>stored encrypted</strong> and are never shown to anyone, including our staff.</li>
         <li>For each Page and Instagram professional account you choose to share: its ID, name, username, profile picture, follower and post counts, your role on the Page, whether we can publish to it, and its recent insights (such as views and engagement over 28 days).</li>
-        <li>How your recent posts perform — views, likes and comments — including figures only you can see in your insights (for example views), and the same numbers for the posts brands book through us.</li>
+        <li>How your recent posts perform — views, likes and the number of comments — including figures only you can see in your insights (for example views), and the same numbers for the posts brands book through us.</li>
       </ul>
       <p>
         We do <strong>not</strong> read your personal Facebook profile, friends list, private messages, comments, ad accounts or payment
         methods. We don&apos;t ask Meta for permission to do any of those things.
       </p>
+      <h3>Pages you add by link (Instagram, YouTube, X)</h3>
+      <ul>
+        <li>The page&apos;s link and name, the code you put in its bio to show it&apos;s yours, and when we checked it.</li>
+        <li>
+          For Instagram and YouTube pages: the public numbers of the page and its recent posts (followers, views, likes and the number of
+          comments), which we read from Instagram&apos;s and YouTube&apos;s public data while the page is on your account.
+        </li>
+      </ul>
       <h3>Technical data</h3>
       <p>
         Our servers keep short-lived logs of requests (time, IP address, the page asked for) to keep the service secure and working.
@@ -49,7 +57,7 @@ export default function PrivacyPage() {
       <h2>Why we use it</h2>
       <ul>
         <li>To run your account: signing in, confirming your email, password resets and messages about your account.</li>
-        <li>To review your profile: checking that the pages are yours, active, and that we can publish to them.</li>
+        <li>To review your profile: checking that the pages are yours, active, and that we can publish to them, and how their recent posts perform.</li>
         <li>To offer your pages to brands: showing a page&apos;s name, picture, public statistics and a typical-views figure (worked out from how your recent posts perform) to brands considering a booking.</li>
         <li>To publish the campaigns you accept, report how they performed, and pay you.</li>
         <li>To prevent fraud and keep the service secure, and to meet legal obligations such as tax and accounting records.</li>
@@ -70,14 +78,17 @@ export default function PrivacyPage() {
       <ul>
         <li><strong>While your account is open</strong>, we keep your account and page data so the service works.</li>
         <li>
-          <strong>Meta access tokens</strong> are deleted straight away — and we stop reading your pages — when you disconnect Facebook in
+          <strong>Meta access tokens</strong> are deleted straight away — and we stop reading the pages you connected through Facebook — when you disconnect Facebook in
           the portal, remove “Post Automation 2” on Facebook, close your account, or send us a data-deletion request through Meta.
         </li>
         <li>
           <strong>Page details and insights</strong> (page names, pictures, follower counts, 28-day figures and typical views) are deleted 30 days
-          after a page is disconnected, your Facebook connection is removed (in the portal or by removing our app on Facebook), or your
-          account is closed, except that a page that was booked keeps its name and details with the booking&apos;s record (its typical
-          views are still deleted). A data-deletion request through Meta deletes them at once.
+          after a page is disconnected or removed on the Pages screen, your Facebook connection is removed (in the portal or by removing our
+          app on Facebook), or your account is closed. A page that was added to a campaign keeps its details (name, picture, follower and
+          post counts, last 28-day figures and your prices) with that campaign&apos;s record, and so does the Facebook account it came
+          through (your Facebook user ID and name, never a token). Its typical views are still deleted, but a booking keeps the views
+          figure the brand was shown when it booked. A data-deletion request through Meta deletes all of this at once for the pages you
+          connected through Facebook.
         </li>
         <li>
           <strong>When you close your account</strong>, we keep a basic record of it — your name, email address, country and the history of
@@ -97,7 +108,7 @@ export default function PrivacyPage() {
       <h2>Deleting your data</h2>
       <p>You can delete your data in any of these ways:</p>
       <ul>
-        <li>Disconnect Facebook on the <Link href="/connect">Pages</Link> screen, or close your account in <Link href="/settings">Settings</Link>.</li>
+        <li>Disconnect Facebook, or remove a page you added by link, on the <Link href="/connect">Pages</Link> screen, or close your account in <Link href="/settings">Settings</Link>.</li>
         <li>
           Remove “Post Automation 2” from your Facebook account (Facebook → Settings → Business integrations). Meta tells us, and we
           delete the data we hold from that connection as described above — at once if you also ask Facebook to request deletion.

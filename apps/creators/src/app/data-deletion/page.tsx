@@ -99,8 +99,9 @@ function Instructions() {
       <h2>1. Remove our app from Facebook</h2>
       <p>
         In Facebook, open <strong>Settings &amp; privacy → Settings → Business integrations</strong> (on some accounts: Apps and websites),
-        find <strong>“Post Automation 2”</strong> and remove it. When Facebook tells us, we stop reading your pages and delete our copy of
-        your access tokens straight away; the page details and insights we collected are deleted within 30 days.
+        find <strong>“Post Automation 2”</strong> and remove it. When Facebook tells us, we stop reading the pages you connected through
+        Facebook and delete our copy of your access tokens straight away; the page details and insights we collected are deleted 30 days
+        later (see What we keep, below).
       </p>
       <p>
         If you also choose to have Facebook ask us to delete your data, Meta sends us a deletion request and we delete your access
@@ -111,7 +112,8 @@ function Instructions() {
       <h2>2. Disconnect Facebook in the portal</h2>
       <p>
         <Link href="/login?next=%2Fconnect">Sign in</Link> and choose <strong>Pages → Disconnect</strong>. We delete our copy of your access
-        tokens at once and stop reading your pages; the page details and insights we collected are deleted within 30 days. Your creator
+        tokens at once and stop reading the pages you connected through Facebook; the page details and insights we collected are deleted
+        30 days later (see What we keep, below). Pages you added by link stay until you remove them on the same screen. Your creator
         account stays open, and you can connect again later.
       </p>
 
@@ -119,11 +121,13 @@ function Instructions() {
       <p>
         If you have a Digital Sukoon Creators account, <Link href="/login?next=%2Fsettings">sign in</Link> and choose{" "}
         <strong>Settings → Close my account</strong>. That disconnects Facebook, deletes our copy of your access tokens at once and takes
-        your pages off Digital Sukoon Creators. The page details and insights we collected are deleted within 30 days.
+        your pages off Digital Sukoon Creators. The page details and insights we collected, including those of pages you added by link,
+        are deleted 30 days later (see What we keep, below).
       </p>
       <p>
         We keep a basic record of a closed account — your name, email address, country and the history of our reviews — so nobody can
-        reuse your email address to sign up as you. Email us if you want that record erased too.
+        reuse your email address to sign up as you. We also keep any GSTIN or PAN you gave us and, if we still owe you for a post, the
+        bank or UPI details you gave us until it is settled. Email us if you want that record erased too.
       </p>
 
       <h2>4. Email us</h2>
@@ -134,9 +138,12 @@ function Instructions() {
 
       <h2>What we keep</h2>
       <p>
-        Records of any bookings and payments are kept for as long as tax and accounting law requires, then deleted. A data-deletion
-        request through Meta also removes the numbers of booked posts we read through your login. Everything else is deleted as
-        described above. See the <Link href="/privacy">privacy policy</Link> for the full list of what we store.
+        Records of any bookings and payments are kept for as long as tax and accounting law requires, then deleted. They include the
+        record of each payment we make to you, the numbers of the posts brands booked and, for a page that was added to a campaign,
+        that page&apos;s details (its typical views are still deleted). A data-deletion request through Meta deletes those page details
+        at once for the pages you connected through Facebook, and the numbers of booked posts we read through your login. Everything
+        else is deleted as described above and in the privacy policy. See the <Link href="/privacy">privacy policy</Link> for the full
+        list of what we store.
       </p>
     </>
   );

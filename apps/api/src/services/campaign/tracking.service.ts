@@ -629,10 +629,14 @@ export async function setAdminTracking(
   //  • A campaign code: a post lacks it unless its account's own code was in its text — tracking
   //    was in effect when the post started (it still is, or the post started before the link and
   //    code were both taken off).
-  // A post whose start time is unknown (being published, accepted by its creator, or with a creator
-  // or our team to post by hand) counts as started now. Every way back on is guarded like this, so
-  // a post that started while tracking was off can never be credited with a link or code, and a
-  // creator's page never gets text they didn't accept (creator terms §3 and §5).
+  // A creator's post starts when its text is fixed for the creator: when they accept it for us to
+  // publish, or — at a time we don't know, so now — while they are deciding or posting it by hand.
+  // Any other post whose start time is unknown (being published, or with our team to post by hand)
+  // counts as started now. Every way back on is guarded like this, so a post that started while
+  // tracking was off can never be credited with a link or code, and we never ADD a link or code to
+  // a post a creator has in front of them or has accepted (creator terms §3 and §5). Taking them
+  // away (links off, or link and code both removed) still changes a post not yet up: that is the
+  // kill switch, and creators are emailed when their link goes off.
   const restoresLink = !cur?.landingUrl && !!cur?.previousLandingUrl && !!landing;
   const addsLink = !cur?.landingUrl && !cur?.previousLandingUrl && !!landing;
   const addsCode = !cur?.couponCode && !!couponNext;
@@ -661,8 +665,8 @@ export async function setAdminTracking(
         409,
         "POSTS_ALREADY_LIVE",
         restoresLink && what === "the link"
-          ? `${n === 1 ? "A post of this campaign" : `${n} posts of this campaign`} went up, or may have, while the links were off and wouldn't carry the link — so the links can't be turned back on.`
-          : `${n === 1 ? "A post of this campaign is" : `${n} posts of this campaign are`} already live, being published, accepted by a creator or with someone to post by hand without ${what}, so ${what} can't be added now.`,
+          ? `${n === 1 ? "A post of this campaign" : `${n} posts of this campaign`} went up (or may have), or ${n === 1 ? "was" : "were"} offered to or accepted by a creator, while the links were off and wouldn't carry the link — so the links can't be turned back on.`
+          : `${n === 1 ? "A post of this campaign is" : `${n} posts of this campaign are`} already live, being published, offered to or accepted by a creator, or with someone to post by hand without ${what}, so ${what} can't be added now.`,
       );
     }
   }
@@ -694,8 +698,8 @@ export async function setAdminTracking(
   }
   if (inLinkStatus) await ensureLinks(bookingId);
   // Creators who accepted are told when their link opens elsewhere, is turned off, or works again.
-  // A first link needs no email: no creator has accepted a post yet (that is refused above), and the
-  // publisher puts the link into the posts it makes.
+  // A first link needs no email: no creator has a post of this campaign in front of them yet (that is
+  // refused above), and the publisher puts the link into the posts it makes.
   if (inLinkStatus) {
     const change = restoresLink ? "restored" : oldHost && oldHost !== newHost ? (newHost ? "moved" : "off") : null;
     if (change) void notifyCreatorsOfLinkChange(bookingId, b.brand, newHost, change).catch((err) => warnOnce("link change email failed", err));
@@ -710,25 +714,34 @@ export async function setAdminTracking(
  */
 const MAY_BE_POSTED_PREFIXES = ["Meta didn't confirm the Facebook post"];
 
+/** postedAt: when the post's text was fixed (went live, or a creator accepted it for us to publish); null = unknown, counts as now. */
 type StartedItem = { targetType: string; targetId: string; status: string; postedAt: Date | null };
 
 /**
  * Posts of a booking that may already carry the text they were given: live (postedAt is when it
- * went live), or — at a time we don't know — being published (the platform holds the caption, or
- * the publisher is posting it right now), handed to our team after the platform may already have
- * taken it, or accepted by their creator: to post by hand, or waiting for us to publish it. A
- * creator accepted exactly the text they were shown, so we never add a link or code to it later
- * (creator terms §3 and §5), even though the publisher would otherwise put it into the post.
+ * went live), accepted by their creator for us to publish (postedAt is when they accepted: the
+ * text they accepted is the text we must post), or — at a time we don't know — being published
+ * (the platform holds the caption, or the publisher is posting it right now), handed to our team
+ * after the platform may already have taken it, offered to a creator who is still deciding (the
+ * WhatsApp request and the offer page show the text as it was when they were sent or opened), or
+ * accepted by a creator to post by hand. We never add a link or code to a creator's post once
+ * they have it in front of them (creator terms §3 and §5), even though the publisher would put
+ * it into the post.
  */
 async function startedItems(bookingId: string): Promise<StartedItem[]> {
+  const now = new Date();
   const rows = await prisma.campaignBookingItem.findMany({
     where: {
       bookingId,
       OR: [
         { status: { in: [...LIVE_ITEM_STATUSES] } },
         { status: "queued", containerId: { not: null } },
-        { status: "queued", lockedUntil: { gt: new Date() } },
-        { status: { in: ["manual_pending", "queued"] }, targetType: "creator_asset", creatorDecidedAt: { not: null }, creatorDeclineReason: null },
+        { status: "queued", lockedUntil: { gt: now } },
+        {
+          targetType: "creator_asset",
+          creatorDeclineReason: null,
+          OR: [{ status: "awaiting_creator" }, { status: { in: ["manual_pending", "queued"] }, creatorDecidedAt: { not: null } }],
+        },
         {
           status: "manual_pending",
           targetType: { not: "creator_asset" },
@@ -736,10 +749,20 @@ async function startedItems(bookingId: string): Promise<StartedItem[]> {
         },
       ],
     },
-    select: { targetType: true, targetId: true, status: true, postedAt: true },
+    select: { targetType: true, targetId: true, status: true, postedAt: true, creatorDecidedAt: true, containerId: true, lockedUntil: true },
   });
-  // Only a live post has a known start; every other one may have started at any time.
-  return rows.map((r) => ({ ...r, postedAt: (LIVE_ITEM_STATUSES as readonly string[]).includes(r.status) ? r.postedAt : null }));
+  return rows.map((r) => {
+    const live = (LIVE_ITEM_STATUSES as readonly string[]).includes(r.status);
+    // Accepted, waiting for us, and the publisher hasn't started: its text is the one accepted.
+    const acceptedForUs =
+      r.targetType === "creator_asset" && r.status === "queued" && r.creatorDecidedAt != null && r.containerId == null && !(r.lockedUntil && r.lockedUntil > now);
+    return {
+      targetType: r.targetType,
+      targetId: r.targetId,
+      status: r.status,
+      postedAt: live ? r.postedAt : acceptedForUs ? r.creatorDecidedAt : null,
+    };
+  });
 }
 
 /**

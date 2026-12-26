@@ -426,14 +426,6 @@ All schema changes go through `packages/db/prisma/schema.prisma`. Run `db:genera
 
 ---
 
-## Website (digitalsukoon.com): cached media, quiet background tab (2026-12-27 review, `review/web-2026-12`, no DDL)
-
-- ⚠️ **nginx change, applied by hand:** `nginx/digitalsukoon.com` gains a `location` for `/work/*` (the case-study videos, 40 MB), `/clients/*` and the logo files with `Cache-Control: public, max-age=86400`. They fell under `location /` (`no-cache`), so every visit re-asked the server for each one and Cloudflare could not serve them from its edge. The deploy does NOT copy nginx files: after merging, copy the file to `/etc/nginx/sites-available/`, `nginx -t`, `systemctl reload nginx`. ⚠️ These names carry no hash: a replaced video under the same name can show the old one for up to a day (purge it in Cloudflare, or give the new file a new name).
-- **`ChannelSurf`'s 700 ms timer** (clock, view counter, tile flicker) does nothing while the tab is hidden; each tick re-rendered the whole page in background tabs.
-- **OpenAI pixel** is initialised with `debug:false` (it logged to every visitor's console).
-- **Form fields are 16 px on phones** (`.input`), so iOS Safari does not zoom into the contact form.
-- Left: `ChannelSurf` renders only the channel on screen, so six of the seven sections are not in the static HTML that crawlers read. Fixing it means rendering every channel and hiding the inactive ones, which touches the page's animation and focus handling; it needs its own PR and a design check. The ten case videos (40 MB) are not re-encoded.
-
 ## Portal hero / auth-page implementation method
 
 When the user asks to redo the **hero / sign-in / sign-up page** for any portal (internal, client, hr, jobs, etc.), follow this method — the *design* changes, the *method* does not:
@@ -895,6 +887,14 @@ A review that drove the client portal, the creator portal and the staff side as 
 - **A booking whose posts are ALL on creator pages is approved by the system the moment it reaches `paid_pending_review`** (offline submit in `payment.service` checkout, or the Razorpay webhook) — `autoApproveCreatorOnly()` (review.service) → `approve(id, null)` (system actor, `reviewedById` null) → offered to each creator, who is the reviewer. Event "Creator pages only — sent straight to the creators…". No staff "to review" email; offline submits skip the "submitted for review" email (the client gets "approved"); online payments still get the receipt email. ⚠️ A booking with ANY of our own pages (meta_asset / social_account) still waits for staff. Never throws: a failure leaves it in the staff queue.
 - **WhatsApp booking requests are sent the moment they are queued** (`kickSend` in creator-whatsapp.service, off the request path; if a pass is running, one more runs after it). Before, the minute tick meant a creator who accepted in the portal within seconds never got the WhatsApp request (Jaimish, 2026-12-01). `WHATSAPP_SEND_ON_QUEUE=0` turns it off (the WhatsApp tests do, and drive the tick themselves).
 - Tests: `creator-marketplace.test.ts` "creator pages only: submitting sends it straight to the creator…" (red-green checked), the two checkout tests now expect `approved`; `creator-whatsapp.test.ts` "sends the request the moment it is offered".
+
+## Website (digitalsukoon.com): cached media, quiet background tab (2026-12-27 review, `review/web-2026-12`, no DDL)
+
+- ⚠️ **nginx change, applied by hand:** `nginx/digitalsukoon.com` gains a `location` for `/work/*` (the case-study videos, 40 MB), `/clients/*` and the logo files with `Cache-Control: public, max-age=86400`. They fell under `location /` (`no-cache`), so every visit re-asked the server for each one and Cloudflare could not serve them from its edge. The deploy does NOT copy nginx files: after merging, copy the file to `/etc/nginx/sites-available/`, `nginx -t`, `systemctl reload nginx`. ⚠️ These names carry no hash: a replaced video under the same name can show the old one for up to a day (purge it in Cloudflare, or give the new file a new name).
+- **`ChannelSurf`'s 700 ms timer** (clock, view counter, tile flicker) does nothing while the tab is hidden; each tick re-rendered the whole page in background tabs.
+- **OpenAI pixel** is initialised with `debug:false` (it logged to every visitor's console).
+- **Form fields are 16 px on phones** (`.input`), so iOS Safari does not zoom into the contact form.
+- Left: `ChannelSurf` renders only the channel on screen, so six of the seven sections are not in the static HTML that crawlers read. Fixing it means rendering every channel and hiding the inactive ones, which touches the page's animation and focus handling; it needs its own PR and a design check. The ten case videos (40 MB) are not re-encoded.
 
 ## WhatsApp support button on every domain + "Report a problem" form (2026-12-03, owner ask, no DDL)
 

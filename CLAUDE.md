@@ -535,6 +535,16 @@ See [.planning/AUTH-LOCKOUT-FIXES.md](.planning/AUTH-LOCKOUT-FIXES.md) for the f
 
 ---
 
+## HR portal: scheduled-post time, lighter report page, honest loading (2026-12-27 review, `review/hr-portal-2026-12`, no DDL)
+
+- **A scheduled post's time no longer moves.** The daily-report form filled its `datetime-local` input with `toISOString().slice(0, 16)` (UTC) and read it back as local time, so each load-then-"Update Links" moved the time 5 h 30 min earlier. It now uses `datetimeLocalValue()` (`packages/shared/src/utils/date.ts`, device-local parts). ⚠️ Never put a UTC string in a `datetime-local` input. Test: `tests/datetime-local-value.test.ts` (timezone-independent: it builds dates from local parts; never set `process.env.TZ` inside a test, CI runs in UTC and Node does not reliably re-read it).
+- **`formatReport` returns `updatedAt`.** The report page compares it with a draft's save time; it was never sent, so any draft beat the submitted report.
+- **History:** `getMyReports` returns a whole dated range (≤ `MY_REPORTS_RANGE_MAX` 366; "30 Days" spans 31 dates and lost one to the old flat 30) and the newest `MY_REPORTS_RECENT` (30) with no dates; the page then says "Latest 30 reports". Tests in `daily-report.test.ts` (red-green checked).
+- **Fewer requests:** `/hr/accounts` is reused for 5 minutes and not refetched on focus; `/hr/reports/today` polls every 5 minutes, not every minute (a submit calls `mutate()`; focus still refetches).
+- **`/report` first-load JS 169 → 122 kB:** it imports `canonicalKey`, `instagramEmbedUrl`, `isPlatformInsightSupported` by module path, not from the `@dashmani/shared` barrel. ⚠️ 40 other HR files still import the barrel; move them when you touch them.
+- **Honest states:** the dashboard shows "—" and a placeholder until today's report is known (it said "Pending · Action Required: Submit your links" to people who had submitted) and `LoadError` if it fails; the plan page shows `LoadError` instead of an empty saveable form after a failed load (saving it overwrote the stored plan); the report page says so when the account list fails to load.
+- **Phones:** the salary-slips and team tables scroll sideways instead of clipping.
+
 ## Pipeline: internal project/campaign lifecycle board (HR portal, shipped 2026-09-29, PRs #169–#175)
 
 **What it is.** The HR portal serves `/pipeline` (the board) and `/pipeline/[id]` (the project page).

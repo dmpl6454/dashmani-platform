@@ -1,7 +1,7 @@
 "use client";
 
 import { Eye, Heart, MessageCircle, Info } from "lucide-react";
-import { isPlatformInsightSupported } from "@dashmani/shared";
+import { isPlatformInsightSupported } from "@dashmani/shared/src/utils/social-insights";
 
 function fmtCompact(n: number | null | undefined): string {
   if (n == null) return "—";

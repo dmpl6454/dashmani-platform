@@ -12,6 +12,7 @@ import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip,
   ResponsiveContainer, CartesianGrid,
 } from "recharts";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 function fmtCompact(n: number | null | undefined): string {
   if (n == null) return "—";
@@ -57,7 +58,7 @@ const DATE_PRESETS = [
 export default function AccountDetailPage() {
   const { id } = useParams();
   const router = useRouter();
-  const { data, isLoading, mutate } = useAccount(id as string);
+  const { data, error: accountError, isLoading, mutate } = useAccount(id as string);
   const [employees, setEmployees] = useState<any[]>([]);
   const [selectedEmployee, setSelectedEmployee] = useState("");
   const [empSearch, setEmpSearch] = useState("");
@@ -67,14 +68,17 @@ export default function AccountDetailPage() {
   const [deleting, setDeleting] = useState(false);
 
   // Link stats date range
+  // Date keys come from the device's own calendar date (IST for everyone here), never from
+  // toISOString(): that is the UTC date, a day behind until 05:30 IST, so "today" and the
+  // presets pointed at yesterday every early morning.
   const today = new Date();
-  const todayStr = today.toISOString().slice(0, 10);
-  const [statsStartDate, setStatsStartDate] = useState(
-    new Date(today.getTime() - 29 * 86400000).toISOString().slice(0, 10)
-  );
+  const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const daysAgoKey = (days: number) => dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - days));
+  const todayStr = dayKey(today);
+  const [statsStartDate, setStatsStartDate] = useState(daysAgoKey(29));
   const [statsEndDate, setStatsEndDate] = useState(todayStr);
   const activePreset = DATE_PRESETS.find(
-    (p) => statsStartDate === new Date(today.getTime() - p.days * 86400000).toISOString().slice(0, 10) && statsEndDate === todayStr
+    (p) => statsStartDate === daysAgoKey(p.days) && statsEndDate === todayStr
   )?.label ?? null;
 
   const { data: statsData, isLoading: statsLoading } = useAccountLinkStats(id as string, statsStartDate, statsEndDate);
@@ -115,6 +119,7 @@ export default function AccountDetailPage() {
 
   if (isLoading) return <div className="flex items-center justify-center h-64"><BoxesLoader /></div>;
   const account = (data as any)?.data;
+  if (!account && accountError) return <LoadFailed what="This account" onRetry={() => mutate()} />;
   if (!account) return <div className="text-[12.5px] text-ds-t3 text-center py-12">Account not found</div>;
 
   const activeAssignments = account.assignments?.filter((a: any) => !a.unassignedAt) || [];
@@ -278,7 +283,7 @@ export default function AccountDetailPage() {
                 <button
                   key={p.label}
                   onClick={() => {
-                    setStatsStartDate(new Date(today.getTime() - p.days * 86400000).toISOString().slice(0, 10));
+                    setStatsStartDate(daysAgoKey(p.days));
                     setStatsEndDate(todayStr);
                   }}
                   className={`h-[26px] px-3 rounded-[13px] text-[11px] font-semibold whitespace-nowrap transition-colors ${

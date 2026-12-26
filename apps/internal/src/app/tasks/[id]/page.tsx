@@ -7,6 +7,7 @@ import { apiFetch } from "@/lib/api";
 import { useEmployees } from "@/lib/hooks/use-employees";
 import { usePageTitle } from "@/lib/hooks/use-page-title";
 import { BoxesLoader } from "@/components/boxes-loader";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 const STATUS_LABELS: Record<string, string> = {
   TODO: "To Do", IN_PROGRESS: "In Progress", IN_REVIEW: "In Review", DONE: "Done", CANCELLED: "Cancelled",
@@ -41,7 +42,7 @@ export default function TaskDetailPage() {
   usePageTitle("Task Detail");
   const { id } = useParams();
   const router = useRouter();
-  const { data, isLoading, mutate } = useTask(id as string);
+  const { data, error: taskError, isLoading, mutate } = useTask(id as string);
   const [comment, setComment] = useState("");
   const [commenting, setCommenting] = useState(false);
   const [reassigning, setReassigning] = useState(false);
@@ -52,6 +53,7 @@ export default function TaskDetailPage() {
 
   if (isLoading) return <div className="flex items-center justify-center h-64"><BoxesLoader /></div>;
   const task = (data as any)?.data;
+  if (!task && taskError) return <LoadFailed what="This task" onRetry={() => mutate()} />;
   if (!task) return <div className="mt-[26px] px-5 py-14 text-center rounded-[8px] bg-ds-card border border-dashed border-ds-line2 text-[12.5px] text-ds-t3">Task not found</div>;
 
   async function handleStatusChange(status: string) {

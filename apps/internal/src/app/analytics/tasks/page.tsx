@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { useTaskAnalytics } from "@/lib/hooks/use-analytics";
 import { formatStatus } from "@dashmani/shared";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 const pct = (n: number, d: number) => `${d > 0 ? Math.min(100, Math.round((n / d) * 100)) : 0}%`;
 const rgba = (hex: string, a: number) => {
@@ -49,7 +50,7 @@ function Card({ title, children, className = "" }: { title: string; children: Re
 }
 
 export default function TaskAnalyticsPage() {
-  const { data, isLoading } = useTaskAnalytics();
+  const { data, error, isLoading, mutate } = useTaskAnalytics();
   const tasks = (data as any)?.data;
 
   if (isLoading) {
@@ -66,6 +67,9 @@ export default function TaskAnalyticsPage() {
       </div>
     );
   }
+
+  // Without this a failed load drew "Total Tasks 0 · Completion Rate 0%" as if it were real.
+  if (error && !data) return <LoadFailed what="Task analytics" onRetry={() => mutate()} className="mt-10" />;
 
   const statCards = [
     { title: "Total Tasks", value: tasks?.totalTasks ?? 0, sub: "all time", color: "text-ds-text" },

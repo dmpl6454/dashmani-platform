@@ -48,7 +48,7 @@ export default function ExpensesPage() {
   usePageTitle("Expense Claims");
   const [filter, setFilter] = useState<string>("PENDING");
   // One request for every status, filtered here so each tab can show its count.
-  const { data, error, isLoading, mutate } = useSWR(`/admin/expenses`, (url) => apiFetch<any>(url), { refreshInterval: 15000 });
+  const { data, error, isLoading, mutate } = useSWR(`/admin/expenses`, (url) => apiFetch<any>(url), { refreshInterval: 60000 });
   const all: any[] = (data as any)?.data ?? [];
   const expenses = all.filter((e) => e.status === filter);
   const count = (s: string) => all.filter((e) => e.status === s).length;

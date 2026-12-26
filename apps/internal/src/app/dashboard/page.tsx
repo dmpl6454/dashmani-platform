@@ -183,7 +183,11 @@ export default function DashboardPage() {
 
   // Dates are always passed so the trend array covers the selected window
   // (without them the endpoint falls back to a fixed 14 days).
-  const { data, isLoading } = useOverviewStats(linkStart, linkEnd, true);
+  const { data, error: statsError, isLoading: statsLoading, mutate: retryStats } = useOverviewStats(linkStart, linkEnd, true);
+  // A failed load used to render as real zeros ("Employees 0 · Submitted Today 0%"). With no
+  // figures to show, keep every number on its "—" placeholder and say the load failed.
+  const statsFailed = !!statsError && !data;
+  const isLoading = statsLoading || statsFailed;
   const stats = (data as any)?.data || {};
   const pendingEmployees: number = stats.pendingEmployees ?? 0;
 
@@ -277,13 +281,15 @@ export default function DashboardPage() {
     { key: "instagram", label: "Instagram" }, { key: "snapchat", label: "Snapchat" },
   ];
   const [perfMetric, setPerfMetric] = useState("links");
-  const { data: leaderboardData } = useSWR(
-    `/admin/reports/leaderboard?startDate=${perfStart}&endDate=${perfEnd}`,
+  // The two leaderboards feed only the non-default tabs of Top Performers, so they are not
+  // requested until one of those tabs is opened ("Links" reads the links-analytics payload).
+  const { data: leaderboardData, isLoading: leaderboardLoading } = useSWR(
+    perfMetric === "engagement" ? `/admin/reports/leaderboard?startDate=${perfStart}&endDate=${perfEnd}` : null,
     (url: string) => apiFetch<any>(url),
     { revalidateOnFocus: false, dedupingInterval: 300_000 },
   );
   const leaderboardRows: any[] = (leaderboardData as any)?.data ?? [];
-  const { data: platformLbData } = usePlatformLeaderboards(perfStart, perfEnd);
+  const { data: platformLbData, isLoading: platformLbLoading } = usePlatformLeaderboards(perfStart, perfEnd, ["youtube", "facebook", "instagram", "snapchat"].includes(perfMetric));
   const platformBoards: Record<string, any[]> = (platformLbData as any)?.data ?? {};
 
   // Each row: { employeeId, name, primary (teal figure), secondary (grey badge) }.
@@ -510,6 +516,15 @@ export default function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {statsFailed && (
+        <div role="alert" className="mb-3 flex items-center justify-between gap-3 flex-wrap rounded-[6px] border border-ds-red/40 bg-ds-red/[.08] px-3.5 py-2.5 text-[12.5px] text-ds-text">
+          <span>Couldn&apos;t load today&apos;s figures. The numbers below are blank, not zero.</span>
+          <button type="button" onClick={() => retryStats()} className="h-8 px-3 rounded-[6px] border border-ds-line2 bg-ds-inset text-[12px] font-medium hover:border-ds-line4">
+            Try again
+          </button>
+        </div>
+      )}
 
       {/* KPI strip */}
       <div className="grid gap-2.5 sm:gap-3.5 grid-cols-2 md:grid-cols-3 min-[1400px]:grid-cols-6">
@@ -884,7 +899,7 @@ export default function DashboardPage() {
           <div className="mt-2 overflow-x-auto">
             <Seg stretch options={PERF_METRICS} value={perfMetric} onChange={setPerfMetric} />
           </div>
-          {perfLoading ? <Skeleton rows={6} /> : topPerformers.length === 0 ? <Empty>No data in the last 30 days</Empty> : (
+          {perfLoading || leaderboardLoading || platformLbLoading ? <Skeleton rows={6} /> : topPerformers.length === 0 ? <Empty>No data in the last 30 days</Empty> : (
             <div className="flex flex-col gap-0.5 mt-2">
               {topPerformers.map((p, i) => (
                 <Link key={`${p.employeeId}-${i}`} href={`/reports/${p.employeeId}`} className="flex items-center gap-2 min-h-[30px] px-1 rounded-[4px] text-[11px] hover:bg-ds-hover">

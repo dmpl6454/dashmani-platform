@@ -426,6 +426,14 @@ All schema changes go through `packages/db/prisma/schema.prisma`. Run `db:genera
 
 ---
 
+## Website (digitalsukoon.com): cached media, quiet background tab (2026-12-27 review, `review/web-2026-12`, no DDL)
+
+- ⚠️ **nginx change, applied by hand:** `nginx/digitalsukoon.com` gains a `location` for `/work/*` (the case-study videos, 40 MB), `/clients/*` and the logo files with `Cache-Control: public, max-age=86400`. They fell under `location /` (`no-cache`), so every visit re-asked the server for each one and Cloudflare could not serve them from its edge. The deploy does NOT copy nginx files: after merging, copy the file to `/etc/nginx/sites-available/`, `nginx -t`, `systemctl reload nginx`. ⚠️ These names carry no hash: a replaced video under the same name can show the old one for up to a day (purge it in Cloudflare, or give the new file a new name).
+- **`ChannelSurf`'s 700 ms timer** (clock, view counter, tile flicker) does nothing while the tab is hidden; each tick re-rendered the whole page in background tabs.
+- **OpenAI pixel** is initialised with `debug:false` (it logged to every visitor's console).
+- **Form fields are 16 px on phones** (`.input`), so iOS Safari does not zoom into the contact form.
+- Left: `ChannelSurf` renders only the channel on screen, so six of the seven sections are not in the static HTML that crawlers read. Fixing it means rendering every channel and hiding the inactive ones, which touches the page's animation and focus handling; it needs its own PR and a design check. The ten case videos (40 MB) are not re-encoded.
+
 ## Portal hero / auth-page implementation method
 
 When the user asks to redo the **hero / sign-in / sign-up page** for any portal (internal, client, hr, jobs, etc.), follow this method — the *design* changes, the *method* does not:

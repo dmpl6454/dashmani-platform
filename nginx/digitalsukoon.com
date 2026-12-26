@@ -36,6 +36,19 @@ server {
         try_files $uri =404;
     }
 
+    # Case-study videos (40 MB), client logos and the site logo are plain files under public/
+    # with no hash in the name, so they get a day. Before 2026-12-27 they fell under
+    # "location /" below (no-cache): every visit asked the server again for each of them and
+    # Cloudflare could not answer from its edge.
+    location ~* ^/(work|clients)/|^/(logo\.png|logo-64\.webp|favicon\.ico|apple-touch-icon\.png)$ {
+        add_header Cache-Control "public, max-age=86400" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        try_files $uri =404;
+    }
+
     location / {
         # HTML must be re-fetched after each deploy so it points at the new asset hashes.
         add_header Cache-Control "no-cache" always;

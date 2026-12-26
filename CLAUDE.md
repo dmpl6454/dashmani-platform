@@ -909,6 +909,14 @@ A review that drove the client portal, the creator portal and the staff side as 
 - **Edit can reassign:** `PUT /admin/devices/:id` takes `employeeId` (400 `EMPLOYEE_NOT_FOUND` for an unknown id). Optional text fields go through `deviceText()` in admin-features.routes.ts: trimmed, `""` → null, a field left out of the body is left as is.
 - **Import:** `scripts/import-devices-sheet.ts --file <sheet exported as CSV>` (from `packages/db`; dry run by default, `--apply`, `--confirm-prod` for a non-local DB). Employees are matched by full name, then a unique "starts with" (the sheet often has first names), then a unique "contains" — never guessed: no match / several matches are listed with the closest names and skipped; fix with `--map "Sheet Name=email"`. Bracketed text in a name goes to notes ("Aslam(Wife)" → note "Wife"). A serial number already on an active device is skipped, so re-runs are safe. Section-title rows and names with no device are listed as skipped. The CSV is NOT in the repo (it holds IMEIs).
 
+## Creator portal: cached fonts, no zoom on phone fields, quieter polling (2026-12-27 review, `review/creators-portal-2026-12`, no DDL)
+
+- ⚠️ **nginx change, applied by hand:** `nginx/creators.digitalsukoon.com` gains a `location` for `/fonts/*.woff2`, the logo and the icons with `Cache-Control: public, max-age=86400`. They fell under `location /` and were sent `no-store`, so every page view downloaded the fonts again. The deploy does NOT copy nginx files: after merging, copy the file to `/etc/nginx/sites-available/`, run `nginx -t`, then `systemctl reload nginx` (or re-run `scripts/setup-creators.sh`, which backs up and tests). Until then nothing changes on the live site.
+- **Fields are 16 px on phones** (`.input` in `globals.css`, `.auth-input` in `components/auth/shared.tsx`, under 640 px): iOS Safari zooms into a focused field under 16 px and stays zoomed. Desktop keeps 14 px.
+- **Overview:** a failed `/creator/offers` call shows "Couldn't check your bookings" with Try again; it showed nothing, which reads as "no bookings waiting".
+- **Settings → WhatsApp link:** the 4 s check of `/creator/me` runs only while the tab is visible (a background tab made up to 450 requests in the code's 30 minutes) and once on return.
+- **WhatsApp sign-in:** the 2.5 s status poll skips a hidden tab and waits 15 s after a 429 (it ignored the 429 and kept asking).
+
 ## Creator portal (creators.digitalsukoon.com) — Phase A
 
 **What it is.** Creators and publishers anywhere sign up on `apps/creators`, connect their Facebook Pages / Instagram professional accounts with Facebook Login, and submit for review; our staff approve them in the internal portal (`/creators`, `/creators/[id]`). Phase A is accounts + connection + vetting only — **no bookings, offers, prices or payouts yet**.

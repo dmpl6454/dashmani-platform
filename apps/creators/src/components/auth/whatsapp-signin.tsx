@@ -58,6 +58,7 @@ export function WhatsappSignIn({ mode, onSession, onActive, initialCountry, hidd
   onActiveRef.current = onActive;
   const headRef = useRef<HTMLParagraphElement>(null);
   const polling = useRef(false);
+  const pausedUntil = useRef(0);
 
   const active = phase.kind !== "idle";
   useEffect(() => { onActiveRef.current?.(active); }, [active]);
@@ -98,7 +99,10 @@ export function WhatsappSignIn({ mode, onSession, onActive, initialCountry, hidd
   const pollable = phase.kind === "waiting" || phase.kind === "confirm";
 
   const poll = useCallback(async () => {
-    if (!pollToken || polling.current) return;
+    // Skipped while the tab is hidden (the visibility listener below polls on return) and for a
+    // while after the server says "too many requests" (it used to keep asking every 2.5 s).
+    if (!pollToken || polling.current || Date.now() < pausedUntil.current) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     polling.current = true;
     try {
       const r = await apiFetch<StatusAnswer>("/creator/auth/whatsapp/status", {
@@ -115,7 +119,8 @@ export function WhatsappSignIn({ mode, onSession, onActive, initialCountry, hidd
         setPhase((p) => (p.kind === "idle" ? p : { kind: "profile", pollToken, numberHint: a.numberHint }));
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status && err.status < 500 && err.status !== 429) reset(errorSentence(err));
+      if (err instanceof ApiError && err.status === 429) pausedUntil.current = Date.now() + 15_000;
+      else if (err instanceof ApiError && err.status && err.status < 500) reset(errorSentence(err));
       // A network blip or a restart: the next tick tries again.
     } finally {
       polling.current = false;

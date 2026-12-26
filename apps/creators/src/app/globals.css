@@ -187,3 +187,9 @@ select.input option { background: #0d0d12; color: #fff; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
 }
+
+/* iOS Safari zooms the page when a focused field's text is under 16px, and does not zoom back.
+   Phones get 16px fields; larger screens keep 14px. */
+@media (max-width: 640px) {
+  .input { font-size: 16px; }
+}

@@ -346,6 +346,8 @@ export function AuthStyles() {
         color: #fff; caret-color: var(--accent); background: var(--surface); border: 2px solid var(--input-border); border-radius: 0; outline: none;
         transition: border-color 0.2s;
       }
+      /* Under 16px iOS Safari zooms into a focused field and stays zoomed. */
+      @media (max-width: 640px) { .auth-input { font-size: 16px; } }
       .auth-select { appearance: none; padding-right: 32px; background-image: linear-gradient(45deg, transparent 50%, #a7a7b0 50%), linear-gradient(135deg, #a7a7b0 50%, transparent 50%); background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
       .auth-select option { background: #0d0d12; color: #fff; }
       .auth-input.has-eye { padding-right: 42px; }

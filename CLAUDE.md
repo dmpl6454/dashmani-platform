@@ -426,6 +426,13 @@ All schema changes go through `packages/db/prisma/schema.prisma`. Run `db:genera
 
 ---
 
+## Jobs portal: roles never published as expired; an API blip is not "no roles" (2026-12-27 review, `review/jobs-portal-2026-12`, no DDL)
+
+- **No `validThrough` in `JobPosting` JSON-LD.** `buildJobPostingSchema` set it to `createdAt + 90 days` (a fixed date, not rolling), so a role open longer than three months was published as already expired and Google Jobs drops those. The internship page had `validThrough: "2026-12-31"` hard-coded. Our roles have no closing date, and Google's rule for a posting that does not expire is to leave the property out. ⚠️ If roles ever get a closing date, emit it from that field; never derive one.
+- **A failed API call is not an empty list.** `fetchJobsList` returned `[]` and `getJob` returned `null` on ANY failure, and the hourly ISR cache then served "0 positions" and a 404 for role links for up to an hour after a few seconds of `pm2 restart api` (every deploy restarts it), to visitors and to Googlebot. Both now throw at runtime: a failed background revalidation keeps the last good page, an uncached link answers 500 once and works on the next request. Only "no such job" (404/400) is a `null`. During `next build` (`NEXT_PHASE === "phase-production-build"`) they still fall back, because CI builds with no API.
+- Verified on a production build served with `next start`: role page JSON-LD has `datePosted` and no `validThrough`; with the API stopped a known role and the home page answer 200, a not-yet-cached link 500, and the same link 200 once the API is back.
+- ⚠️ Still open (owner decision): **"Get job alerts" pretends to subscribe.** `JobAlerts.tsx` waits 400 ms and shows success; the email goes nowhere (a TODO for a `/v1/job-alerts` endpoint and table that do not exist). Either build it (needs a table = DDL) or change the dialog to say alerts are not available yet.
+
 ## Portal hero / auth-page implementation method
 
 When the user asks to redo the **hero / sign-in / sign-up page** for any portal (internal, client, hr, jobs, etc.), follow this method — the *design* changes, the *method* does not:

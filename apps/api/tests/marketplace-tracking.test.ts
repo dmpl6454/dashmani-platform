@@ -875,6 +875,29 @@ describe("marketplace tracked links and post results", () => {
       await settle();
       expect(aboutBrandQ()).toEqual([]);
 
+      // Handed back to be posted by hand (whatever container it kept), or posted by hand from the start: the
+      // creator copies the current text, so they are told. A post that may already be up is not.
+      for (const [extra, emailed] of [
+        [{ status: "manual_pending" }, true],
+        [{ status: "manual_pending", containerId: "reel:1:2", lastError: "Facebook could not process the reel — post it by hand." }, true],
+        [{ status: "queued", containerId: "c:1,2" }, true],
+        [{ status: "manual_pending", containerId: "reel:3:4", lastError: "Meta didn't confirm the Facebook post — check the Page before posting again, then paste the link." }, false],
+      ] as const) {
+        const handed = await makeBooking({ items: [creatorPost({ status: extra.status })], tracking: { couponCode: "DIWALI10" } });
+        await ensureLinks(handed.id);
+        const { status: _s, ...rest } = extra as { status: string; containerId?: string; lastError?: string };
+        if (Object.keys(rest).length) await prisma.campaignBookingItem.update({ where: { id: handed.items[0].id }, data: rest });
+        vi.mocked(sendEmail).mockClear();
+        expect((await asAdmin().put(`/admin/campaigns/${handed.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+        if (emailed) {
+          await vi.waitFor(() => expect(aboutBrandQ().length).toBe(1));
+          expect(aboutBrandQ()[0].html).toContain("goes up without the coupon code");
+        } else {
+          await settle();
+          expect(aboutBrandQ()).toEqual([]);
+        }
+      }
+
       // The caption already names the code: we never added it, so taking it out changes nothing.
       const named = await makeBooking({ caption: "Glow up this Diwali — use code DIWALI10", items: [creatorPost()], tracking: { couponCode: "DIWALI10" } });
       await ensureLinks(named.id);
@@ -899,6 +922,15 @@ describe("marketplace tracked links and post results", () => {
       await vi.waitFor(() => expect(aboutBrandQ().some((m) => m.subject.includes("link for Brand Q was turned off"))).toBe(true));
       expect(aboutBrandQ()[0].html).toContain("goes up without the link.");
       expect(aboutBrandQ()[0].html).not.toContain("coupon code");
+
+      // Still deciding when the link goes off: told what the post now is if they accept.
+      const decidingLink = await makeBooking({ items: [creatorPost({ status: "awaiting_creator", accepted: false })], tracking: { landingUrl: LANDING } });
+      await ensureLinks(decidingLink.id);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${decidingLink.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      await vi.waitFor(() => expect(aboutBrandQ().length).toBe(1));
+      expect(aboutBrandQ()[0].html).toContain("has turned off its tracked link");
+      expect(aboutBrandQ()[0].html).toContain("If you accept, the post goes up without the link.");
 
       // A code on the account but none on the campaign: with the link off, the code comes out too.
       const accountCode = await makeBooking({ items: [creatorPost()], tracking: { landingUrl: LANDING } });

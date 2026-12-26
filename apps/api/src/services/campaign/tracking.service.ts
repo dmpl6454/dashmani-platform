@@ -802,18 +802,26 @@ export async function turnedOffLink(bookingId: string): Promise<{ landingUrl: st
 
 type TrackingChange = "moved" | "off" | "restored" | "code_off" | "code_back";
 
-/** A post whose text the publisher may already have handed to the platform (or that may be up). */
+/** Notes (publish.service) on a post handed to a person after the publisher may already have put it up. */
+const MAY_BE_UP_NOTES = ["Instagram published the post", "Meta didn't confirm the Facebook post", "Facebook is still processing the reel"];
+
+/**
+ * A post whose text the platform may already hold, so a change to the link or code no longer
+ * reaches it: queued with the publisher with its container made (not an Instagram carousel's
+ * children, "c:…": the caption comes with the parent, made later from the text of that moment) or
+ * a step under way; or handed to a person after it may already have gone up. A post handed back
+ * to be posted by hand is NOT fixed, whatever container it kept: the creator copies the current
+ * text from their booking page.
+ */
 function textFixed(
   i: { status: string; containerId: string | null; remotePostId: string | null; lockedUntil: Date | null; lastError: string | null },
   now: Date,
 ): boolean {
-  if (i.status !== "queued" && i.status !== "manual_pending") return false;
-  return (
-    i.containerId != null ||
-    i.remotePostId != null ||
-    (i.lockedUntil != null && i.lockedUntil > now) ||
-    MAY_BE_POSTED_PREFIXES.some((pre) => !!i.lastError?.startsWith(pre))
-  );
+  if (i.status === "queued") {
+    return (i.containerId != null && !i.containerId.startsWith("c:")) || i.remotePostId != null || (i.lockedUntil != null && i.lockedUntil > now);
+  }
+  if (i.status === "manual_pending") return i.remotePostId != null || MAY_BE_UP_NOTES.some((pre) => !!i.lastError?.startsWith(pre));
+  return false;
 }
 
 /**

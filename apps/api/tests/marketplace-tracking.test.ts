@@ -719,24 +719,38 @@ describe("marketplace tracked links and post results", () => {
       expect((await asAdmin().put(`/admin/campaigns/${b.id}/tracking`, { landingUrl: LANDING })).status).toBe(200);
     });
 
-    it("a first link or code is refused once a creator accepted a post to make by hand, or a post is being published", async () => {
+    it("a first link or code is refused once a creator accepted a post (to post by hand or for us to publish), or a post is being published", async () => {
       const byHand = await makeBooking({ items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "manual_pending", creator: true, accepted: true }] });
       const link = await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: LANDING });
       expect(link.status).toBe(409);
       expect(link.body.error.code).toBe("POSTS_ALREADY_LIVE");
-      expect(link.body.error.message).toContain("with someone to post by hand");
+      expect(link.body.error.message).toContain("accepted by a creator or with someone to post by hand without a link, so a link can't be added now");
       expect((await asAdmin().put(`/admin/campaigns/${byHand.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(409);
       // An Instagram container already holds the caption: the post goes up without the code.
       const publishing = await makeBooking({ items: [{ targetId: igAssetId, platform: "instagram", status: "queued" }] });
       await prisma.campaignBookingItem.update({ where: { id: publishing.items[0].id }, data: { containerId: "17890000000000001" } });
       expect((await asAdmin().put(`/admin/campaigns/${publishing.id}/tracking`, { landingUrl: null, couponCode: "LATE10" })).status).toBe(409);
-      // Queued but not started, or a creator whose post we publish: the new text reaches it. No email
-      // claims a link changed (there was none).
+      // A creator accepted a post we publish for them: it must go up exactly as accepted (terms §3, §5),
+      // so a first link or code can't reach it — nor can either be added to the campaign meanwhile.
+      const accepted = await makeBooking({
+        items: [
+          { targetId: igAssetId, platform: "instagram", status: "queued" },
+          { targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true },
+        ],
+      });
+      const late = await asAdmin().put(`/admin/campaigns/${accepted.id}/tracking`, { landingUrl: LANDING, couponCode: "EARLY10" });
+      expect(late.status).toBe(409);
+      expect(late.body.error.code).toBe("POSTS_ALREADY_LIVE");
+      expect((await asAdmin().put(`/admin/campaigns/${accepted.id}/tracking`, { landingUrl: null, couponCode: "EARLY10" })).status).toBe(409);
+      expect(await prisma.campaignTracking.count({ where: { bookingId: accepted.id } })).toBe(0);
+      expect(await prisma.campaignLink.count({ where: { bookingId: accepted.id } })).toBe(0);
+      // Queued but not started, and a creator still deciding (they see the new text before accepting):
+      // the new text reaches them. No email claims a link changed (there was none).
       vi.mocked(sendEmail).mockClear();
       const queued = await makeBooking({
         items: [
           { targetId: igAssetId, platform: "instagram", status: "queued" },
-          { targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true },
+          { targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "awaiting_creator", creator: true },
         ],
       });
       expect((await asAdmin().put(`/admin/campaigns/${queued.id}/tracking`, { landingUrl: LANDING, couponCode: "EARLY10" })).status).toBe(200);

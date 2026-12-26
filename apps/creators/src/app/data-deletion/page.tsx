@@ -144,7 +144,7 @@ function Instructions() {
 
 export default function DataDeletionPage() {
   return (
-    <LegalPage kicker="Your data" title="Data deletion" updated="17 December 2026">
+    <LegalPage kicker="Your data" title="Data deletion" updated="27 December 2026">
       <Suspense fallback={<Instructions />}>
         <DeletionContent />
       </Suspense>

@@ -3,11 +3,11 @@ import Link from "next/link";
 import { LegalPage } from "@/components/site-shell";
 
 // The creator agreement. Plain English on purpose; it describes what the portal actually does.
-// 17 December 2026: section 6 — brands see a typical-views figure (worked out from how your recent
+// 27 December 2026 (written 17 December): section 6 — brands see a typical-views figure (worked out from how your recent
 // posts perform, including figures only you see in your insights) and the numbers of their booked posts.
 
 /** Bump whenever the terms' wording changes (and the API's CREATOR_TERMS_VERSION with it). */
-const UPDATED = "17 December 2026";
+const UPDATED = "27 December 2026";
 
 export default function TermsPage() {
   return (

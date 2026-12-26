@@ -629,9 +629,10 @@ export async function setAdminTracking(
   //  • A campaign code: a post lacks it unless its account's own code was in its text — tracking
   //    was in effect when the post started (it still is, or the post started before the link and
   //    code were both taken off).
-  // A post whose start time is unknown (being published, or with a creator or our team to post by
-  // hand) counts as started now. Every way back on is guarded like this, so a post that started
-  // while tracking was off can never be credited with a link or code.
+  // A post whose start time is unknown (being published, accepted by its creator, or with a creator
+  // or our team to post by hand) counts as started now. Every way back on is guarded like this, so
+  // a post that started while tracking was off can never be credited with a link or code, and a
+  // creator's page never gets text they didn't accept (creator terms §3 and §5).
   const restoresLink = !cur?.landingUrl && !!cur?.previousLandingUrl && !!landing;
   const addsLink = !cur?.landingUrl && !cur?.previousLandingUrl && !!landing;
   const addsCode = !cur?.couponCode && !!couponNext;
@@ -661,7 +662,7 @@ export async function setAdminTracking(
         "POSTS_ALREADY_LIVE",
         restoresLink && what === "the link"
           ? `${n === 1 ? "A post of this campaign" : `${n} posts of this campaign`} went up, or may have, while the links were off and wouldn't carry the link — so the links can't be turned back on.`
-          : `${n === 1 ? "A post of this campaign is" : `${n} posts of this campaign are`} already live, being published or with someone to post by hand without ${what} — one added now wouldn't be in ${n === 1 ? "it" : "them"}.`,
+          : `${n === 1 ? "A post of this campaign is" : `${n} posts of this campaign are`} already live, being published, accepted by a creator or with someone to post by hand without ${what}, so ${what} can't be added now.`,
       );
     }
   }
@@ -693,7 +694,7 @@ export async function setAdminTracking(
   }
   if (inLinkStatus) await ensureLinks(bookingId);
   // Creators who accepted are told when their link opens elsewhere, is turned off, or works again.
-  // A first link needs no email: no creator posts by hand yet (that is refused above), and the
+  // A first link needs no email: no creator has accepted a post yet (that is refused above), and the
   // publisher puts the link into the posts it makes.
   if (inLinkStatus) {
     const change = restoresLink ? "restored" : oldHost && oldHost !== newHost ? (newHost ? "moved" : "off") : null;
@@ -715,7 +716,9 @@ type StartedItem = { targetType: string; targetId: string; status: string; poste
  * Posts of a booking that may already carry the text they were given: live (postedAt is when it
  * went live), or — at a time we don't know — being published (the platform holds the caption, or
  * the publisher is posting it right now), handed to our team after the platform may already have
- * taken it, or with their creator to post by hand.
+ * taken it, or accepted by their creator: to post by hand, or waiting for us to publish it. A
+ * creator accepted exactly the text they were shown, so we never add a link or code to it later
+ * (creator terms §3 and §5), even though the publisher would otherwise put it into the post.
  */
 async function startedItems(bookingId: string): Promise<StartedItem[]> {
   const rows = await prisma.campaignBookingItem.findMany({
@@ -725,7 +728,7 @@ async function startedItems(bookingId: string): Promise<StartedItem[]> {
         { status: { in: [...LIVE_ITEM_STATUSES] } },
         { status: "queued", containerId: { not: null } },
         { status: "queued", lockedUntil: { gt: new Date() } },
-        { status: "manual_pending", targetType: "creator_asset", creatorDecidedAt: { not: null }, creatorDeclineReason: null },
+        { status: { in: ["manual_pending", "queued"] }, targetType: "creator_asset", creatorDecidedAt: { not: null }, creatorDeclineReason: null },
         {
           status: "manual_pending",
           targetType: { not: "creator_asset" },

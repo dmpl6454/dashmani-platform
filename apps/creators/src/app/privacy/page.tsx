@@ -4,11 +4,12 @@ import { LegalPage } from "@/components/site-shell";
 
 // Privacy policy for the creator portal. Linked from sign-up and listed as the Meta app's
 // privacy policy URL for the creator connect flow, so it names exactly what we read from Meta.
-// 17 December 2026: typical views shown to brands (worked out partly from figures only the creator
-// sees in their insights), the numbers of booked posts, bank / UPI details and payout records.
+// 27 December 2026 (written 17 December): typical views shown to brands (worked out partly from
+// figures only the creator sees in their insights), the numbers of booked posts, bank / UPI details
+// and payout records.
 
 /** Bump whenever the policy's wording changes. */
-const UPDATED = "17 December 2026";
+const UPDATED = "27 December 2026";
 
 export default function PrivacyPage() {
   return (
@@ -26,7 +27,7 @@ export default function PrivacyPage() {
         <li>Your password, stored only as a one-way hash — we can&apos;t read it. If you sign in with Google, we receive your name and verified email from Google, nothing else.</li>
         <li>When you accepted the creator terms and confirmed you are 18 or older, and your account&apos;s review status and any note our team wrote about it.</li>
         <li>To pay you: your GSTIN or PAN and the name on it, and the bank account or UPI id you give us. These are <strong>stored encrypted</strong> and used only to pay you; only our team that makes payments can see the full numbers.</li>
-        <li>A record of each payment we make to you: the posts it covers, the amounts, GST and TDS, and where we sent the money.</li>
+        <li>A record of each payment we make to you: the posts it covers, the amounts, GST and TDS, the GSTIN or PAN it was paid against, and where we sent the money.</li>
       </ul>
       <h3>From Facebook and Instagram (Meta)</h3>
       <ul>
@@ -73,15 +74,17 @@ export default function PrivacyPage() {
           the portal, remove “Post Automation 2” on Facebook, close your account, or send us a data-deletion request through Meta.
         </li>
         <li>
-          <strong>Page details and insights</strong> (page names, pictures, follower counts, 28-day figures and typical views) are deleted within 30 days
+          <strong>Page details and insights</strong> (page names, pictures, follower counts, 28-day figures and typical views) are deleted 30 days
           after a page is disconnected, your Facebook connection is removed (in the portal or by removing our app on Facebook), or your
-          account is closed. A data-deletion request through Meta deletes them at once.
+          account is closed, except that a page that was booked keeps its name and details with the booking&apos;s record (its typical
+          views are still deleted). A data-deletion request through Meta deletes them at once.
         </li>
         <li>
           <strong>When you close your account</strong>, we keep a basic record of it — your name, email address, country and the history of
-          our reviews — so nobody can reuse your email address to sign up as you. Email{" "}
+          our reviews — so nobody can reuse your email address to sign up as you. We also keep any GSTIN or PAN you gave us. Email{" "}
           <a href="mailto:creators@digitalsukoon.com">creators@digitalsukoon.com</a> to have that record erased. If we still owe you for a
-          post, we also keep your bank or UPI details until it is settled, then delete them.
+          post, we also keep the bank or UPI details you gave us until it is settled, then delete them. The record of each payment,
+          including where we sent it, stays as described below.
         </li>
         <li>
           Records of any bookings and payments are kept for as long as tax and accounting law requires, then deleted. This includes the

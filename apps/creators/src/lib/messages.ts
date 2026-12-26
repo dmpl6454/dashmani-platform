@@ -43,6 +43,13 @@ const CODE_SENTENCES: Record<string, string> = {
   EMAIL_EXISTS:
     "There's already an account with this email. Sign in instead, or reset your password. If you closed your account, email creators@digitalsukoon.com to reopen it.",
   EMAIL_BUSY: "We can't send emails right now. Please try again in a little while.",
+  // Earnings and payouts (2026-12-14). TOO_MANY_CHANGES is a 429, so without this entry it would
+  // read as the generic "try again in a few minutes" — the limit is a rolling 24 hours.
+  PAYOUT_DETAILS_OFF: "We can't save bank or UPI details right now. Please write to creators@digitalsukoon.com and we'll sort it out.",
+  TAX_DETAILS_OFF: "We can't save tax details right now. Please write to creators@digitalsukoon.com.",
+  TOO_MANY_CHANGES:
+    "You've changed these details too many times in the last 24 hours. Try again tomorrow, or write to creators@digitalsukoon.com.",
+  NOT_EDITABLE: "This can't be changed right now.",
   // The connect flow's errors, when the API answers a request with them (same sentences as ?error=).
   WRONG_ACCOUNT: CONNECT_WRONG_ACCOUNT,
   STAFF_ACCOUNT: CONNECT_STAFF_ACCOUNT,

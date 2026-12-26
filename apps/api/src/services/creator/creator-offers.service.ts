@@ -9,6 +9,9 @@ import { itemText, logBookingEvent, resolveItemFiles, settleBooking, type Actor 
 import { checkEligibility, dueAtFor } from "../campaign/publish.service";
 import { sendDeliveryEmail, sendItemLiveEmail, sendCreatorDeclinedEmail } from "../campaign/delivery.service";
 import { adminAlert, button, creatorLink, CREATOR_SUPPORT_EMAIL, esc, sendCreatorEmail } from "./creator-email";
+import { loadTrackingContext, offerTrackingView, trackingTextFor, withLazyLinks, type TrackingContext } from "../campaign/tracking.service";
+import { loadItemStats, restartItemStats, statsViewOf, type ItemStatRow } from "../campaign/item-stats.service";
+import { assertPostLinkFree, samePost } from "../campaign/post-link";
 
 // Creator marketplace (creator portal Phase B): a client books a creator's page, our team
 // approves the campaign, and the post is OFFERED to the creator, who accepts or declines it.
@@ -198,8 +201,8 @@ type OfferRow = Prisma.CampaignBookingItemGetPayload<{ select: typeof OFFER_SELE
 
 const ymd = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 
-/** What the creator can do with an item right now. */
-function actionsFor(o: OfferRow, now: Date) {
+/** What the creator can do with an item right now. `paid`: a payment stands for the post. */
+function actionsFor(o: OfferRow, now: Date, paid = false) {
   const bookingLive = BOOKING_LIVE.includes(o.booking.status);
   const open = o.status === "awaiting_creator" && bookingLive && (!o.creatorRespondBy || o.creatorRespondBy > now);
   return {
@@ -209,7 +212,8 @@ function actionsFor(o: OfferRow, now: Date) {
     canRecordPost: o.status === "manual_pending" && !!o.creatorDecidedAt && bookingLive,
     // A link the creator recorded can be corrected (a wrong paste) while the campaign is open or
     // settled; the status, the posting time and every email already sent stay as they were.
-    canCorrectPost: o.status === "posted_manual" && !!o.creatorDecidedAt && BOOKING_CORRECTABLE.includes(o.booking.status),
+    // Not once it is paid (correctCreatorPost refuses it too).
+    canCorrectPost: o.status === "posted_manual" && !!o.creatorDecidedAt && BOOKING_CORRECTABLE.includes(o.booking.status) && !paid,
   };
 }
 
@@ -242,9 +246,40 @@ export function creatorNote(lastError: string | null): string | null {
   return CREATOR_NOTES.find(([prefix]) => lastError.startsWith(prefix))?.[1] ?? null;
 }
 
+/**
+ * Tracked links and post results for a set of offers (loaded once per list / offer). Optional:
+ * without it an offer shows no tracking and no numbers.
+ */
+interface OfferExtras {
+  tracking?: TrackingContext;
+  stats?: Map<string, ItemStatRow>;
+  /** Posts a payment stands for: their link can no longer be corrected by the creator. */
+  paid?: Set<string>;
+}
+
+const LIVE_OFFER_STATUSES = ["posted_manual", "published"];
+
+async function offerExtras(rows: OfferRow[], opts: { lazyLinks?: boolean } = {}): Promise<OfferExtras> {
+  let tracking = await loadTrackingContext(rows.map((r) => r.bookingId));
+  if (opts.lazyLinks) {
+    tracking = await withLazyLinks(tracking, rows.map((r) => ({ id: r.bookingId, status: r.booking.status, items: [r] })));
+  }
+  const stats = await loadItemStats(rows.filter((r) => LIVE_OFFER_STATUSES.includes(r.status)).map((r) => r.id));
+  const recorded = rows.filter((r) => r.status === "posted_manual").map((r) => r.id);
+  const paid = recorded.length
+    ? new Set(
+        (await prisma.creatorPayoutItem.findMany({ where: { activeItemId: { in: recorded } }, select: { activeItemId: true } }).catch(() => []))
+          .map((p) => p.activeItemId as string),
+      )
+    : new Set<string>();
+  return { tracking, stats, paid };
+}
+
 /** The creator-facing shape. Explicit fields only: no client identity, no client price. */
-function toOfferView(o: OfferRow, now: Date) {
-  const text = itemText(o.booking, o);
+function toOfferView(o: OfferRow, now: Date, extras: OfferExtras = {}) {
+  // The caption carries the tracking line ("Use code X" and, where a link can be tapped, the
+  // tracked link — shown as TRACKED_LINK_PLACEHOLDER until the creator accepts).
+  const text = itemText(o.booking, o, extras.tracking ? trackingTextFor(extras.tracking, o.booking, o, { placeholder: true }) : null);
   return {
     id: o.id,
     status: o.status,
@@ -266,6 +301,10 @@ function toOfferView(o: OfferRow, now: Date) {
     },
     caption: text.caption,
     hashtags: text.hashtags,
+    /** The line ending the caption ("Use code X" · the link), or null: kept whole where the caption is shortened. */
+    trackingLine: text.line ?? null,
+    /** Everything to paste into the post, exactly as we would publish it (hashtags, YouTube's rules). */
+    postText: text.text ?? null,
     userTags: o.booking.userTags,
     collaborators: o.booking.collaborators,
     payoutPaise: o.creatorPayoutPaise,
@@ -292,7 +331,12 @@ function toOfferView(o: OfferRow, now: Date) {
             : null,
     // Whether accepted posts are posted for the creator at all right now (CREATOR_PUBLISH_ENABLED).
     autoPost: campaignConfig.creatorPublishEnabled(),
-    ...actionsFor(o, now),
+    // The brand's site before accepting; the creator's own tracked link and code after. Never
+    // the brand's full landing link (that is part of the job only once the creator has it).
+    tracking: extras.tracking ? offerTrackingView(extras.tracking, o.booking, o) : null,
+    // Views / likes / comments of the live post, once measured (null until then — never 0).
+    stats: LIVE_OFFER_STATUSES.includes(o.status) ? statsViewOf(extras.stats?.get(o.id)) : null,
+    ...actionsFor(o, now, extras.paid?.has(o.id) ?? false),
   };
 }
 export type CreatorOfferView = ReturnType<typeof toOfferView>;
@@ -309,7 +353,8 @@ export async function listOffers(creatorId: string, filter: "open" | "all" = "al
     take: 300,
     select: OFFER_SELECT,
   });
-  const offers = rows.map((r) => toOfferView(r, now));
+  const extras = await offerExtras(rows);
+  const offers = rows.map((r) => toOfferView(r, now, extras));
   return {
     offers,
     autoPost: campaignConfig.creatorPublishEnabled(),
@@ -335,7 +380,7 @@ export async function getOffer(creatorId: string, itemId: string) {
   const files = (await resolveItemFiles(o.bookingId)).get(o.id) ?? [];
   const ttl = 3600;
   return {
-    ...toOfferView(o, new Date()),
+    ...toOfferView(o, new Date(), await offerExtras([o], { lazyLinks: true })),
     files: files.map((f) => ({
       kind: f.kind,
       role: f.role,
@@ -421,7 +466,7 @@ export async function declineOffer(creatorId: string, itemId: string, reason: st
 export async function recordCreatorPost(creatorId: string, itemId: string, url: string) {
   const o = await loadOwnOffer(creatorId, itemId);
   if (!isPlatformPostUrl(o.platform as CampaignPlatform, url)) {
-    throw new AppError(400, "WRONG_PLATFORM", platformPostLinkError(o.platform as CampaignPlatform));
+    throw new AppError(400, "WRONG_PLATFORM", platformPostLinkError(o.platform as CampaignPlatform, url));
   }
   // The brand chose when the post may go live; a post recorded before the window opens is not
   // the post they booked (and the client would be emailed "live" on the wrong day).
@@ -437,10 +482,14 @@ export async function recordCreatorPost(creatorId: string, itemId: string, url: 
       : "This post can't be marked as posted.");
   }
   await assertStillTheirs(creatorId, o.targetId, { alreadyAccepted: true });
-  const res = await prisma.campaignBookingItem.updateMany({
-    where: { id: itemId, creatorId, status: "manual_pending", creatorDecidedAt: { not: null } },
-    data: { status: "posted_manual", permalink: url, postedAt: new Date(), lastError: null },
-  });
+  const res = await prisma.$transaction(async (tx) => {
+    // One post is one booking's: a post already recorded for another booking on this page is refused.
+    await assertPostLinkFree(tx, { id: itemId, targetType: "creator_asset", targetId: o.targetId }, url);
+    return tx.campaignBookingItem.updateMany({
+      where: { id: itemId, creatorId, status: "manual_pending", creatorDecidedAt: { not: null } },
+      data: { status: "posted_manual", permalink: url, postedAt: new Date(), lastError: null },
+    });
+  }, { maxWait: 20_000, timeout: 20_000 });
   if (res.count !== 1) throw new AppError(409, "INVALID_STATE", "This post changed — refresh.");
   await logBookingEvent(o.bookingId, creatorActor(creatorId), `Creator posted on ${o.accountName} (${o.format}): ${url}`);
   void sendItemLiveEmail(itemId).catch((err) => console.error("[creator-offers] live email failed", err));
@@ -449,19 +498,35 @@ export async function recordCreatorPost(creatorId: string, itemId: string, url: 
   return getOffer(creatorId, itemId);
 }
 
+async function refuseIfPaid(db: Prisma.TransactionClient | typeof prisma, itemId: string) {
+  const paid = await db.creatorPayoutItem.findFirst({ where: { activeItemId: itemId }, select: { id: true } });
+  if (paid) throw new AppError(409, "POST_PAID", `This post has been paid, so its link can't be changed here. If it's wrong, write to us at ${CREATOR_SUPPORT_EMAIL}.`);
+}
+
 /**
  * A wrong link pasted earlier: only the link changes. The post stays live with its original time,
  * no email goes to the client again (they were already told), and staff are told so the client
  * can be sent the right link if needed.
  */
 async function correctCreatorPost(creatorId: string, o: OfferRow, url: string) {
-  if (url === o.permalink) return getOffer(creatorId, o.id);
+  // The same post pasted again (Instagram adds a new ?igsh= on every copy): nothing changes — its
+  // numbers stay, and nobody is told about a "correction".
+  if (url === o.permalink || samePost(url, o.permalink)) return getOffer(creatorId, o.id);
+  // A paid post's link is the link we paid for: moving it would free that post for another
+  // booking, to be paid again. Staff can still change it. Checked again inside the transaction.
+  await refuseIfPaid(prisma, o.id);
   await assertStillTheirs(creatorId, o.targetId, { alreadyAccepted: true });
-  const res = await prisma.campaignBookingItem.updateMany({
-    where: { id: o.id, creatorId, status: "posted_manual", permalink: o.permalink },
-    data: { permalink: url },
-  });
+  const res = await prisma.$transaction(async (tx) => {
+    await refuseIfPaid(tx, o.id);
+    await assertPostLinkFree(tx, { id: o.id, targetType: "creator_asset", targetId: o.targetId }, url);
+    return tx.campaignBookingItem.updateMany({
+      where: { id: o.id, creatorId, status: "posted_manual", permalink: o.permalink },
+      data: { permalink: url },
+    });
+  }, { maxWait: 20_000, timeout: 20_000 });
   if (res.count !== 1) throw new AppError(409, "INVALID_STATE", "This post changed — refresh.");
+  // A different link is a different post: its numbers are read again from the new one.
+  await restartItemStats(o.id);
   await logBookingEvent(o.bookingId, creatorActor(creatorId), `Creator corrected the link on ${o.accountName} (${o.format}): ${o.permalink ?? "none"} → ${url}`);
   void adminAlert(
     "A creator corrected a post link",

@@ -18,6 +18,8 @@ import { createHash, randomInt } from "crypto";
 import { prisma } from "@dashmani/db";
 import { creatorConfig } from "./creator/creator-config";
 import { adminAlert } from "./creator/creator-email";
+import { deleteCreatorPageProfiles } from "./campaign/target-stats.service";
+import { clearCreatorPostNumbers } from "./campaign/item-stats.service";
 
 /** Unambiguous upper-case alphabet (no 0/O, 1/I/L). */
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -116,9 +118,18 @@ export async function handleDataDeletion(metaUserId: string): Promise<{ url: str
   const conns = await prisma.creatorConnection.findMany({ where: { metaUserId }, select: { id: true } });
   const ids = conns.map((c) => c.id);
   if (ids.length > 0) {
-    // Pages first (explicit; the FK would cascade anyway), then the grant itself.
-    await prisma.creatorAsset.deleteMany({ where: { connectionId: { in: ids } } });
-    await prisma.creatorConnection.deleteMany({ where: { id: { in: ids } } });
+    await prisma.$transaction(async (tx) => {
+      // The pages' profiles (typical views, tags) first, then the pages (explicit; the FK would
+      // cascade anyway), then the grant itself — all or nothing.
+      const pages = await tx.creatorAsset.findMany({ where: { connectionId: { in: ids } }, select: { id: true } });
+      await deleteCreatorPageProfiles(pages.map((p) => p.id), tx);
+      // The numbers of booked posts we read through this login go too (reading stops for good).
+      await clearCreatorPostNumbers(pages.map((p) => p.id), tx);
+      await tx.creatorAsset.deleteMany({ where: { connectionId: { in: ids } } });
+      await tx.creatorConnection.deleteMany({ where: { id: { in: ids } } });
+      // Waits for a connection as long as the plain statements this replaced did (the pool's 20 s):
+      // Prisma's 2 s default would fail Meta's callback on a busy pool and delete nothing.
+    }, { maxWait: 20_000, timeout: 30_000 });
   }
   const staff = await flagStaffGrant(metaUserId, "deletion");
   const matched = ids.length > 0 ? "creator" : staff ? "staff_grant" : "none";

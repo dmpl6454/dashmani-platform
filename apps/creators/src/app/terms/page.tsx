@@ -3,10 +3,17 @@ import Link from "next/link";
 import { LegalPage } from "@/components/site-shell";
 
 // The creator agreement. Plain English on purpose; it describes what the portal actually does.
+// 27 December 2026 (written 17 December): section 6 — brands see a typical-views figure and the page's 28-day views and
+// engagement rate (worked out from how the page and its recent posts perform, including figures only the creator sees
+// in their insights) and the numbers of their booked posts. Section 5 — a tracked link or coupon code the brand withdraws
+// may come out of a post that isn't up yet, and the creator is emailed when it does (setAdminTracking / notifyTrackingChange).
+
+/** Bump whenever the terms' wording changes (and the API's CREATOR_TERMS_VERSION with it). */
+const UPDATED = "27 December 2026";
 
 export default function TermsPage() {
   return (
-    <LegalPage kicker="Creator agreement" title="Creator terms" updated="12 November 2026">
+    <LegalPage kicker="Creator agreement" title="Creator terms" updated={UPDATED}>
       <p>
         These terms are the agreement between you and Digital Sukoon Private Limited (“Digital Sukoon”, “we”, “us”) when you join
         Digital Sukoon Creators at creators.digitalsukoon.com. Please read them — by creating an account you agree to them. If you
@@ -49,13 +56,16 @@ export default function TermsPage() {
       <ul>
         <li>You set your price for each type of post, in Indian rupees (₹). That price is what you are paid for the post; the price brands see includes our service.</li>
         <li>Each booking is offered to you with the brand, the post and what you will be paid for it. <strong>Nothing is published until you accept it.</strong> You may decline any booking; when you do, you give a short reason, so we can send you better bookings.</li>
-        <li>Once you accept, exactly the post you accepted goes on the page during the posting dates: either we publish it through your Facebook connection, or we ask you to publish it yourself and paste the link to it. Keep it up, unedited, for <strong>at least 3 months</strong> from the day it goes live. If a booking needs it up for longer (up to 6 months), we tell you before you accept.</li>
+        <li>Once you accept, exactly the post you accepted goes on the page during the posting dates: either we publish it through your Facebook connection, or we ask you to publish it yourself and paste the link to it. The one exception: if the brand withdraws the tracked link or coupon code we add to your post, we may take it out of a post that isn&apos;t up yet; we email you when we do. Keep it up, unedited, for <strong>at least 3 months</strong> from the day it goes live. If a booking needs it up for longer (up to 6 months), we tell you before you accept.</li>
       </ul>
 
       <h2>6. Your content stays yours</h2>
       <p>
         Your pages, your audience and your own content remain yours. You give us permission to show your page&apos;s name, picture and
-        public statistics to brands considering a booking. The brand owns the promotional material it supplies; publishing it on your
+        public statistics to brands considering a booking, together with figures we work out from how your page and its recent posts
+        perform — its views and engagement rate over the last 28 days, and a typical-views figure (for a page you connected through
+        Facebook, these include figures only you can see in your insights) — and to show a brand the numbers of the posts it booked
+        on your page. The brand owns the promotional material it supplies; publishing it on your
         page does not transfer ownership of your page or your other content to anyone.
       </p>
 

@@ -2,6 +2,8 @@ import { prisma } from "@dashmani/db";
 import { BOOKING_STATUS_LABELS, LIVE_ITEM_STATUSES, type BookingStatus } from "@dashmani/shared";
 import { AppError } from "../../middleware/error-handler";
 import { dateToDay } from "./common";
+import { landingHost } from "@dashmani/shared/src/campaign/links";
+import { getTracking } from "../campaign/tracking.service";
 
 // Client campaign bookings (client.digitalsukoon.com → Campaigns, reviewed in the staff portal)
 // as the sales team sees them: what was booked, where it stands, and whether it has been billed.
@@ -121,6 +123,8 @@ export async function getBooking(id: string) {
   });
   if (!b) throw new AppError(404, "NOT_FOUND", "Booking not found");
   const inv = (await invoicesFor([b.id])).get(b.id) ?? [];
+  // The brand's landing link + campaign code (null when neither is set; never throws).
+  const t = await getTracking(b.id);
   return {
     ...b,
     statusLabel: BOOKING_STATUS_LABELS[b.status as BookingStatus] ?? b.status,
@@ -130,6 +134,7 @@ export async function getBooking(id: string) {
     billablePaise: b.items.filter((i) => isBillableNow(i.status)).reduce((s, i) => s + i.pricePaise, 0),
     items: b.items.map((i) => ({ ...i, live: isLive(i.status), billed: isBilledItem(i.status) })),
     invoices: inv.map(({ id, number, kind, status, companyKey, totalPaise }) => ({ id, number, kind, status, companyKey, totalPaise })),
+    tracking: t ? { landingUrl: t.landingUrl, destinationHost: landingHost(t.landingUrl), couponCode: t.couponCode } : null,
   };
 }
 

@@ -9,7 +9,7 @@ import { ChevronLeft, ChevronRight, LayoutGrid, Menu, X as CloseIcon } from "luc
 import { useOverviewStats } from "@/lib/hooks/use-analytics";
 import { primaryNav, moreNav, hrNav, type NavItem } from "@/components/sidebar";
 import { useAuth } from "@/lib/auth";
-import { isHrOnly } from "@/lib/roles";
+import { isAdminUser, isHrOnly } from "@/lib/roles";
 import { PortalSwitcher } from "@/components/portal-switcher";
 
 export function DsSidebar() {
@@ -18,7 +18,8 @@ export function DsSidebar() {
   // An HR Manager without Admin gets the HR-only nav (lib/roles.ts). Their role
   // cannot read /analytics/overview, so the badge fetch is skipped for them.
   const hrOnly = isHrOnly(user);
-  const mainNav: NavItem[] = hrOnly ? hrNav : primaryNav;
+  // Rows only Admin / Super Admin can use (the creator pages) are left out for everyone else.
+  const mainNav: NavItem[] = hrOnly ? hrNav : primaryNav.filter((n) => !n.adminOnly || isAdminUser(user));
   const extraNav = hrOnly ? [] : moreNav;
   const { data } = useOverviewStats(undefined, undefined, undefined, !hrOnly);
   const stats = (data as any)?.data;

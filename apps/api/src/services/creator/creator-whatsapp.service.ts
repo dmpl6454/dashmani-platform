@@ -4,6 +4,7 @@ import fsp from "fs/promises";
 import path from "path";
 import { Prisma, prisma } from "@dashmani/db";
 import { formatPaise } from "@dashmani/shared/src/validators/campaign";
+import { fitPostText } from "@dashmani/shared/src/campaign/links";
 import { AppError } from "../../middleware/error-handler";
 import { scrubSecrets } from "../../utils/token-crypto";
 import { mediaSubdirs } from "../campaign/config";
@@ -206,7 +207,28 @@ export async function queueWhatsappOffers(offered: offers.OfferedItem[]) {
 export function templateText(s: string | null | undefined, max = 200): string {
   const t = (s ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
   if (!t) return "—";
-  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+  if (t.length <= max) return t;
+  // Never cut between the two halves of an emoji: WhatsApp would get a broken character.
+  let end = max - 1;
+  const unit = t.charCodeAt(end - 1);
+  if (unit >= 0xd800 && unit <= 0xdbff) end -= 1;
+  return `${t.slice(0, end).trimEnd()}…`;
+}
+
+/**
+ * The caption in the WhatsApp request: one line of at most `max` characters — the caption and its
+ * hashtags, then the tracking line ("Use code X"), which is never cut: the caption is shortened
+ * instead (pure; tested).
+ */
+export function whatsappCaption(caption: string | null | undefined, hashtags: readonly string[], line: string | null | undefined, max = CAPTION_MAX): string {
+  const flat = (s: string) => s.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
+  let body = caption ?? "";
+  if (line && body.trimEnd().endsWith(line)) body = body.trimEnd().slice(0, -line.length);
+  const head = flat([body, hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ")].join(" "));
+  // fitPostText, not a plain slice: the cut never falls between the two halves of an emoji.
+  if (!line) return templateText(fitPostText(head || "(no caption)", max), max);
+  const tail = flat(line);
+  return head ? `${fitPostText(head, Math.max(0, max - tail.length - 3))} · ${tail}` : tail;
 }
 
 /** ffmpeg arguments for the small copy sent on WhatsApp (pure; tested). */
@@ -278,7 +300,7 @@ async function sendOffer(msg: { id: string; creatorId: string; itemId: string | 
       ? offers.fmtIstDay(new Date(`${offer.campaign.launchFrom}T00:00:00Z`))
       : `${offers.fmtIstDay(new Date(`${offer.campaign.launchFrom}T00:00:00Z`))} to ${offers.fmtIstDay(new Date(`${offer.campaign.launchTo}T00:00:00Z`))}`
     : "see the portal";
-  const caption = [offer.caption, (offer.hashtags ?? []).map((h: string) => (h.startsWith("#") ? h : `#${h}`)).join(" ")].filter(Boolean).join(" ");
+  const caption = whatsappCaption(offer.caption, offer.hashtags ?? [], offer.trackingLine);
   const what = `${offer.platform.charAt(0).toUpperCase()}${offer.platform.slice(1)} ${offer.formatLabel}${first.more > 0 ? `, ${first.more + 1} files (first one shown)` : ""}`;
   const params = [
     templateText(offer.page.name, 80),
@@ -286,7 +308,7 @@ async function sendOffer(msg: { id: string; creatorId: string; itemId: string | 
     templateText(offer.campaign.brand, 80),
     templateText(window, 60),
     templateText(offer.payoutPaise != null ? formatPaise(offer.payoutPaise) : "see the portal", 30),
-    templateText(caption || "(no caption)", CAPTION_MAX),
+    templateText(caption, CAPTION_MAX),
     templateText(offer.respondBy ? offers.fmtIst(new Date(offer.respondBy)) : "soon", 40),
   ];
   const wamid = await wa.sendJson({

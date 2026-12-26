@@ -18,6 +18,7 @@ import * as booking from "../services/campaign/booking.service";
 import * as media from "../services/campaign/media.service";
 import * as payment from "../services/campaign/payment.service";
 import { getCatalogue } from "../services/campaign/rate-card.service";
+import { linksEnabled } from "../services/campaign/tracking.service";
 import { getResults } from "../services/campaign/delivery.service";
 import { resendToCreator } from "../services/campaign/creator-resend.service";
 import { renderIdOfVariant, signedMediaPath, verifyMediaSignature } from "../services/campaign/media-url";
@@ -54,6 +55,16 @@ router.get("/client/invoices/:id/pdf", authenticateClient, asyncHandler(async (r
 router.get("/client/campaigns/catalogue", authenticateClient, asyncHandler(async (_req, res) => {
   res.set("Cache-Control", "private, max-age=30");
   return success(res, await getCatalogue());
+}));
+
+// What step 1 of a NEW campaign needs before any draft exists: whether tracked links are on (a
+// campaign's own page reads `linksAvailable` on the booking). Without it the new-campaign form
+// offered the link field while links were off, and a typed link was refused (409 LINKS_OFF).
+// Outside /client/campaigns/ on purpose (like /client/campaign-uploads): under it, the portal's
+// /campaigns/<id> page would fetch this answer as a campaign for a hand-typed /campaigns/options.
+router.get("/client/campaign-options", authenticateClient, asyncHandler(async (_req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  return success(res, { linksAvailable: linksEnabled() });
 }));
 
 // ── Uploads (chunked) ───────────────────────────────────────────────────────────

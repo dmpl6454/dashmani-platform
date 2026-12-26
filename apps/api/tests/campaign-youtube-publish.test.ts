@@ -41,6 +41,7 @@ interface Call {
   headers: Record<string, string>;
   bodyLength: number;
   form: URLSearchParams;
+  bodyText: string;
 }
 let calls: Call[] = [];
 let fileSize = 0;
@@ -62,7 +63,7 @@ function installGoogle() {
       const headers = Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
       const body = init?.body;
       const bodyLength = body instanceof Uint8Array ? body.length : typeof body === "string" ? body.length : 0;
-      const c: Call = { method: (init?.method ?? "GET").toUpperCase(), url, headers, bodyLength, form: new URLSearchParams(typeof body === "string" ? body : "") };
+      const c: Call = { method: (init?.method ?? "GET").toUpperCase(), url, headers, bodyLength, bodyText: typeof body === "string" ? body : "", form: new URLSearchParams(typeof body === "string" ? body : "") };
       calls.push(c);
       if (url === "https://oauth2.googleapis.com/token") {
         if (c.form.get("grant_type") === "authorization_code") {
@@ -91,6 +92,7 @@ const inits = () => calls.filter((c) => c.url.startsWith("https://www.googleapis
 // ── Fixtures ───────────────────────────────────────────────────────────────────
 
 let admin: string;
+let staffId: string;
 let clientId: string;
 let ytAccountId: string;
 let connectionId: string;
@@ -101,6 +103,7 @@ async function seed() {
   const staff = await prisma.user.create({ data: { name: "Staff", email: "staff-yt@ds.test", passwordHash: "x", status: "ACTIVE" } });
   await prisma.userRole.create({ data: { userId: staff.id, roleId: role.id } });
   admin = generateToken(staff.id, staff.email, ["Admin"]);
+  staffId = staff.id;
   const client = await prisma.client.create({ data: { companyName: "Brand Y", contactName: "Yas", email: "y@brand.test", passwordHash: "x" } });
   clientId = client.id;
   const platform = await prisma.platform.create({ data: { name: "YouTube", slug: "youtube" } });
@@ -172,6 +175,11 @@ describe("campaign YouTube auto-upload", () => {
       expect(youtubeTitle("Glow up this Diwali #diwali\nmore", "X")).toBe("Glow up this Diwali");
       expect(youtubeTitle("#only #tags", "Diwali drop")).toBe("Diwali drop");
       expect(youtubeTitle("a".repeat(150), "X")).toHaveLength(100);
+      // Never between the two halves of an emoji (a lone half is refused or shown broken).
+      const emoji = youtubeTitle("😀".repeat(60), "X");
+      expect(emoji.length).toBeLessThanOrEqual(100);
+      expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(emoji)).toBe(false);
+      expect(emoji.endsWith("…")).toBe(true);
       expect(youtubeDescription("Hi <b>", "reel")).toBe("Hi b\n\n#Shorts");
       expect(youtubeDescription("Hi #shorts", "reel")).toBe("Hi #shorts");
       expect(youtubeDescription("Hi", "post")).toBe("Hi");
@@ -235,6 +243,18 @@ describe("campaign YouTube auto-upload", () => {
       const last = calls.filter((c) => c.url === SESSION && c.bodyLength > 0).pop()!;
       expect(last.headers["content-range"]).toBe(`bytes ${YT_CHUNK_BYTES}-${fileSize - 1}/${fileSize}`);
       expect((await prisma.campaignBooking.findUniqueOrThrow({ where: { id: b.id } })).status).toBe("completed");
+    });
+
+    it("never takes the tracking line as the video title (a campaign with no caption keeps its own name)", async () => {
+      const b = await booking({ format: "post", caption: "" });
+      // A person approved it and the brand set a coupon: the description carries "Use code BRAND10".
+      await prisma.campaignBooking.update({ where: { id: b.id }, data: { reviewedById: staffId } });
+      await prisma.campaignTracking.create({ data: { bookingId: b.id, couponCode: "BRAND10" } });
+      expect((await publishItem(b.itemId))?.kind).toBe("wait");
+      const init = calls.find((c) => c.url.startsWith("https://www.googleapis.com/upload/youtube/v3/videos"))!;
+      const meta = JSON.parse(init.bodyText) as { snippet: { title: string; description: string } };
+      expect(meta.snippet.title).toBe("Diwali drop");
+      expect(meta.snippet.description).toContain("Use code BRAND10");
     });
 
     it("a lost answer to the last chunk is recovered from the session, not re-uploaded", async () => {

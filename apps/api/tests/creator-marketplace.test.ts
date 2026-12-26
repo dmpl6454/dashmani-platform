@@ -764,11 +764,23 @@ describe("creator marketplace", () => {
       const spare = await prisma.creatorAsset.create({
         data: { creatorId: otherCreatorId, connectionId: (await prisma.creatorConnection.create({ data: { creatorId: otherCreatorId, metaUserId: `cm-p-${++n}`, revokedAt: long, status: "REVOKED" } })).id, kind: "facebook_page", metaId: `p-${++n}`, name: "Unbooked", disconnectedAt: long },
       });
+      // Its typical-views profile goes all the same (the privacy page promises it); a page
+      // disconnected only 10 days ago keeps its profile.
+      const recent = await prisma.creatorAsset.create({
+        data: { creatorId: otherCreatorId, kind: "facebook_page", metaId: `p-${++n}`, name: "Recent", disconnectedAt: new Date(Date.now() - 10 * 86_400_000) },
+      });
+      await prisma.campaignTargetProfile.createMany({
+        data: [
+          { targetType: "creator_asset", targetId: pageId, platform: "facebook", medianViews: 5000 },
+          { targetType: "creator_asset", targetId: recent.id, platform: "facebook", medianViews: 700 },
+        ],
+      });
       const r = await purgeCreatorPageData();
       expect(await prisma.creatorAsset.findUnique({ where: { id: pageId } })).not.toBeNull();
       expect(await prisma.creatorConnection.findUnique({ where: { id: connectionId } })).not.toBeNull();
       expect(await prisma.creatorAsset.findUnique({ where: { id: spare.id } })).toBeNull();
       expect(r.assets + r.connections).toBeGreaterThan(0);
+      expect(await prisma.campaignTargetProfile.findMany({ select: { targetId: true } })).toEqual([{ targetId: recent.id }]);
     });
   });
 

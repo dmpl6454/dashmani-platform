@@ -7,6 +7,8 @@ import { signedMediaPath } from "./media-url";
 import { itemText, logBookingEvent, resolveItemFiles, settleBooking, type Actor } from "./booking.service";
 import { sendDeliveryEmail, sendItemLiveEmail } from "./delivery.service";
 import { activeConnectionForChannel, channelIdForSocialAccount, youtubeOauthConfig } from "./youtube.service";
+import { postTracking } from "./tracking.service";
+import { postText } from "@dashmani/shared/src/campaign/links";
 import { renderedFile, youtubeDescription, youtubeTitle, ytStep } from "./youtube-publish";
 
 // Phase 2 — publish approved campaign items on our connected Instagram accounts and Facebook
@@ -319,12 +321,13 @@ interface PublishJob {
   coverUrl: string | null;
 }
 
-/** The caption we post: the client's caption, then any hashtags not already in it. */
+/**
+ * The caption we post: the client's caption (with its tracking line), then the hashtags not
+ * already in it, whole tags only, within Instagram's 2,200 characters. The same shared rule builds
+ * the creator's "Copy caption & hashtags", the staff's post text and the brand's preview.
+ */
 export function buildCaption(caption: string, hashtags: string[]): string {
-  const base = (caption ?? "").trim();
-  const have = new Set((base.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((t) => t.slice(1).toLowerCase()));
-  const extra = hashtags.filter((h) => h && !have.has(h.toLowerCase())).map((h) => `#${h}`);
-  return [base, extra.join(" ")].filter(Boolean).join("\n\n").slice(0, 2200);
+  return postText(caption, hashtags);
 }
 
 function mediaUrl(mediaId: string, renderId: string | null): string {
@@ -611,10 +614,14 @@ export async function publishItem(itemId: string): Promise<Outcome | null> {
       await applyOutcome(item, o);
       return o;
     }
-    const text = itemText(item.booking, item);
+    // The account's tracking line ("Use code X", the tracked link where it can be tapped) goes on
+    // the caption; never the placeholder — nothing when the link isn't active or anything fails.
+    const text = itemText(item.booking, item, await postTracking(item.id));
     const cover = files.find((f) => f.role === "thumbnail");
     if (e.target.platform === "youtube") {
-      outcome = await youtubeOutcome(e.target, item, files, text);
+      // The title comes from the caption WITHOUT the tracking line: a campaign with no caption
+      // must not get "Use code X" as its video title.
+      outcome = await youtubeOutcome(e.target, item, files, text, itemText(item.booking, item).caption);
       await applyOutcome(item, outcome);
       return outcome;
     }
@@ -642,7 +649,8 @@ async function youtubeOutcome(
   target: YoutubePublishTarget,
   item: { id: string; format: string; containerId: string | null; booking: { name: string; brand: string } },
   files: Array<{ mediaId: string; kind: string; role: string; renderId: string | null }>,
-  text: { caption: string; hashtags: string[] },
+  text: { caption: string; hashtags: string[]; line?: string },
+  titleCaption: string,
 ): Promise<Outcome> {
   const video = files.find((f) => f.role !== "thumbnail" && f.kind === "video");
   const file = video ? await renderedFile(video) : null;
@@ -656,8 +664,8 @@ async function youtubeOutcome(
       connectionId: target.connectionId,
       format: item.format,
       containerId: item.containerId,
-      title: youtubeTitle(text.caption, item.booking.name || item.booking.brand),
-      description: youtubeDescription(caption, item.format),
+      title: youtubeTitle(titleCaption, item.booking.name || item.booking.brand),
+      description: youtubeDescription(caption, item.format, text.line ?? null),
       file,
       thumbnail: thumbFile ? { path: thumbFile.path } : null,
     });

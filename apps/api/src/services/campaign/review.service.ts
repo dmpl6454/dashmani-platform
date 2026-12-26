@@ -3,7 +3,7 @@ import { prisma } from "@dashmani/db";
 import { isPlatformPostUrl, platformPostLinkError, SETTLED_ITEM_STATUSES, todayIST, type CampaignPlatform } from "@dashmani/shared";
 import { notifyAdminByEmail } from "../email.service";
 import { AppError } from "../../middleware/error-handler";
-import { transitionBooking, settleBooking, logBookingEvent } from "./booking.service";
+import { transitionBooking, settleBooking, logBookingEvent, itemText } from "./booking.service";
 import { refundBookingInFull, refundPaymentRow, capturedPaymentFor } from "./payment.service";
 import { sendDeliveryEmail, sendItemLiveEmail, sendStatusEmail } from "./delivery.service";
 import { campaignConfig } from "./config";
@@ -11,6 +11,9 @@ import { notifyStaffBell } from "./staff-bell";
 import { checkEligibility, dueAtFor, planPublishing } from "./publish.service";
 import { queueWhatsappOffers } from "../creator/creator-whatsapp.service";
 import { CREATOR_ENGAGED_STATUSES, notifyCreatorsOfOffers, notifyCreatorsWithdrawn, offerCreatorItems, type OfferedItem } from "../creator/creator-offers.service";
+import { bookingTrackingView, ensureLinksInTx, invalidateLinkCache, itemLinkView, loadTrackingContext, trackingTextFor, turnedOffLink, withLazyLinks } from "./tracking.service";
+import { assertPostLinkFree, samePost } from "./post-link";
+import { loadItemStats, restartItemStats, statsViewOf } from "./item-stats.service";
 
 // Staff side: the review queue, booking detail, approve / reject / request changes, and the
 // per-item actions (mark posted with its link, mark failed, refund one item).
@@ -182,8 +185,39 @@ export async function getBookingForStaff(id: string) {
     },
   });
   if (!b) throw new AppError(404, "NOT_FOUND", "Campaign not found");
+  const ctx = await withLazyLinks(await loadTrackingContext([b.id]), [b]);
+  const stats = await loadItemStats(b.items.map((i) => i.id));
   return {
     ...b,
+    items: b.items.map((i) => {
+      const s = stats.get(i.id);
+      // A failed post may still be posted by hand: its link and text are shown as they will be then.
+      const asPosted = i.status === "failed" ? { ...i, status: "posted_manual" } : i;
+      return {
+        ...i,
+        // This account's tracked link, its clicks and code (null until it can be used).
+        link: itemLinkView(ctx, b, asPosted),
+        // The post-results job's numbers for this post (staff also see why it couldn't measure).
+        stats: s
+          ? {
+              views: s.views,
+              likes: s.likes,
+              comments: s.comments,
+              measuredAt: s.fetchedAt,
+              final: statsViewOf(s)?.final ?? false,
+              source: s.source,
+              error: s.error,
+              nextFetchAt: s.nextFetchAt,
+            }
+          : null,
+        // What to post on this account: its caption with the tracking line ("Use code X" and, where
+        // a link can be tapped, the tracked link — a placeholder until the link can be used).
+        postText: itemText(b, i, trackingTextFor(ctx, b, asPosted, { placeholder: true })),
+      };
+    }),
+    tracking: bookingTrackingView(ctx, b, b.items),
+    // Staff only: the link that was turned off (and when), so it can be turned back on.
+    linksTurnedOff: await turnedOffLink(b.id),
     autoPublish: { enabled: campaignConfig.anyPublishEnabled(), dueAt: dueAtFor(b) },
     launchFrom: ymd(b.launchFrom),
     launchTo: ymd(b.launchTo),
@@ -230,6 +264,10 @@ export async function approve(id: string, staffId: string | null) {
       tx,
       data: { approvedAt: new Date(), reviewedById: staffId, reviewNote: null },
     });
+    // Tracked links + codes frozen BEFORE the offers and WhatsApp requests go out, so the first
+    // thing a creator sees already carries their link. Inside a savepoint: a failure here never
+    // stops the approval (readers create missing rows later).
+    await ensureLinksInTx(tx, id);
     for (const p of plan) {
       await tx.campaignBookingItem.updateMany({
         where: { id: p.itemId, status: "pending" },
@@ -245,6 +283,7 @@ export async function approve(id: string, staffId: string | null) {
     // Anything the plan didn't see (it can't miss any, but never leave an item pending).
     await tx.campaignBookingItem.updateMany({ where: { bookingId: id, status: "pending" }, data: { status: "manual_pending" } });
   });
+  invalidateLinkCache();
   for (const p of plan.filter((x) => !x.auto)) {
     await logBookingEvent(id, by, `Post by hand on ${p.accountName}: ${p.reason}`);
   }
@@ -292,6 +331,8 @@ export async function reject(id: string, staffId: string, note: string) {
     where: { bookingId: id, status: { in: ["pending", "manual_pending", "queued", "awaiting_creator", "creator_declined"] } },
     data: { status: "refunded", lastError: null },
   });
+  // The campaign's tracked links stop working now (the redirect re-checks the booking).
+  invalidateLinkCache();
   let refundError: string | null = null;
   try {
     await refundBookingInFull(id, staff(staffId));
@@ -322,10 +363,11 @@ async function afterItemChange(bookingId: string, staffId: string) {
 export async function markPosted(bookingId: string, itemId: string, staffId: string, url: string) {
   const item = await itemOf(bookingId, itemId);
   if (!isPlatformPostUrl(item.platform as CampaignPlatform, url)) {
-    throw new AppError(400, "WRONG_PLATFORM", platformPostLinkError(item.platform as CampaignPlatform));
+    throw new AppError(400, "WRONG_PLATFORM", platformPostLinkError(item.platform as CampaignPlatform, url));
   }
   // Nothing goes on a creator's page without that creator's accept — staff can't post there for them.
-  if (item.targetType === "creator_asset" && !item.creatorDecidedAt) {
+  // A decline also sets creatorDecidedAt (and the reason), and "Mark failed" leaves both in place.
+  if (item.targetType === "creator_asset" && (!item.creatorDecidedAt || item.creatorDeclineReason)) {
     throw new AppError(409, "CREATOR_NOT_ACCEPTED", "The creator hasn't accepted this post. Refund it or arrange another page instead.");
   }
   const b = await prisma.campaignBooking.findUnique({ where: { id: bookingId }, select: { status: true } });
@@ -333,7 +375,14 @@ export async function markPosted(bookingId: string, itemId: string, staffId: str
     throw new AppError(409, "INVALID_STATE", "Approve the campaign before recording posts.");
   }
   const editingLink = item.status === "posted_manual" || item.status === "published";
-  const res = await prisma.campaignBookingItem.updateMany({
+  // Another post (not the same post written another way, nor the first link of an auto-published
+  // post whose link Meta never returned): its numbers are read again, and the old platform id
+  // must not stand in for it.
+  const otherPost = editingLink && !!item.permalink && !samePost(url, item.permalink);
+  const res = await prisma.$transaction(async (tx) => {
+    // One post is one booking's: the same post already recorded on this page is refused.
+    await assertPostLinkFree(tx, item, url);
+    return tx.campaignBookingItem.updateMany({
     // Not "queued": the worker may be publishing it — staff switch it to "post by hand" first,
     // so a hand-made post and an API post can never both go out.
     where: { id: itemId, status: { in: ["manual_pending", "failed", "posted_manual", "published"] } },
@@ -343,14 +392,20 @@ export async function markPosted(bookingId: string, itemId: string, staffId: str
       postedAt: item.postedAt ?? new Date(),
       postedById: staffId,
       lastError: null,
+      // e.g. the auto-post was deleted and posted again by hand.
+      ...(otherPost ? { remotePostId: null } : {}),
     },
-  });
+    });
+  }, { maxWait: 20_000, timeout: 20_000 });
   if (res.count !== 1) {
     throw new AppError(409, "INVALID_STATE", item.status === "queued"
       ? "This account is set to auto-publish. Choose \"Post by hand instead\" first."
       : "This item can't be marked posted (it may have been refunded).");
   }
+  // A failed item's link starts working now: the redirect must not keep its "inactive" answer.
+  if (item.status === "failed") invalidateLinkCache();
   await logBookingEvent(bookingId, staff(staffId), `${editingLink ? "Link updated" : "Posted"} on ${item.accountName} (${item.format}): ${url}`);
+  if (otherPost) await restartItemStats(itemId);
   if (editingLink && !item.permalink) {
     // Auto-published, but Meta never returned the link: the client hasn't been told it is live.
     void sendItemLiveEmail(itemId).catch((e) => console.error("[campaign] live email failed", e));
@@ -370,6 +425,7 @@ export async function markFailed(bookingId: string, itemId: string, staffId: str
     data: { status: "failed", lastError: note.slice(0, 500) },
   });
   if (res.count !== 1) throw new AppError(409, "INVALID_STATE", "Only an item that is waiting to be posted can be marked failed.");
+  invalidateLinkCache();
   await logBookingEvent(bookingId, staff(staffId), `Could not post on ${item.accountName}: ${note}`);
   void notifyCreatorsWithdrawn([item]);
   await afterItemChange(bookingId, staffId);
@@ -400,6 +456,7 @@ export async function refundItem(bookingId: string, itemId: string, staffId: str
     data: { status: "refunded", lastError: null },
   });
   if (claim.count !== 1) throw new AppError(409, "INVALID_STATE", "This item changed — refresh and try again.");
+  invalidateLinkCache();
   if (!pay) {
     await logBookingEvent(bookingId, staff(staffId), `${item.accountName} removed from the booking (${item.pricePaise} paise) — no online payment on this booking; settle by hand if the client has already paid.`);
     void notifyCreatorsWithdrawn([item]);
@@ -433,8 +490,8 @@ export async function publishNow(bookingId: string, itemId: string, staffId: str
   if (item.status !== "queued" && item.status !== "manual_pending") {
     throw new AppError(409, "INVALID_STATE", "Only an item that is waiting to be posted can be published.");
   }
-  // A creator page is published only after its creator accepted.
-  if (item.targetType === "creator_asset" && !item.creatorDecidedAt) {
+  // A creator page is published only after its creator accepted (a decline also has a decision time).
+  if (item.targetType === "creator_asset" && (!item.creatorDecidedAt || item.creatorDeclineReason)) {
     throw new AppError(409, "CREATOR_NOT_ACCEPTED", "The creator hasn't accepted this post.");
   }
   const e = await checkEligibility(item, b);

@@ -8,6 +8,7 @@ import { assertCreativeReady, transitionBooking, logBookingEvent, type Actor } f
 import { notifyStaffPaid, sendStatusEmail } from "./delivery.service";
 import { priceFor } from "./rate-card.service";
 import { campaignPricing } from "./gst";
+import { expectedViewsForItems } from "./plan.service";
 import { billOnlineBookingPayment } from "../sales/booking-billing.service";
 import { inBackground } from "../sales/common";
 
@@ -37,7 +38,7 @@ export async function checkout(clientId: string, bookingId: string, expectedTota
   const mode = razorpayConfig.paymentMode();
   const b = await prisma.campaignBooking.findFirst({
     where: { id: bookingId, clientId },
-    select: { id: true, status: true, name: true, launchFrom: true, postTiming: true, postAt: true, format: true, campaignType: true, audioIntegration: true, audioTrack: true, items: { select: { id: true, rateCardId: true, targetType: true, pricePaise: true, platform: true, format: true, accountName: true } } },
+    select: { id: true, status: true, name: true, launchFrom: true, postTiming: true, postAt: true, format: true, campaignType: true, audioIntegration: true, audioTrack: true, items: { select: { id: true, rateCardId: true, targetType: true, targetId: true, pricePaise: true, platform: true, format: true, accountName: true } } },
   });
   if (!b) throw new AppError(404, "NOT_FOUND", "Campaign not found");
   if (!["draft", "awaiting_payment"].includes(b.status)) {
@@ -114,6 +115,10 @@ export async function checkout(clientId: string, bookingId: string, expectedTota
       pricePaise: i.pricePaise,
     })),
     gst: pricing,
+    // The typical views each account is bought on ({ [itemId]: {views, basis, posts} | null }), so
+    // the brand's results compare each post with the figure they saw, not one measured later.
+    // Client-facing only (never to creators); it never fails a checkout (null = no estimate).
+    expectedViews: await expectedViewsForItems(priced),
   };
 
   if (mode === "offline") {

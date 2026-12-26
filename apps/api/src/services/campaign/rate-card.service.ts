@@ -6,6 +6,8 @@ import { createSingleFlightMemo } from "../../utils/single-flight-memo";
 import { LINK_DELIVERY_MINUTES, campaignConfig } from "./config";
 import { profileUrl as creatorProfileUrl, usablePageWhere } from "../creator/creator-view";
 import { CREATOR_BOOKABLE_KINDS, CREATOR_KIND_PLATFORM } from "@dashmani/shared/src/validators/creator";
+import { typicalViewsFor } from "@dashmani/shared/src/campaign/stats";
+import { freshStats, getTargetProfiles, profileKey, statsSummary } from "./target-stats.service";
 type CreatorBookableKind = (typeof CREATOR_BOOKABLE_KINDS)[number];
 
 // Rate cards (our price per account per format) and the client-facing catalogue built from
@@ -217,7 +219,12 @@ export function priceFor(
 
 // ── Admin: the rate-card grid ───────────────────────────────────────────────────
 
-/** Our own accounts only — creator pages are priced on their creator's page in the portal. */
+/**
+ * Our own accounts only — creator pages are priced on their creator's page in the portal.
+ * Staff also see each account's languages and typical views (with their date and source, and the
+ * reason the last measurement failed): staff judge an old figure themselves, so it is not hidden
+ * after STATS_FRESH_DAYS the way it is for brands (`stats.fresh` says whether brands see it).
+ */
 export async function listRateCardGrid() {
   const [targets, cards] = await Promise.all([
     listBookableTargets(),
@@ -228,12 +235,22 @@ export async function listRateCardGrid() {
     const k = `${c.targetType}:${c.targetId}`;
     byTarget.set(k, [...(byTarget.get(k) ?? []), c]);
   }
+  // Fail-open: a profile read that fails shows no figures, never a failed grid.
+  const profiles = await getTargetProfiles(targets.map((t) => ({ targetType: t.targetType, targetId: t.targetId })));
+  const now = new Date();
   return targets
     .map((t) => {
       const own = byTarget.get(`${t.targetType}:${t.targetId}`) ?? [];
+      const profile = profiles.get(profileKey(t.targetType, t.targetId));
       return {
         ...t,
         category: own.find((c) => c.category)?.category ?? null,
+        languages: profile?.languages ?? [],
+        /** Median views of every recent post (null = not known). Per kind of post: `stats.typicalViews`. */
+        typicalViews: profile?.stats?.medianViews ?? null,
+        statsFetchedAt: profile?.statsFetchedAt ? profile.statsFetchedAt.toISOString() : null,
+        stats: statsSummary(profile, now),
+        statsError: profile?.statsError ?? null,
         formats: PLATFORM_FORMATS[t.platform],
         cards: own.map((c) => ({
           id: c.id,
@@ -307,6 +324,30 @@ export async function upsertRateCards(input: CampaignRateCardUpsertInput, staffI
   return { upserted, deleted };
 }
 
+// ── The staff category (what brands and the planner see) ──────────────────────────────────────
+
+/** True when the page or account has at least one rate card (active or not). */
+export async function targetHasCards(targetType: TargetType, targetId: string): Promise<boolean> {
+  return (await prisma.campaignRateCard.count({ where: { targetType, targetId } })) > 0;
+}
+
+/** The staff category of a page or account (from its rate cards), or null. */
+export async function targetCategoryOf(targetType: TargetType, targetId: string): Promise<string | null> {
+  const card = await prisma.campaignRateCard.findFirst({ where: { targetType, targetId, category: { not: null } }, select: { category: true } });
+  return card?.category ?? null;
+}
+
+/**
+ * Staff set the category brands see on every format's rate card of one page or account (ours or a
+ * creator's). A category lives on the cards, so a page with no card can't hold one yet: the caller
+ * checks targetHasCards first. Returns the number of cards changed.
+ */
+export async function setTargetCategory(targetType: TargetType, targetId: string, category: string | null): Promise<number> {
+  const r = await prisma.campaignRateCard.updateMany({ where: { targetType, targetId }, data: { category } });
+  invalidateCatalogueCache();
+  return r.count;
+}
+
 // ── Client: the catalogue ───────────────────────────────────────────────────────
 
 const catalogueMemo = createSingleFlightMemo({ ttlMs: 60_000, maxEntries: 10 });
@@ -325,7 +366,10 @@ export interface CatalogueEntry {
   followers: number | null;
   engagementRatePct: number | null;
   views28d: number | null;
+  /** The category staff typed on the rate card (a creator's own suggestion is never shown to brands). */
   category: string | null;
+  /** Content languages (codes from packages/shared campaign/languages). Empty = not set. */
+  languages: string[];
   profileUrl: string | null;
   /**
    * How long after posting the link is ready (approximate), for our own pages. Null for a
@@ -334,7 +378,12 @@ export interface CatalogueEntry {
   linkDeliveryMinutes: { min: number; max: number } | null;
   /** Creator pages only: the most hours the creator has to accept after our team approves the campaign. */
   creatorResponseHours: number | null;
-  /** pricePaise = brand price; entertainment / event / audio prices null when not offered. */
+  /**
+   * pricePaise = brand price; entertainment / event / audio prices null when not offered.
+   * typicalViews = what a post of this format usually gets on the page (the median of its recent
+   * posts of that kind — an estimate, not a promise); null when not known or measured more than
+   * STATS_FRESH_DAYS ago. typicalViewsBasis says what it is the median of; typicalViewsPosts of how many.
+   */
   offers: Array<{
     rateCardId: string;
     format: CampaignFormat;
@@ -342,6 +391,9 @@ export interface CatalogueEntry {
     entertainmentPricePaise: number | null;
     eventPricePaise: number | null;
     audioAddonPaise: number | null;
+    typicalViews: number | null;
+    typicalViewsBasis: "format" | "feed" | "all" | null;
+    typicalViewsPosts: number | null;
   }>;
 }
 
@@ -359,10 +411,17 @@ export async function getCatalogue(): Promise<CatalogueEntry[]> {
       const k = `${c.targetType}:${c.targetId}`;
       byTarget.set(k, [...(byTarget.get(k) ?? []), c]);
     }
+    // Languages and typical views of the listed accounts only. Fail-open: a profile read that
+    // fails (a slow query, the table not there yet) lists every account without them.
+    const listed = targets.filter((t) => byTarget.get(`${t.targetType}:${t.targetId}`)?.length);
+    const profiles = await getTargetProfiles(listed.map((t) => ({ targetType: t.targetType, targetId: t.targetId })));
+    const now = new Date();
     const out: CatalogueEntry[] = [];
-    for (const t of targets) {
-      const own = byTarget.get(`${t.targetType}:${t.targetId}`);
-      if (!own?.length) continue;
+    for (const t of listed) {
+      const own = byTarget.get(`${t.targetType}:${t.targetId}`)!;
+      const profile = profiles.get(profileKey(t.targetType, t.targetId));
+      // Figures measured more than STATS_FRESH_DAYS ago are "—" for brands.
+      const stats = freshStats(profile, now);
       out.push({
         targetType: t.targetType,
         source: t.source,
@@ -375,19 +434,26 @@ export async function getCatalogue(): Promise<CatalogueEntry[]> {
         engagementRatePct: t.engagementRatePct,
         views28d: t.views28d,
         category: own.find((c) => c.category)?.category ?? null,
+        languages: profile?.languages ?? [],
         profileUrl: t.profileUrl,
         linkDeliveryMinutes: t.source === "creator" ? null : { ...LINK_DELIVERY_MINUTES },
         creatorResponseHours: t.source === "creator" ? campaignConfig.creatorResponseHours() : null,
         offers: own
           .filter((c) => (PLATFORM_FORMATS[t.platform] as readonly string[]).includes(c.format))
-          .map((c) => ({
-            rateCardId: c.id,
-            format: c.format as CampaignFormat,
-            pricePaise: c.pricePaise,
-            entertainmentPricePaise: c.entertainmentPricePaise,
-            eventPricePaise: c.eventPricePaise,
-            audioAddonPaise: c.audioAddonPaise,
-          })),
+          .map((c) => {
+            const typical = typicalViewsFor(stats, c.format);
+            return {
+              rateCardId: c.id,
+              format: c.format as CampaignFormat,
+              pricePaise: c.pricePaise,
+              entertainmentPricePaise: c.entertainmentPricePaise,
+              eventPricePaise: c.eventPricePaise,
+              audioAddonPaise: c.audioAddonPaise,
+              typicalViews: typical?.views ?? null,
+              typicalViewsBasis: typical?.basis ?? null,
+              typicalViewsPosts: typical?.posts ?? null,
+            };
+          }),
       });
     }
     return out.sort((a, b) => (b.followers ?? 0) - (a.followers ?? 0) || a.name.localeCompare(b.name));

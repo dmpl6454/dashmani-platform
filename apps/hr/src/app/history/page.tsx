@@ -125,7 +125,7 @@ export default function HistoryPage() {
 
   return (
     <>
-      <Topstrip title="Link History" sub={`${reports.length} reports`} right={
+      <Topstrip title="Link History" sub={range === "all" && reports.length >= 30 ? "Latest 30 reports" : `${reports.length} report${reports.length === 1 ? "" : "s"}`} right={
         <div className="flex gap-1 shrink-0">
           {RANGES.map(r => (
             <button key={r.key} onClick={() => setRange(r.key)}

@@ -65,8 +65,8 @@ export default function SalarySlipsPage() {
           ) : slips.length === 0 ? (
             <div className="v3-card px-5 py-10 text-center"><FileText size={24} className="mx-auto mb-3 text-ink-4" /><p className="text-[13px] text-ink-3 font-medium">No salary slips yet</p></div>
           ) : (
-            <div className="v3-card overflow-hidden">
-              <table className="w-full text-[13px]">
+            <div className="v3-card overflow-x-auto">
+              <table className="w-full min-w-[560px] text-[13px]">
                 <thead>
                   <tr style={{ borderBottom: "2px solid rgba(26,26,26,0.07)" }}>
                     {["Month","Gross","Deductions","Net Pay","Status",""].map(h => (

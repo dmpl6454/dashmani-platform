@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import { apiFetch } from "@/lib/api";
 import { Topstrip } from "@/components/portal-shell";
+import { LoadError } from "@/components/load-error";
 import { ClipboardList, Save, ChevronLeft, ChevronRight, Check } from "lucide-react";
 
 function formatDate(d: Date) {
@@ -30,6 +31,9 @@ export default function PlanOfActionPage() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [loading, setLoading] = useState(true);
+  // A failed load must not leave an empty, saveable form: saving it would overwrite the
+  // plan already stored for that day (the API upserts).
+  const [loadFailed, setLoadFailed] = useState(false);
   const [history, setHistory] = useState<any[]>([]);
 
   useEffect(() => {
@@ -39,6 +43,7 @@ export default function PlanOfActionPage() {
 
   async function loadPOA(d: Date) {
     setLoading(true);
+    setLoadFailed(false);
     setSaved(false);
     try {
       const res = await apiFetch<any>(`/hr/poa/${formatDate(d)}`);
@@ -51,6 +56,7 @@ export default function PlanOfActionPage() {
       }
     } catch {
       setTasks(""); setBlockers(""); setTomorrowPlan("");
+      setLoadFailed(true);
     }
     setLoading(false);
   }
@@ -153,6 +159,8 @@ export default function PlanOfActionPage() {
           <div className="v3-card flex justify-center py-12">
             <div className="animate-spin rounded-full h-7 w-7 border-b-2 border-indigo" />
           </div>
+        ) : loadFailed ? (
+          <LoadError what="plan for this day" onRetry={() => loadPOA(date)} />
         ) : (
           <form onSubmit={isReadOnly ? (e) => e.preventDefault() : handleSave} className="space-y-4">
             <div className="v3-card">

@@ -959,4 +959,39 @@ describe("Daily Report API", () => {
       expect(submitDailyReportSchema.safeParse(ok).success).toBe(true);
     });
   });
+  // 2026-12 review: the HR history page and the draft-vs-submitted check.
+  describe("GET /v1/hr/reports — how many, and updatedAt", () => {
+    async function seedDays(n: number) {
+      // n consecutive days ending 2026-03-31, one report each.
+      const end = Date.UTC(2026, 2, 31);
+      await prisma.dailyReport.createMany({
+        data: Array.from({ length: n }, (_, i) => ({ employeeId, date: new Date(end - i * 86400000) })),
+      });
+    }
+
+    it("a dated range returns every day in it (31 dates used to come back as 30)", async () => {
+      await seedDays(40);
+      const res = await request(app)
+        .get("/v1/hr/reports?startDate=2026-03-01&endDate=2026-03-31")
+        .set("Authorization", `Bearer ${hrToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.length).toBe(31);
+    });
+
+    it("with no dates it returns the newest 30", async () => {
+      await seedDays(40);
+      const res = await request(app).get("/v1/hr/reports").set("Authorization", `Bearer ${hrToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.length).toBe(30);
+      expect(res.body.data[0].date).toBe("2026-03-31");
+    });
+
+    it("each report carries updatedAt, which the report page compares with a draft's save time", async () => {
+      await seedDays(1);
+      const res = await request(app).get("/v1/hr/reports").set("Authorization", `Bearer ${hrToken}`);
+      const updatedAt = res.body.data[0].updatedAt;
+      expect(typeof updatedAt).toBe("string");
+      expect(Number.isNaN(new Date(updatedAt).getTime())).toBe(false);
+    });
+  });
 });

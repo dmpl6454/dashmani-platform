@@ -136,6 +136,10 @@ function formatReport(report: any) {
     submittedAt: report.submittedAt instanceof Date
       ? report.submittedAt.toISOString()
       : String(report.submittedAt),
+    // The HR report page compares this with a saved draft's time to decide which is newer.
+    // It was never sent, so the comparison read 0 and ANY draft beat the submitted report,
+    // even one older than an update made from another device.
+    updatedAt: report.updatedAt instanceof Date ? report.updatedAt.toISOString() : null,
     links: (report.links ?? []).map((link: any) => ({
       id: link.id,
       accountId: link.accountId,
@@ -403,6 +407,10 @@ export async function submitDailyReport(
   return { ...formatReport(report), dedupe };
 }
 
+/** Most reports one request returns: the newest N with no dates, a whole range (≤ 1 year) with dates. */
+export const MY_REPORTS_RECENT = 30;
+export const MY_REPORTS_RANGE_MAX = 366;
+
 export async function getMyReports(employeeId: string, startDate?: string, endDate?: string) {
   const where: any = { employeeId };
 
@@ -416,7 +424,9 @@ export async function getMyReports(employeeId: string, startDate?: string, endDa
     where,
     include: reportInclude,
     orderBy: { date: "desc" },
-    take: 30,
+    // A dated range returns every day in it ("30 Days" spans 31 dates and lost one to the
+    // old flat 30). With no range the page shows the newest 30 and says so.
+    take: where.date ? MY_REPORTS_RANGE_MAX : MY_REPORTS_RECENT,
   });
 
   return reports.map(formatReport);

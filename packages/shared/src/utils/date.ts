@@ -115,3 +115,18 @@ export function nextWorkingDayIST(key: string): string {
 export function istMinutesOfDay(d: Date = new Date()): number {
   return (d.getUTCHours() * 60 + d.getUTCMinutes() + 330) % 1440;
 }
+
+/**
+ * The value an `<input type="datetime-local">` needs to show a stored instant:
+ * "YYYY-MM-DDTHH:MM" in the DEVICE's own time, which is how the input reads it back
+ * (`new Date(value)`). Never `toISOString().slice(0, 16)`: that is UTC, so in India a
+ * time shown this way came back 5 h 30 min earlier on every load-then-save.
+ * Returns "" for null or an invalid date.
+ */
+export function datetimeLocalValue(value: string | Date | null | undefined): string {
+  if (!value) return "";
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}

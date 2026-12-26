@@ -46,7 +46,8 @@ export default function TeamPage() {
                 {members.length === 0 ? (
                   <div className="px-5 py-8 text-center"><p className="text-[13px] text-ink-3 font-medium">No members found</p></div>
                 ) : (
-                  <table className="w-full text-[13px]">
+                  <div className="overflow-x-auto">
+                  <table className="w-full min-w-[520px] text-[13px]">
                     <thead>
                       <tr style={{ borderBottom: "2px solid rgba(26,26,26,0.07)" }}>
                         {["Name","Email","Today","Weekly","Links"].map(h => (
@@ -77,6 +78,7 @@ export default function TeamPage() {
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 )}
               </div>
             </>

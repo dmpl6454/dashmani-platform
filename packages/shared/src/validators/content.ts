@@ -38,7 +38,9 @@ export const contentCalendarQuerySchema = z.object({
 });
 
 export const respondContentApprovalSchema = z.object({
-  status: z.enum(["APPROVED", "REJECTED"]),
+  // REVISION_REQUESTED is the client's "Revise": it is not a stored status (no enum value),
+  // the post goes back to DRAFT for the team to rework. See respondToContentApproval.
+  status: z.enum(["APPROVED", "REJECTED", "REVISION_REQUESTED"]),
   clientNote: z.string().max(2000).optional(),
 });
 

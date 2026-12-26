@@ -7,6 +7,7 @@ import useSWR from "swr";
 import { Trophy, Flame, Users, FileText, Link2, Eye, Heart, MessageCircle, TrendingUp, Info, ArrowLeft, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { UserAvatar } from "@/components/user-avatar";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 const MEDALS = ["#1", "#2", "#3"];
 
@@ -119,7 +120,7 @@ export default function AdminLeaderboardPage() {
   if (endDate) params.set("endDate", endDate);
   const query = params.toString() ? `?${params.toString()}` : "";
 
-  const { data, isLoading } = useSWR(`/admin/reports/leaderboard${query}`, (url) => apiFetch(url), {
+  const { data, error: rankError, isLoading, mutate: retryRank } = useSWR(`/admin/reports/leaderboard${query}`, (url) => apiFetch(url), {
     revalidateOnFocus: false,
     dedupingInterval: 300_000,
   });
@@ -251,6 +252,8 @@ export default function AdminLeaderboardPage() {
         </div>
         {isLoading ? (
           <p className={EMPTY}>Loading...</p>
+        ) : rankError && !data ? (
+          <LoadFailed what="The rankings" onRetry={() => retryRank()} />
         ) : entries.length === 0 ? (
           <p className={EMPTY}>No data found.</p>
         ) : (

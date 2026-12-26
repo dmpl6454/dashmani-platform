@@ -118,12 +118,12 @@ export function useInsightsSummary(startDate?: string, endDate?: string, employe
 // Fair per-platform leaderboards (YouTube/Facebook by views, Instagram by likes+comments).
 // Backend: GET /admin/reports/platform-leaderboards → getPlatformLeaderboards().
 // Returns Record<platformKey, Array<{rank, employee:{id,name,...}, views, likes, comments, rankMetric}>>.
-export function usePlatformLeaderboards(startDate?: string, endDate?: string) {
+export function usePlatformLeaderboards(startDate?: string, endDate?: string, enabled = true) {
   const params = new URLSearchParams();
   if (startDate) params.set("startDate", startDate);
   if (endDate) params.set("endDate", endDate);
   const query = params.toString() ? `?${params.toString()}` : "";
-  return useSWR(`/admin/reports/platform-leaderboards${query}`, (url) => apiFetch(url), {
+  return useSWR(enabled ? `/admin/reports/platform-leaderboards${query}` : null, (url) => apiFetch(url), {
     revalidateOnFocus: false,
     dedupingInterval: 300_000,
   });

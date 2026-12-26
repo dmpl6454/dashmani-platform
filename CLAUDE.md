@@ -1251,6 +1251,15 @@ All 9 implementation phases + 5-wave audit remediation complete + TC-191 (forgot
 
 ---
 
+## Staff portal: honest failed-load states, phone targets (2026-12-27 review, `review/staff-portal-2026-12`, no DDL)
+
+- **A failed request is never drawn as zero, "not found" or an empty list.** `components/ds/load-failed.tsx` (`<LoadFailed what onRetry />`) is the one "couldn't load" state. Used on the dashboard (KPIs stay "—" with a banner: `statsFailed`), teams, daily reports, the three analytics pages, the content calendar, link analytics, the leaderboard, and the account / project / task / employee detail pages (which said "… not found" for a network error). The employee page's eight side fetches still fall back to empty so the page works, but `soft(name, fallback)` names the failed sections in a notice. ⚠️ A new page must read SWR's `error`; `data ?? []` alone repeats the bug.
+- **`readEnvelope()` in `lib/api.ts`:** a non-JSON answer (nginx's 502 page while the API restarts) reads "The server is restarting. Try again in a moment.", not "Unexpected token '<'".
+- **Dashboard requests:** the two leaderboard calls are made only when a Top Performers tab that needs them is open (`usePlatformLeaderboards(…, enabled)`). 15 → 13 requests on load.
+- **Polling:** teams no longer polls (every edit calls `mutate()`); expenses polls every 60 s, not 15 s.
+- **Dates:** the account page's link-stats range uses the device's calendar date (`dayKey`), not `toISOString()` (a day behind until 05:30 IST).
+- **Phones and keyboard:** the top bar's icon buttons and the menu button are 40 px below `sm`; notification rows are `role="button"` with Enter/Space; the account menu button has a name and `aria-expanded`.
+
 ## Internal Portal (`apps/internal`) — Implementation Status
 
 All phases (1–13) + Waves 7–9 + v2 production test remediation complete. See `.planning/PORTAL-TEST-FINAL-V2-PLAN.md` for the full issue register (updated 2026-05-19).

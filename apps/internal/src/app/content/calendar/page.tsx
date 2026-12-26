@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useContentCalendar } from "@/lib/hooks/use-content";
 import { useProjects } from "@/lib/hooks/use-projects";
 import { ChevronLeft, ChevronRight, List, Plus } from "lucide-react";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 const STATUS_LABELS: Record<string, string> = {
   DRAFT: "Draft",
@@ -36,7 +37,7 @@ export default function ContentCalendarPage() {
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth() + 1);
   const [projectId, setProjectId] = useState("");
-  const { data, isLoading } = useContentCalendar(year, month, projectId || undefined);
+  const { data, error: calendarError, isLoading, mutate: retryCalendar } = useContentCalendar(year, month, projectId || undefined);
   const { data: projectsData } = useProjects();
   const calendarData = (data as any)?.data;
   const projects = (projectsData as any)?.data || [];
@@ -116,6 +117,10 @@ export default function ContentCalendarPage() {
 
       {isLoading ? (
         <section className="mt-3.5 px-5 py-14 text-center rounded-[8px] bg-ds-card border border-ds-line text-[12.5px] text-ds-t3">Loading calendar...</section>
+      ) : calendarError && !data ? (
+        <section className="mt-3.5 rounded-[8px] bg-ds-card border border-ds-line">
+          <LoadFailed what="The calendar" onRetry={() => retryCalendar()} />
+        </section>
       ) : (
         <section className="mt-3.5 rounded-[8px] bg-ds-card border border-ds-line overflow-hidden">
           <div className="overflow-x-auto">

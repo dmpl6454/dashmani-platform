@@ -18,6 +18,7 @@ import { isHrOnly, isPrivilegedRoleName } from "@/lib/roles";
 import { useRouter } from "next/navigation";
 import { formatStatus } from "@dashmani/shared";
 import { BoxesLoader } from "@/components/boxes-loader";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 // Premium dark ("ds") styling — same tokens/idiom as /employees, /devices and /settings.
 const inputClass =
@@ -75,19 +76,26 @@ export default function EmployeeDetailPage() {
   const { id } = useParams();
   const router = useRouter();
   const { user: currentUser } = useAuth();
-  const { data, isLoading, mutate: mutateEmployee } = useEmployee(id as string) as any;
+  const { data, error: employeeError, isLoading, mutate: mutateEmployee } = useEmployee(id as string) as any;
   const [roles, setRoles] = useState([]);
   const [activeTab, setActiveTab] = useState<"profile" | "accounts" | "documents" | "hours" | "incentives" | "reviews" | "tasks" | "devices">("profile");
 
-  // Fetch additional data
-  const { data: profileData, mutate: mutateProfile } = useSWR(id ? `/admin/employees/${id}/profile-data` : null, (url: string) => apiFetch<any>(url).catch(() => null));
-  const { data: docsData } = useSWR(id ? `/admin/documents?employeeId=${id}` : null, (url: string) => apiFetch<any>(url).catch(() => ({ data: [] })));
-  const { data: extraHoursData, mutate: mutateHours } = useSWR(id ? `/admin/extra-hours?employeeId=${id}` : null, (url: string) => apiFetch<any>(url).catch(() => ({ data: [] })));
-  const { data: incentivesData, mutate: mutateIncentives } = useSWR(id ? `/admin/incentives?employeeId=${id}` : null, (url: string) => apiFetch<any>(url).catch(() => ({ data: [] })));
-  const { data: reviewsData, mutate: mutateReviews } = useSWR(id ? `/admin/performance-reviews?employeeId=${id}` : null, (url: string) => apiFetch<any>(url).catch(() => ({ data: [] })));
-  const { data: accountsData } = useSWR(id ? `/employees/${id}/accounts` : null, (url: string) => apiFetch<any>(url).catch(() => ({ data: [] })));
-  const { data: tasksData } = useSWR(id ? `/tasks?assigneeId=${id}` : null, (url: string) => apiFetch<any>(url).catch(() => ({ data: [] })));
-  const { data: devicesData } = useSWR(id ? `/admin/devices?employeeId=${id}` : null, (url: string) => apiFetch<any>(url).catch(() => ({ data: [] })));
+  // Fetch additional data. A section that fails still falls back to "nothing" so the rest of
+  // the page works, but it is named in a notice: a failed request must not read as
+  // "no documents" or "Total Incentives ₹0".
+  const [failedSections, setFailedSections] = useState<string[]>([]);
+  const soft = (name: string, fallback: any) => (url: string) =>
+    apiFetch<any>(url)
+      .then((r) => { setFailedSections((f) => (f.includes(name) ? f.filter((n) => n !== name) : f)); return r; })
+      .catch(() => { setFailedSections((f) => (f.includes(name) ? f : [...f, name])); return fallback; });
+  const { data: profileData, mutate: mutateProfile } = useSWR(id ? `/admin/employees/${id}/profile-data` : null, soft("Profile details", null));
+  const { data: docsData } = useSWR(id ? `/admin/documents?employeeId=${id}` : null, soft("Documents", { data: [] }));
+  const { data: extraHoursData, mutate: mutateHours } = useSWR(id ? `/admin/extra-hours?employeeId=${id}` : null, soft("Extra hours", { data: [] }));
+  const { data: incentivesData, mutate: mutateIncentives } = useSWR(id ? `/admin/incentives?employeeId=${id}` : null, soft("Incentives", { data: [] }));
+  const { data: reviewsData, mutate: mutateReviews } = useSWR(id ? `/admin/performance-reviews?employeeId=${id}` : null, soft("Reviews", { data: [] }));
+  const { data: accountsData } = useSWR(id ? `/employees/${id}/accounts` : null, soft("Accounts", { data: [] }));
+  const { data: tasksData } = useSWR(id ? `/tasks?assigneeId=${id}` : null, soft("Tasks", { data: [] }));
+  const { data: devicesData } = useSWR(id ? `/admin/devices?employeeId=${id}` : null, soft("Devices", { data: [] }));
 
   const [jdForm, setJdForm] = useState("");
   const [savingJd, setSavingJd] = useState(false);
@@ -123,6 +131,7 @@ export default function EmployeeDetailPage() {
   if (isLoading) return <div className="flex items-center justify-center h-64"><BoxesLoader /></div>;
 
   const employee = (data as any)?.data;
+  if (!employee && employeeError) return <LoadFailed what="This employee" onRetry={() => mutateEmployee()} />;
   if (!employee) return (
     <div className="py-20 text-center">
       <p className="text-[13px] text-ds-t3">Employee not found</p>
@@ -396,6 +405,12 @@ export default function EmployeeDetailPage() {
       </div>
 
       {/* Profile Tab */}
+      {failedSections.length > 0 && (
+        <div role="alert" className="mt-3 rounded-[6px] border border-ds-red/40 bg-ds-red/[.08] px-3.5 py-2.5 text-[12.5px] text-ds-text">
+          Couldn&apos;t load: {failedSections.join(", ")}. Those sections are blank, not empty. Refresh to try again.
+        </div>
+      )}
+
       {activeTab === "profile" && (
         <div className="space-y-5">
           {/* Employee Form (edit basic info) */}

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, FolderOpen } from "lucide-react";
 import { useProject } from "@/lib/hooks/use-projects";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 // Mockup palette.
 const STATUS_COLOR: Record<string, string> = {
@@ -40,7 +41,7 @@ const CARD = "rounded-[12px] border border-[color:var(--hx-1D3444)] bg-ds-card o
 
 export default function ProjectDetailPage() {
   const { id } = useParams();
-  const { data, isLoading } = useProject(id as string);
+  const { data, error: projectError, isLoading, mutate: retryProject } = useProject(id as string);
   const project = (data as any)?.data;
 
   if (isLoading) {
@@ -55,6 +56,7 @@ export default function ProjectDetailPage() {
       </div>
     );
   }
+  if (!project && projectError) return <LoadFailed what="This project" onRetry={() => retryProject()} />;
   if (!project) {
     return (
       <div className="py-20 px-5 text-center text-ds-t3 text-[13px]">

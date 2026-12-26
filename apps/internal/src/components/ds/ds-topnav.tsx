@@ -31,7 +31,8 @@ function timeAgo(date: string) {
 }
 
 const panel = "rounded-[6px] border border-ds-line2 bg-ds-inset shadow-[0_16px_40px_rgba(0,0,0,.55)] overflow-hidden";
-const iconBtn = "relative h-8 w-8 flex items-center justify-center rounded-[6px] border border-transparent text-ds-t2 transition-colors hover:bg-ds-inset hover:border-ds-line2 hover:text-ds-text";
+// 40px on phones (a 32px target is easy to miss with a thumb), 32px from the sm breakpoint up.
+const iconBtn = "relative h-10 w-10 sm:h-8 sm:w-8 flex items-center justify-center rounded-[6px] border border-transparent text-ds-t2 transition-colors hover:bg-ds-inset hover:border-ds-line2 hover:text-ds-text";
 
 export function DsTopNav({ onOpenSearch }: { onOpenSearch?: () => void }) {
   const pathname = usePathname();
@@ -260,8 +261,15 @@ export function DsTopNav({ onOpenSearch }: { onOpenSearch?: () => void }) {
                         {notifications.map((n: any) => (
                           <div
                             key={n.id}
+                            role="button"
+                            tabIndex={0}
                             onClick={() => openNotif(n)}
-                            className={`px-4 py-3 cursor-pointer transition-colors hover:bg-ds-hover ${!n.read ? "bg-ds-gold/[.05]" : ""}`}
+                            onKeyDown={(e) => {
+                              // Only for the row itself: Enter on the link inside it must follow the link.
+                              if (e.target !== e.currentTarget) return;
+                              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openNotif(n); }
+                            }}
+                            className={`px-4 py-3 cursor-pointer transition-colors hover:bg-ds-hover focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ds-gold ${!n.read ? "bg-ds-gold/[.05]" : ""}`}
                           >
                             <div className="flex items-start gap-2">
                               {!n.read && <span className="mt-1.5 h-2 w-2 rounded-full bg-ds-red shrink-0" />}
@@ -312,7 +320,10 @@ export function DsTopNav({ onOpenSearch }: { onOpenSearch?: () => void }) {
         <div className="relative" ref={userRef}>
           <button
             onClick={() => setUserMenuOpen((v) => !v)}
-            className="flex items-center gap-2.5 h-[38px] px-1.5 rounded-[6px] border border-transparent text-left transition-colors hover:bg-ds-inset hover:border-ds-line2"
+            aria-label={`Account menu${user?.name ? ` for ${user.name}` : ""}`}
+            aria-haspopup="menu"
+            aria-expanded={userMenuOpen}
+            className="flex items-center gap-2.5 h-10 sm:h-[38px] px-1.5 rounded-[6px] border border-transparent text-left transition-colors hover:bg-ds-inset hover:border-ds-line2"
           >
             {avatarSrc && avatarFailed !== avatarSrc ? (
               <img src={avatarSrc} alt="" onError={() => setAvatarFailed(avatarSrc)} className="h-8 w-8 rounded-full object-cover border border-ds-line3" />

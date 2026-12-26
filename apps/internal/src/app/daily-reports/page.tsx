@@ -5,6 +5,7 @@ import { useDailyReports, useDailyReportStatus } from "@/lib/hooks/use-daily-rep
 import { useEmployees } from "@/lib/hooks/use-employees";
 import { usePageTitle } from "@/lib/hooks/use-page-title";
 import { BoxesLoader } from "@/components/boxes-loader";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 // Local-date (IST for users in India) — never toISOString, which is UTC.
 function isoLocal(d: Date): string {
@@ -66,7 +67,7 @@ export default function DailyReportsPage() {
   const isToday = date === today;
   const dayWord = isToday ? "today" : "on this day";
 
-  const { data: reportsEnv, isLoading: reportsLoading } = useDailyReports(date, employeeId || undefined);
+  const { data: reportsEnv, error: reportsError, isLoading: reportsLoading, mutate: retryReports } = useDailyReports(date, employeeId || undefined);
   const { data: statusEnv } = useDailyReportStatus(date);
   const { data: empEnv } = useEmployees({ limit: 500 });
 
@@ -283,6 +284,10 @@ export default function DailyReportsPage() {
       {reportsLoading ? (
         <div className="bg-ds-card border border-ds-line rounded-[10px] p-12 grid place-items-center">
           <BoxesLoader />
+        </div>
+      ) : reportsError && !reportsEnv ? (
+        <div className="bg-ds-card border border-ds-line rounded-[10px]">
+          <LoadFailed what="Daily updates" onRetry={() => retryReports()} />
         </div>
       ) : sortedReports.length === 0 ? (
         <div className="bg-ds-card border border-dashed border-ds-line2 rounded-[10px] px-5 py-14 text-center text-ds-t3 text-[13px]">

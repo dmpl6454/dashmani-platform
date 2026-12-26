@@ -37,6 +37,18 @@ server {
         try_files $uri =404;
     }
 
+    # Fonts and the logo are plain files under public/ (no hash in the name), so they get a day,
+    # not a year. Before 2026-12-27 they fell under "location /" below and were sent no-store:
+    # every page view downloaded the fonts again.
+    location ~* ^/(fonts/.+\.woff2|logo\.png|favicon\.(ico|png)|apple-touch-icon\.png)$ {
+        add_header Cache-Control "public, max-age=86400" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        try_files $uri =404;
+    }
+
     location / {
         # HTML must be re-fetched after each deploy so it points at the new asset hashes, and the
         # signed-in pages must never sit in a shared cache. (An `add_header` inside a location

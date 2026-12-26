@@ -24,7 +24,7 @@ export default function DashboardPage() {
 
   // Bookings waiting on the creator belong on the first screen (before 2026-11-06 the Overview was
   // only the setup checklist, so an offer could sit unanswered until the creator opened Bookings).
-  const { data: offers } = useSWR<CreatorOfferList>("/creator/offers", fetcher, { revalidateOnFocus: true, dedupingInterval: 5_000 });
+  const { data: offers, error: offersError, mutate: retryOffers } = useSWR<CreatorOfferList>("/creator/offers", fetcher, { revalidateOnFocus: true, dedupingInterval: 5_000 });
 
   // Keep the header's cached name/status in step with the server.
   useEffect(() => {
@@ -52,6 +52,12 @@ export default function DashboardPage() {
         Finish the steps below and our team will review your profile.
       </PageHead>
       <StatusBanner me={me} />
+      {/* A failed bookings call used to show nothing at all, which reads as "no bookings waiting". */}
+      {offersError && !offers && (
+        <Banner tone="warn" title="Couldn't check your bookings." action={<button type="button" className="btn btn-sm" onClick={() => retryOffers()}>Try again</button>}>
+          This is a loading problem. A booking may still be waiting for your answer: open Bookings to check.
+        </Banner>
+      )}
       <WaitingOnYou counts={offers?.counts} />
       <Checklist me={me} onChange={(next) => (next ? mutate({ ...me, ...next }, { revalidate: true }) : mutate())} />
     </div>

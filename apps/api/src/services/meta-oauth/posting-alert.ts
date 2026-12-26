@@ -2,7 +2,8 @@
 // POSTING_ALERT_GAP_MINUTES (default 105 = 1 h 45 min), inside the posting watch's
 // 07:00–23:00 IST window, Monday–Saturday, except the people on the skip list (see
 // "Who is alerted"). Owner decisions 2026-12-16: only the assigned employees, ONE message per gap (a new gap starts when the channel posts again, or at 07:00 the next day),
-// the dashboard keeps its own 2 h threshold.
+// the dashboard keeps its own 2 h threshold. Since 2026-12-19 a person gets at most ONE WhatsApp
+// in POSTING_ALERT_WHATSAPP_EVERY_DAYS (default 15); other gaps in that window are bell-only.
 //
 // It rides on the posting watch: the same Meta reads decide it (no extra API besides one
 // confirming check at the alert deadline), and the same "silent only when confirmed" rule
@@ -24,6 +25,7 @@ import { scrubSecrets } from "../../utils/token-crypto";
 import { classifyChannel, windowAt, type WatchRules, type WatchSnapshot } from "./posting-watch-rules";
 
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const IST_OFFSET_MS = 330 * MINUTE;
 /** At most this many WhatsApp messages per tick; the rest go on the next one. */
 const MAX_SENDS_PER_RUN = 30;
@@ -35,7 +37,38 @@ export function postingAlertConfig() {
     enabled: process.env.POSTING_ALERT_ENABLED === "1" && whatsappConfig.enabled(),
     gapMs: gapMinutes * MINUTE,
     template: (process.env.WHATSAPP_POSTING_ALERT_TEMPLATE || "posting_work_alert").trim(),
+    whatsappEveryMs: whatsappEveryDays() * DAY,
   };
+}
+
+/** Owner, 2026-12-19: at most ONE WhatsApp per person in this many days (default 15); later
+ *  gaps in that window are bell-only (`whatsapp: "recent"`). 0 = no limit. */
+function whatsappEveryDays(): number {
+  const raw = process.env.POSTING_ALERT_WHATSAPP_EVERY_DAYS;
+  const v = raw == null || raw.trim() === "" ? 15 : Number(raw);
+  return Number.isFinite(v) && v >= 0 && v <= 365 ? v : 15;
+}
+
+/** When each person was last sent a posting-alert WhatsApp (epoch ms). Rows store `sentAt`;
+ *  rows from before it existed fall back to createdAt. */
+async function lastWhatsappSent(userIds: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (userIds.length === 0) return out;
+  const rows = await prisma.notification.findMany({
+    where: {
+      userId: { in: userIds },
+      type: "GENERAL",
+      AND: [{ metadata: { path: ["kind"], equals: "posting_alert" } }, { metadata: { path: ["whatsapp"], equals: "sending" } }],
+    },
+    select: { userId: true, metadata: true, createdAt: true },
+    orderBy: { createdAt: "desc" },
+    take: 20 * userIds.length,
+  });
+  for (const r of rows) {
+    const at = Date.parse(String((r.metadata as { sentAt?: unknown } | null)?.sentAt ?? "")) || r.createdAt.getTime();
+    if (at > (out.get(r.userId) ?? -Infinity)) out.set(r.userId, at);
+  }
+  return out;
 }
 
 /** The watch rules with the alert's gap: what "silent" means for an alert. */
@@ -44,8 +77,10 @@ export function alertRules(rules: WatchRules, gapMs = postingAlertConfig().gapMs
 }
 
 // ── Who is alerted (owner, 2026-12-18) ──────────────────────────────────────────
-// No alert on Sunday (IST). POSTING_ALERT_SKIP_EMAILS: people never alerted (comma-separated
-// emails, case-insensitive) — e.g. the Moviefied team, who post on their own schedule.
+// No alert on Sunday (IST). Never alerted: everyone in a team named in POSTING_ALERT_SKIP_TEAMS
+// (org chart, comma-separated, case-insensitive; default "Moviefied" — they post on their own
+// schedule; set it to "" for none), plus anyone in POSTING_ALERT_SKIP_EMAILS. A team member is
+// anyone with the team as primary team or in team_memberships.
 
 export function isSundayIST(nowMs: number): boolean {
   return new Date(nowMs + IST_OFFSET_MS).getUTCDay() === 0;
@@ -61,13 +96,25 @@ export interface AlertPlan {
 let skipMemo: { at: number; key: string; ids: Set<string> } | null = null;
 const SKIP_TTL_MS = 5 * MINUTE;
 
+const csvLower = (v: string) => [...new Set(v.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean))];
+
 async function skippedIds(nowMs: number): Promise<Set<string>> {
-  const key = process.env.POSTING_ALERT_SKIP_EMAILS ?? "";
+  const emailsRaw = process.env.POSTING_ALERT_SKIP_EMAILS ?? "";
+  const teamsRaw = process.env.POSTING_ALERT_SKIP_TEAMS ?? "Moviefied";
+  const key = `${emailsRaw}|${teamsRaw}`;
   if (skipMemo && skipMemo.key === key && nowMs >= skipMemo.at && nowMs - skipMemo.at < SKIP_TTL_MS) return skipMemo.ids;
-  const emails = [...new Set(key.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean))];
-  const rows = emails.length
-    ? await prisma.user.findMany({ where: { OR: emails.map((e) => ({ email: { equals: e, mode: "insensitive" as const } })) }, select: { id: true } })
+  const emails = csvLower(emailsRaw);
+  const teams = csvLower(teamsRaw);
+  const insensitive = (v: string) => ({ equals: v, mode: "insensitive" as const });
+  const units = teams.length
+    ? await prisma.orgUnit.findMany({ where: { OR: teams.map((t) => ({ name: insensitive(t) })) }, select: { id: true } })
     : [];
+  const unitIds = units.map((u) => u.id);
+  const or = [
+    ...emails.map((e) => ({ email: insensitive(e) })),
+    ...(unitIds.length ? [{ orgUnitId: { in: unitIds } }, { teamMemberships: { some: { orgUnitId: { in: unitIds } } } }] : []),
+  ];
+  const rows = or.length ? await prisma.user.findMany({ where: { OR: or }, select: { id: true } }) : [];
   skipMemo = { at: nowMs, key, ids: new Set(rows.map((r) => r.id)) };
   return skipMemo.ids;
 }
@@ -190,12 +237,15 @@ export async function sendPostingAlerts(
       select: { id: true, phone: true },
     });
     const phoneOf = new Map(users.map((u) => [u.id, u.phone]));
+    const lastSent = cfg.whatsappEveryMs > 0 ? await lastWhatsappSent(users.map((u) => u.id)) : new Map<string, number>();
 
     for (const d of fresh) {
       if (!phoneOf.has(d.userId)) continue; // left or deactivated since the set was read
       const id = alertId(d.userId, d.channelKey, d.silentSince);
       const since = istClock(d.silentSince);
-      const to = whatsappTo(phoneOf.get(d.userId));
+      const number = whatsappTo(phoneOf.get(d.userId));
+      const recent = number != null && nowMs - (lastSent.get(d.userId) ?? -Infinity) < cfg.whatsappEveryMs;
+      const to = recent ? null : number;
       // Claim first: whoever inserts the row is the only one who sends.
       const claimed = await prisma.notification.createMany({
         data: [{
@@ -204,7 +254,7 @@ export async function sendPostingAlerts(
           type: "GENERAL",
           title: `No post on ${d.channelName}`,
           message: `${d.channelName} has had no new post since ${since}. Please post now.`,
-          metadata: { kind: "posting_alert", channelKey: d.channelKey, silentSince: new Date(d.silentSince).toISOString(), whatsapp: to ? "sending" : "no_number" },
+          metadata: { kind: "posting_alert", channelKey: d.channelKey, silentSince: new Date(d.silentSince).toISOString(), whatsapp: to ? "sending" : recent ? "recent" : "no_number", ...(to ? { sentAt: new Date(nowMs).toISOString() } : {}) },
         }],
         skipDuplicates: true,
       });
@@ -225,6 +275,7 @@ export async function sendPostingAlerts(
           },
         });
         res.sent++;
+        lastSent.set(d.userId, nowMs); // a second silent channel in this run is bell-only too
       } catch (e) {
         res.failed++;
         const permanent = (e as { permanent?: boolean })?.permanent === true;

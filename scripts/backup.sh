@@ -1,8 +1,12 @@
 #!/bin/bash
 # =============================================================
 # Digital Sukoon - Automated Backup Script
-# Weekly database backup + file backup
-# Setup: Add to crontab: 0 2 * * 0 bash /opt/dashmani-platform/scripts/backup.sh
+# Nightly database backup + file backup
+# Setup: root's crontab on the server (its clock is UTC, so this is 02:30 IST every night):
+#   0 21 * * * MAX_BACKUPS=7 bash /opt/dashmani-platform/scripts/backup.sh >> /var/log/dashmani-backup.log 2>&1
+#   Why 02:30 IST: the quietest hour, after the evening report rush (ends 00:30) and before
+#   the API's own night jobs (from 04:00). The office Mac copies the new set at 09:30
+#   (scripts/backup-pull-mac.sh). Weekly until 2026-12-23: up to 7 days could be lost.
 #   (invoke via `bash` — deploys run `git reset --hard`, which resets file modes
 #    to what git records; if the exec bit ever regresses, direct invocation
 #    silently fails with "Permission denied" forever, which is exactly what
@@ -29,7 +33,7 @@ umask 077
 BACKUP_DIR="${BACKUP_DIR:-/opt/backups/dashmani}"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 APP_DIR="${APP_DIR:-/opt/dashmani-platform}"
-MAX_BACKUPS="${MAX_BACKUPS:-4}"  # Keep last 4 weekly sets (one month). Was 8 — at 1.7 GB a dump that was 14 GB of a 49 GB disk.
+MAX_BACKUPS="${MAX_BACKUPS:-7}"  # Keep the last 7 nights (~2.5 GB at 0.35 GB a set). Older sets are on the office Mac's drive.
 # Space Postgres must keep for itself while the dump runs (WAL, temp files,
 # checkpoints). A dump that leaves less than this is refused.
 MIN_HEADROOM_BYTES="${MIN_HEADROOM_BYTES:-$((1024 * 1024 * 1024))}"  # 1 GiB
@@ -109,8 +113,10 @@ CREATED=()   # only files THIS run wrote — never a glob, so a sibling run's fi
 cleanup_partial() {
   local rc=$? f
   if [ -z "$BACKUP_DONE" ]; then
-    echo "[$TIMESTAMP] BACKUP FAILED (exit $rc) — removing partial files for this run"
+    # Delete first, report second: on a full disk or a closed terminal the message itself
+    # fails, and with `set -e` that would end this function before the files are gone.
     for f in "${CREATED[@]}"; do rm -f "$f"; done
+    echo "[$TIMESTAMP] BACKUP FAILED (exit $rc) — removed this run's partial files" || true
   fi
 }
 trap cleanup_partial EXIT
@@ -123,6 +129,16 @@ chmod 700 "$BACKUP_DIR"
 find "$BACKUP_DIR" -maxdepth 1 -type f -exec chmod 600 {} + 2>/dev/null || true
 
 echo "[$TIMESTAMP] Starting backup..."
+
+# A run that was cut off for good (power, kill -9) leaves a dump without a checksum file,
+# which is written last. It can't be restored, and prune_to would count it as one of the
+# sets we keep. Under 3 hours old it may belong to another run that is still busy.
+find "$BACKUP_DIR" -maxdepth 1 -name 'db_*.sql.gz' -mmin +180 | while read -r f; do
+  stamp=${f##*/db_}; stamp=${stamp%.sql.gz}
+  [ -f "$BACKUP_DIR/SHA256SUMS_$stamp.txt" ] && continue
+  echo "Removing unfinished set $stamp"
+  rm -f "$BACKUP_DIR"/*_"$stamp".*
+done
 
 # Extract DATABASE_URL by grep, NOT `source`: the prod URL carries unquoted
 # Prisma pool params (…?connection_limit=10&pool_timeout=20…) — sourcing that
@@ -165,8 +181,9 @@ fi
 
 # 1. Database backup
 echo "Backing up database..."
-# Lowest CPU/IO priority — the weekly run is off-hours, but a manual run may
-# happen while users are on the site; the dump must never compete with them.
+# ⚠️ nice/ionice slow down only the pg_dump client and gzip. The Postgres process that reads
+# the whole database runs at normal priority, so run this by hand only between 01:00 and
+# 05:00 IST (see docs/superpowers/plans/2026-09-26-pipeline-ddl-runbook.md).
 CREATED+=("$BACKUP_DIR/db_$TIMESTAMP.sql.gz")
 nice -n 19 ionice -c3 pg_dump "$DATABASE_URL" --no-owner --no-privileges | nice -n 19 gzip > "$BACKUP_DIR/db_$TIMESTAMP.sql.gz"
 DB_SIZE=$(wc -c < "$BACKUP_DIR/db_$TIMESTAMP.sql.gz" | tr -d ' ')
@@ -180,7 +197,9 @@ echo "Database backup: $BACKUP_DIR/db_$TIMESTAMP.sql.gz ($DB_SIZE bytes)"
 echo "Backing up uploads..."
 if [ -d "$APP_DIR/uploads" ]; then
   CREATED+=("$BACKUP_DIR/uploads_$TIMESTAMP.tar.gz")
-  tar -czf "$BACKUP_DIR/uploads_$TIMESTAMP.tar.gz" -C "$APP_DIR" uploads/
+  # GNU tar exits 1 when a file changed while it was being read. That is no reason to throw
+  # away the night's database dump; a real failure is exit 2.
+  tar -czf "$BACKUP_DIR/uploads_$TIMESTAMP.tar.gz" -C "$APP_DIR" uploads/ || [ $? -eq 1 ]
   echo "Uploads backup: $BACKUP_DIR/uploads_$TIMESTAMP.tar.gz"
 fi
 
@@ -228,8 +247,9 @@ echo "Cleaning up old backups..."
 prune_to "$MAX_BACKUPS"
 
 # Greppable success marker — its ABSENCE in /var/log/dashmani-backup.log after a
-# Sunday 02:00 UTC run means the backup failed; check the log. (The 2026 failure
-# ran silent for 15 weeks because nothing asserted success.)
+# 21:00 UTC run means the backup failed; check the log. (The 2026 failure ran
+# silent for 15 weeks because nothing asserted success. Now the office Mac alerts at
+# 09:30 when last night's set is missing.)
 BACKUP_DONE=1
 echo "[$TIMESTAMP] BACKUP OK"
 echo "Disk after backup: $(fmt_gb "$(avail_bytes)") free"

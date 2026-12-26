@@ -251,14 +251,16 @@ export function Modal({ open, onClose, title, children, footer, size = "md" }: {
   const widths = { sm: "max-w-sm", md: "max-w-md", lg: "max-w-lg", xl: "max-w-2xl" };
   return (
     <div className="fixed inset-0 z-[70] bg-black/70 grid place-items-center p-4 pop-in" onClick={onClose}>
-      <div className={`v3-card w-full ${widths[size] || widths.md} overflow-hidden`} onClick={(e) => e.stopPropagation()}>
+      {/* Never taller than the screen: the body scrolls, the title and the buttons stay put.
+          Before 2026-12-27 a long dialog on a phone ran off the bottom with its buttons. */}
+      <div role="dialog" aria-modal="true" className={`v3-card w-full ${widths[size] || widths.md} overflow-hidden flex flex-col max-h-[calc(100dvh-2rem)]`} onClick={(e) => e.stopPropagation()}>
         {title && (
           <div className="px-5 py-4 flex items-center justify-between gap-3" style={{ borderBottom: "2px solid rgba(255,255,255,0.18)" }}>
             <h2 className="text-[15px] font-bold text-ink">{title}</h2>
             <IconButton size="sm" icon={<Icon.Close size={16} />} label="Close" onClick={onClose} />
           </div>
         )}
-        <div className="p-5">{children}</div>
+        <div className="p-5 overflow-y-auto min-h-0">{children}</div>
         {footer && (
           <div className="px-5 py-3 flex items-center justify-end gap-2" style={{ borderTop: "2px solid rgba(255,255,255,0.18)", background: "rgba(255,255,255,0.03)" }}>
             {footer}

@@ -92,6 +92,20 @@ export default function ContentDetailPage() {
     );
   }
 
+  // A failed load is not a missing post: only a 404 (or a 403, someone else's post) says so.
+  const postStatus = (postError as any)?.status;
+  if (postError && postStatus !== 404 && postStatus !== 403) {
+    return (
+      <>
+        <Topstrip title="Post" />
+        <div className="p-6 flex-1 grid place-items-center" role="alert">
+          <Empty icon={<Icon.X size={20} />} title="Couldn't load this post" hint="This is a loading problem, not a problem with the post. Check your connection and try again."
+            cta={<Button size="sm" variant="default" onClick={() => mutate(`/client/content/${postId}`)}>Try again</Button>} />
+        </div>
+      </>
+    );
+  }
+
   if (postError || !post) {
     return (
       <>

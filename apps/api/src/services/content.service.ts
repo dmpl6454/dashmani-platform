@@ -1,6 +1,9 @@
 import { prisma } from "@dashmani/db";
 import { AppError } from "../middleware/error-handler";
 import type { Prisma } from "@dashmani/db";
+import { dateToIST } from "@dashmani/shared";
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
 const contentInclude = {
   project: { select: { id: true, name: true, client: { select: { id: true, companyName: true } } } },
@@ -176,14 +179,22 @@ export async function updateContentStatus(id: string, newStatus: string) {
   });
 }
 
+/** What the client's answer stores. "Revise" has no status of its own: back to DRAFT. */
+const CLIENT_RESPONSE_STATUS = {
+  APPROVED: "APPROVED",
+  REJECTED: "REJECTED",
+  REVISION_REQUESTED: "DRAFT",
+} as const;
+
 export async function respondToContentApproval(
   id: string,
   clientId: string,
-  status: "APPROVED" | "REJECTED"
+  status: "APPROVED" | "REJECTED" | "REVISION_REQUESTED",
+  clientNote?: string
 ) {
   const post = await prisma.contentPost.findUnique({
     where: { id },
-    include: { project: { select: { clientId: true } } },
+    include: { project: { select: { clientId: true, client: { select: { companyName: true } } } } },
   });
   if (!post) throw new AppError(404, "NOT_FOUND", "Content post not found");
 
@@ -195,11 +206,33 @@ export async function respondToContentApproval(
     throw new AppError(400, "NOT_PENDING", "This content is not pending approval");
   }
 
-  return prisma.contentPost.update({
+  const updated = await prisma.contentPost.update({
     where: { id },
-    data: { status: status as any },
+    data: { status: CLIENT_RESPONSE_STATUS[status] },
     include: contentInclude,
   });
+
+  // The note has no column of its own, so it goes to the person who wrote the post as a
+  // bell row. Before 2026-12-27 it was dropped, and "Revise" itself was refused (400) by a
+  // validator that only knew APPROVED / REJECTED. Never fails the answer.
+  if (status !== "APPROVED") {
+    const who = post.project.client?.companyName || "The client";
+    const note = clientNote?.trim();
+    const asked = status === "REVISION_REQUESTED" ? "asked for changes to" : "rejected";
+    await prisma.notification
+      .create({
+        data: {
+          userId: post.createdById,
+          type: "GENERAL",
+          title: status === "REVISION_REQUESTED" ? "Client asked for changes" : "Client rejected a post",
+          message: `${who} ${asked} "${post.title}".${note ? ` Note: ${note}` : ""}`.slice(0, 2300),
+          metadata: { kind: "content_response", postId: post.id, response: status },
+        },
+      })
+      .catch((err) => console.error("[content] client response notice failed:", err?.message));
+  }
+
+  return updated;
 }
 
 export async function deleteContentPost(id: string) {
@@ -314,8 +347,11 @@ export async function getCalendarData(params: {
   projectId?: string;
   clientId?: string;
 }) {
-  const startDate = new Date(params.year, params.month - 1, 1);
-  const endDate = new Date(params.year, params.month, 0, 23, 59, 59, 999);
+  // The month and each day are IST calendar days. Before 2026-12-27 the bounds used the
+  // server's clock and the day key was the UTC date, so a post scheduled before 5:30 am IST
+  // sat on the previous day (and a 1st-of-month one in the previous month).
+  const startDate = new Date(Date.UTC(params.year, params.month - 1, 1) - IST_OFFSET_MS);
+  const endDate = new Date(Date.UTC(params.year, params.month, 1) - IST_OFFSET_MS - 1);
 
   const where: Prisma.ContentPostWhereInput = {
     scheduledAt: {
@@ -336,7 +372,7 @@ export async function getCalendarData(params: {
   const grouped: Record<string, typeof posts> = {};
   for (const post of posts) {
     if (post.scheduledAt) {
-      const dateKey = post.scheduledAt.toISOString().split("T")[0];
+      const dateKey = dateToIST(post.scheduledAt);
       if (!grouped[dateKey]) grouped[dateKey] = [];
       grouped[dateKey].push(post);
     }

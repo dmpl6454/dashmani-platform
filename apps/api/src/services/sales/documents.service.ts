@@ -103,6 +103,11 @@ function quoteExpired(q: { status: string; validUntil: Date | null }, today: str
   return !!until && until < today && (q.status === "draft" || q.status === "sent");
 }
 
+/** Most rows the quote and order lists return. Both were capped at 500, newest first, with no
+ *  word on screen: prod passed 500 orders in 2026-12, so the oldest ones fell off the list
+ *  (search still found them). The pages say so when a list reaches this. */
+export const SALES_DOC_LIST_MAX = 2000;
+
 export async function listQuotes(filter: { status?: string; clientId?: string; q?: string; companyKey?: CompanyKey }) {
   const today = todayIST();
   const term = filter.q?.trim();
@@ -114,7 +119,7 @@ export async function listQuotes(filter: { status?: string; clientId?: string; q
       ...(term ? { OR: [{ number: { contains: term, mode: "insensitive" } }, { title: { contains: term, mode: "insensitive" } }, { client: { companyName: { contains: term, mode: "insensitive" } } }] } : {}),
     },
     orderBy: { createdAt: "desc" },
-    take: 500,
+    take: SALES_DOC_LIST_MAX,
     include: { client: clientBrief, _count: { select: { items: true } } },
   });
   const shaped = rows.map((q) => ({ ...q, validUntil: dateToDay(q.validUntil), expired: quoteExpired(q, today), itemCount: q._count.items }));
@@ -285,7 +290,7 @@ export async function listOrders(filter: { status?: string; clientId?: string; q
       ...(term ? { OR: [{ number: { contains: term, mode: "insensitive" } }, { title: { contains: term, mode: "insensitive" } }, { client: { companyName: { contains: term, mode: "insensitive" } } }] } : {}),
     },
     orderBy: { createdAt: "desc" },
-    take: 500,
+    take: SALES_DOC_LIST_MAX,
     include: {
       client: clientBrief,
       _count: { select: { items: true } },

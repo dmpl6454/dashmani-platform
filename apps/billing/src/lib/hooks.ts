@@ -49,10 +49,11 @@ export const useOrders = (f: { status?: string; clientId?: string; q?: string; c
   return useSWR<Order[]>(`/sales/orders${qs({ ...f, company })}`, fetcher, opts);
 };
 export const useOrder = (id: string | null) => useSWR<Order>(id ? `/sales/orders/${id}` : null, fetcher, opts);
-export const useInvoices = (f: { status?: string; clientId?: string; q?: string; company?: CompanyKey; importId?: string }) => {
+export const useInvoices = (f: { status?: string; clientId?: string; q?: string; company?: CompanyKey; importId?: string } | null) => {
   const { company: current } = useCompany();
-  const company = f.company ?? current;
-  return useSWR<InvoiceRow[]>(`/sales/invoices${qs({ ...f, company })}`, fetcher, opts);
+  const company = f?.company ?? current;
+  // null = don't ask yet (a form that needs a client first).
+  return useSWR<InvoiceRow[]>(f ? `/sales/invoices${qs({ ...f, company })}` : null, fetcher, opts);
 };
 export const useInvoice = (id: string | null) => useSWR<Invoice>(id ? `/sales/invoices/${id}` : null, fetcher, opts);
 export const usePayments = (f: { clientId?: string; q?: string; company?: CompanyKey }) => {

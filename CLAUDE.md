@@ -1152,6 +1152,16 @@ The open decisions from the two-sided review, as the owner answered them:
 - **Tests:** `apps/api/tests/creator-whatsapp.test.ts` (22; fake WhatsApp behind stubbed fetch, ffmpeg stubbed; the signature guard red-green checked). Settings card driven in a browser at 1280 and 390 px against a local API (code shown → signed webhook → "Connected … ending 5678" → Turn off).
 - **Not built:** WhatsApp reminders / withdrawn notices (email only), sending every file of a carousel (the first is shown, the count is stated), recording the post link by WhatsApp, a staff view of the message log (booking events carry "sent" / "could not be sent").
 
+## Billing portal: no double emails, no endless loading, fewer requests (2026-12-27 review, `review/billing-portal-2026-12`, no DDL, no money logic changed)
+
+- **"Email invoice" and "Mark sent"** are disabled while one is in flight (`sending` in `invoices/view/page.tsx`); a second click emailed the client the same invoice twice.
+- **Cancelling a refund asks first** (`payments/view/page.tsx`); it was one click.
+- **New invoice, Record payment and Recurring editor** show `LoadError` with retry when the client list fails; they stayed on "Loading…".
+- **Record payment and the bank "record" form ask for open invoices only once a client is chosen** (`useInvoices(null)` = don't fetch); with no client they fetched every open invoice of the company and used none.
+- **Record payment's client picker** says "₹X due in all" with a hint: that figure adds both companies, the invoices listed are the chosen company's only.
+- **Invoices and Bank search** wait 300 ms (`lib/use-debounced.ts`, same hook as the sales portal).
+- Left for the owner: the dashboard's Outstanding/Overdue tiles count tax invoices only while the Invoices list footer "Total balance" includes proformas (pick one meaning); invoices, payments, bank lines and recurring lists still stop at 500 rows without saying so (prod has 28 invoices today).
+
 ## Invoice signature (billing portal, 2026-11-27, `feat/invoice-signature`, no DDL)
 
 Billing → Settings → Identity has a **Signature** control per company: upload a PNG or JPEG (≤ 300 KB, admins only — the `sales.approve` gate), preview, Replace / Remove, and "Print the signature on invoices and credit notes". It prints between "For <legal name>" and the signatory's name on tax invoices, proformas and credit notes (`drawSignatory` in `services/sales/pdf.service.ts`; the block moves to a new page rather than running off the bottom).

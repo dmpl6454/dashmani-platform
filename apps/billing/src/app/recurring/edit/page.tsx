@@ -26,7 +26,7 @@ function Editor() {
   const id = params.get("id");
   const router = useRouter();
   const { data: rec, error, isLoading } = useRecurring(id);
-  const { data: clients } = useClients();
+  const { data: clients, error: clientsError, mutate: retryClients } = useClients();
   const { company: current } = useCompany();
   const companyKey = id ? companyOfDoc(rec) : current;
   const { data: seller } = useSeller(id && !rec ? undefined : companyKey);
@@ -76,6 +76,8 @@ function Editor() {
     }
   }
 
+  // A failed client list used to leave this page on "Loading…" for ever.
+  if (!clients && clientsError) return <LoadError error={clientsError} retry={() => retryClients()} />;
   if (!clients) return <Loading />;
   return (
     <>

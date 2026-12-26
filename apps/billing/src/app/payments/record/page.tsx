@@ -8,7 +8,7 @@ import { useClients, useInvoices } from "@/lib/hooks";
 import { isCompanyKey, SALES_COMPANIES, useCompany } from "@/lib/company";
 import { errorSentence } from "@/lib/messages";
 import { fmtDate, fmtInr, todayIST } from "@/lib/format";
-import { Field, Loading, Money, MoneyInput, PageHead, StatusPill, Toast } from "@/components/sales-ui";
+import { Field, LoadError, Loading, Money, MoneyInput, PageHead, StatusPill, Toast } from "@/components/sales-ui";
 
 // Record money received (or TDS withheld) and spread it across the client's open invoices.
 
@@ -17,14 +17,16 @@ const MODES = [["bank_transfer", "Bank transfer / NEFT / RTGS"], ["upi", "UPI"],
 function RecordPayment() {
   const params = useSearchParams();
   const router = useRouter();
-  const { data: clients } = useClients();
+  const { data: clients, error: clientsError, mutate: retryClients } = useClients();
   const [clientId, setClientId] = useState(params.get("clientId") ?? "");
   // The receipt belongs to one company and settles only that company's invoices. Opened from an
   // invoice, it is the invoice's company (?company=); otherwise the one the portal is working in.
   const { company: current } = useCompany();
   const fromLink = params.get("company");
   const companyKey = isCompanyKey(fromLink) ? fromLink : current;
-  const { data: openInvoices } = useInvoices({ status: "outstanding", clientId: clientId || undefined, company: companyKey });
+  // Nothing is fetched until a client is chosen: with no client this asked for every open
+  // invoice of the company and threw the answer away.
+  const { data: openInvoices } = useInvoices(clientId ? { status: "outstanding", clientId, company: companyKey } : null);
   const [form, setForm] = useState({ amountPaise: 0, tdsPaise: 0, mode: "bank_transfer", reference: "", paidOn: todayIST(), bankName: "", notes: "" });
   const [alloc, setAlloc] = useState<Record<string, { amountPaise: number; tdsPaise: number }>>({});
   const [busy, setBusy] = useState(false);
@@ -80,6 +82,8 @@ function RecordPayment() {
     }
   }
 
+  // A failed client list used to leave this page on "Loading…" for ever.
+  if (!clients && clientsError) return <LoadError error={clientsError} retry={() => retryClients()} />;
   if (!clients) return <Loading />;
   return (
     <>
@@ -89,7 +93,7 @@ function RecordPayment() {
           <Field label="Received by" className="sm:col-span-2 lg:col-span-4" hint="Only this company's invoices are listed below.">
             <p className="font-bold py-2">{SALES_COMPANIES[companyKey].name}</p>
           </Field>
-          <Field label="Client" className="sm:col-span-2"><select className="input" required value={clientId} onChange={(e) => { setClientId(e.target.value); setAlloc({}); }}><option value="">Choose…</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.companyName}{c.outstandingPaise ? ` · ${fmtInr(c.outstandingPaise, { whole: true })} due` : ""}</option>)}</select></Field>
+          <Field label="Client" className="sm:col-span-2" hint="“Due in all” adds both companies; the invoices below are this company’s only."><select className="input" required value={clientId} onChange={(e) => { setClientId(e.target.value); setAlloc({}); }}><option value="">Choose…</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.companyName}{c.outstandingPaise ? ` · ${fmtInr(c.outstandingPaise, { whole: true })} due in all` : ""}</option>)}</select></Field>
           <Field label="Amount received"><MoneyInput paise={form.amountPaise} onChange={(p) => setForm({ ...form, amountPaise: p })} /></Field>
           <Field label="TDS withheld by client" hint="Counts toward the invoice; never received."><MoneyInput paise={form.tdsPaise} onChange={(p) => setForm({ ...form, tdsPaise: p })} /></Field>
           <Field label="Mode"><select className="input" value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value })}>{MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>

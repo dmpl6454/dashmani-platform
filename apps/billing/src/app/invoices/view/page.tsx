@@ -43,6 +43,7 @@ function InvoiceView() {
   const [reason, setReason] = useState("");
   const [creditPaise, setCreditPaise] = useState(0);
   const [toast, setToast] = useState<{ message: string; tone: "ok" | "err" } | null>(null);
+  const [sending, setSending] = useState(false);
   const [taxQuestion, setTaxQuestion] = useState<string | null>(null);
   // While the Issue dialog is open: the number it will take if the box is left blank.
   const { data: nextNo } = useNextInvoiceNumber(modal === "issue" && inv ? { company: companyOfDoc(inv), kind: inv.kind, clientId: inv.clientId, sellerGstin: inv.sellerGstin ?? undefined, issueDate } : null);
@@ -115,16 +116,22 @@ function InvoiceView() {
   async function retryEInvoice(path: string) {
     try { await apiFetch(path, { method: "POST" }); await refresh(); setToast({ message: "Sent to the IRP again.", tone: "ok" }); } catch (err) { fail(err); }
   }
+  // Email and Mark sent: one at a time. A second click on "Email invoice" sent the client the
+  // same invoice twice.
   async function emailNow() {
+    if (sending) return;
+    setSending(true);
     try {
       const r = await apiFetch<{ to: string[]; cc: string[] }>(`/sales/invoices/${id}/email`, { method: "POST" });
       await refresh();
       const who = [...r.data.to, ...r.data.cc];
       setToast({ message: `Emailed to ${who.join(", ")}.`, tone: "ok" });
-    } catch (err) { fail(err); }
+    } catch (err) { fail(err); } finally { setSending(false); }
   }
   async function markSent() {
-    try { await apiFetch(`/sales/invoices/${id}/sent`, { method: "POST" }); await refresh(); setToast({ message: "Marked as sent.", tone: "ok" }); } catch (err) { fail(err); }
+    if (sending) return;
+    setSending(true);
+    try { await apiFetch(`/sales/invoices/${id}/sent`, { method: "POST" }); await refresh(); setToast({ message: "Marked as sent.", tone: "ok" }); } catch (err) { fail(err); } finally { setSending(false); }
   }
   const ds = inv.derivedStatus;
   // Receipts of this client with money not yet applied to any invoice (advances, part-used payments).
@@ -147,8 +154,8 @@ function InvoiceView() {
         {ds === "draft" && <button type="button" className="btn" onClick={() => { setIssueDate(inv.issueDate ?? todayIST()); setDueDate(inv.dueDate ?? ""); setManualNumber(""); setModal("issue"); }}>Issue</button>}
         {editableIssued && <Link href={`/invoices/edit?id=${inv.id}`} className="btn btn-light">Edit</Link>}
         {ds !== "draft" && <button type="button" className="btn btn-light" onClick={pdf}><Download size={14} /> PDF</button>}
-        {(open || ds === "paid") && <button type="button" className="btn btn-light" onClick={emailNow}><Mail size={14} /> Email invoice</button>}
-        {open && !inv.sentAt && <button type="button" className="btn btn-ghost" onClick={markSent}>Mark sent</button>}
+        {(open || ds === "paid") && <button type="button" className="btn btn-light" disabled={sending} onClick={emailNow}><Mail size={14} /> {sending ? "Sending…" : "Email invoice"}</button>}
+        {open && !inv.sentAt && <button type="button" className="btn btn-ghost" disabled={sending} onClick={markSent}>Mark sent</button>}
         {open && <Link href={`/payments/record?clientId=${inv.clientId}&invoiceId=${inv.id}&company=${inv.companyKey}`} className="btn">Record payment</Link>}
         {open && advances.length > 0 && <button type="button" className="btn btn-light" onClick={() => setModal("apply")}>Apply a receipt</button>}
         {inv.kind === "proforma" && (open || ds === "paid") && !liveConversion && <button type="button" className="btn" onClick={() => setModal("convert")}>Convert to tax invoice</button>}

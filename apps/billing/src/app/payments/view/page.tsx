@@ -43,6 +43,8 @@ function PaymentView() {
     try { await apiFetch(`/sales/payments/${id}/void`, { method: "POST", body: JSON.stringify({ reason }) }); await refresh(); setModal(null); setReason(""); setToast({ message: "Receipt voided. The invoices it paid are open again.", tone: "ok" }); } catch (err) { fail(err); }
   }
   async function cancelRefund(refundId: string) {
+    // One click used to cancel a recorded refund with no question asked.
+    if (!window.confirm("Cancel this refund? It will no longer count as money returned to the client.")) return;
     try { await apiFetch(`/sales/refunds/${refundId}/cancel`, { method: "POST" }); await refresh(); setToast({ message: "Refund cancelled.", tone: "ok" }); } catch (err) { fail(err); }
   }
 

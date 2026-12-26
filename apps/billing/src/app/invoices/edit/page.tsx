@@ -23,7 +23,7 @@ function Editor() {
   const id = params.get("id");
   const router = useRouter();
   const { data: inv, error, isLoading } = useInvoice(id);
-  const { data: clients } = useClients();
+  const { data: clients, error: clientsError, mutate: retryClients } = useClients();
   // A new invoice is billed by the company the portal is working in; a draft keeps its own.
   const { company: current } = useCompany();
   const companyKey = id ? companyOfDoc(inv) : current;
@@ -71,6 +71,8 @@ function Editor() {
     }
   }
 
+  // A failed client list used to leave this page on "Loading…" for ever.
+  if (!clients && clientsError) return <LoadError error={clientsError} retry={() => retryClients()} />;
   if (!clients) return <Loading />;
   return (
     <>

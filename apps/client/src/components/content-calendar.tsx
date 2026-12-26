@@ -61,7 +61,10 @@ function buildMonthGrid(year: number, month: number): (Date | null)[][] {
 }
 
 function toDateKey(d: Date): string {
-  return d.toISOString().split("T")[0];
+  // Local calendar day, never toISOString(): before 5:30 am IST that is still yesterday in UTC,
+  // which put every post one cell early and marked the wrong day as today.
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
 function todayKey(): string {

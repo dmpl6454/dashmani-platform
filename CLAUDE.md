@@ -426,6 +426,13 @@ All schema changes go through `packages/db/prisma/schema.prisma`. Run `db:genera
 
 ---
 
+## Jobs portal: roles never published as expired; an API blip is not "no roles" (2026-12-27 review, `review/jobs-portal-2026-12`, no DDL)
+
+- **No `validThrough` in `JobPosting` JSON-LD.** `buildJobPostingSchema` set it to `createdAt + 90 days` (a fixed date, not rolling), so a role open longer than three months was published as already expired and Google Jobs drops those. The internship page had `validThrough: "2026-12-31"` hard-coded. Our roles have no closing date, and Google's rule for a posting that does not expire is to leave the property out. ⚠️ If roles ever get a closing date, emit it from that field; never derive one.
+- **A failed API call is not an empty list.** `fetchJobsList` returned `[]` and `getJob` returned `null` on ANY failure, and the hourly ISR cache then served "0 positions" and a 404 for role links for up to an hour after a few seconds of `pm2 restart api` (every deploy restarts it), to visitors and to Googlebot. Both now throw at runtime: a failed background revalidation keeps the last good page, an uncached link answers 500 once and works on the next request. Only "no such job" (404/400) is a `null`. During `next build` (`NEXT_PHASE === "phase-production-build"`) they still fall back, because CI builds with no API.
+- Verified on a production build served with `next start`: role page JSON-LD has `datePosted` and no `validThrough`; with the API stopped a known role and the home page answer 200, a not-yet-cached link 500, and the same link 200 once the API is back.
+- ⚠️ Still open (owner decision): **"Get job alerts" pretends to subscribe.** `JobAlerts.tsx` waits 400 ms and shows success; the email goes nowhere (a TODO for a `/v1/job-alerts` endpoint and table that do not exist). Either build it (needs a table = DDL) or change the dialog to say alerts are not available yet.
+
 ## Portal hero / auth-page implementation method
 
 When the user asks to redo the **hero / sign-in / sign-up page** for any portal (internal, client, hr, jobs, etc.), follow this method — the *design* changes, the *method* does not:
@@ -527,6 +534,16 @@ Postgres unique constraints on `email` are case-**sensitive**. If `User.email` i
 See [.planning/AUTH-LOCKOUT-FIXES.md](.planning/AUTH-LOCKOUT-FIXES.md) for the full lockout-trap matrix and how each one was closed.
 
 ---
+
+## HR portal: scheduled-post time, lighter report page, honest loading (2026-12-27 review, `review/hr-portal-2026-12`, no DDL)
+
+- **A scheduled post's time no longer moves.** The daily-report form filled its `datetime-local` input with `toISOString().slice(0, 16)` (UTC) and read it back as local time, so each load-then-"Update Links" moved the time 5 h 30 min earlier. It now uses `datetimeLocalValue()` (`packages/shared/src/utils/date.ts`, device-local parts). ⚠️ Never put a UTC string in a `datetime-local` input. Test: `tests/datetime-local-value.test.ts` (timezone-independent: it builds dates from local parts; never set `process.env.TZ` inside a test, CI runs in UTC and Node does not reliably re-read it).
+- **`formatReport` returns `updatedAt`.** The report page compares it with a draft's save time; it was never sent, so any draft beat the submitted report.
+- **History:** `getMyReports` returns a whole dated range (≤ `MY_REPORTS_RANGE_MAX` 366; "30 Days" spans 31 dates and lost one to the old flat 30) and the newest `MY_REPORTS_RECENT` (30) with no dates; the page then says "Latest 30 reports". Tests in `daily-report.test.ts` (red-green checked).
+- **Fewer requests:** `/hr/accounts` is reused for 5 minutes and not refetched on focus; `/hr/reports/today` polls every 5 minutes, not every minute (a submit calls `mutate()`; focus still refetches).
+- **`/report` first-load JS 169 → 122 kB:** it imports `canonicalKey`, `instagramEmbedUrl`, `isPlatformInsightSupported` by module path, not from the `@dashmani/shared` barrel. ⚠️ 40 other HR files still import the barrel; move them when you touch them.
+- **Honest states:** the dashboard shows "—" and a placeholder until today's report is known (it said "Pending · Action Required: Submit your links" to people who had submitted) and `LoadError` if it fails; the plan page shows `LoadError` instead of an empty saveable form after a failed load (saving it overwrote the stored plan); the report page says so when the account list fails to load.
+- **Phones:** the salary-slips and team tables scroll sideways instead of clipping.
 
 ## Pipeline: internal project/campaign lifecycle board (HR portal, shipped 2026-09-29, PRs #169–#175)
 
@@ -888,6 +905,14 @@ A review that drove the client portal, the creator portal and the staff side as 
 - **WhatsApp booking requests are sent the moment they are queued** (`kickSend` in creator-whatsapp.service, off the request path; if a pass is running, one more runs after it). Before, the minute tick meant a creator who accepted in the portal within seconds never got the WhatsApp request (Jaimish, 2026-12-01). `WHATSAPP_SEND_ON_QUEUE=0` turns it off (the WhatsApp tests do, and drive the tick themselves).
 - Tests: `creator-marketplace.test.ts` "creator pages only: submitting sends it straight to the creator…" (red-green checked), the two checkout tests now expect `approved`; `creator-whatsapp.test.ts` "sends the request the moment it is offered".
 
+## Website (digitalsukoon.com): cached media, quiet background tab (2026-12-27 review, `review/web-2026-12`, no DDL)
+
+- ⚠️ **nginx change, applied by hand:** `nginx/digitalsukoon.com` gains a `location` for `/work/*` (the case-study videos, 40 MB), `/clients/*` and the logo files with `Cache-Control: public, max-age=86400`. They fell under `location /` (`no-cache`), so every visit re-asked the server for each one and Cloudflare could not serve them from its edge. The deploy does NOT copy nginx files: after merging, copy the file to `/etc/nginx/sites-available/`, `nginx -t`, `systemctl reload nginx`. ⚠️ These names carry no hash: a replaced video under the same name can show the old one for up to a day (purge it in Cloudflare, or give the new file a new name).
+- **`ChannelSurf`'s 700 ms timer** (clock, view counter, tile flicker) does nothing while the tab is hidden; each tick re-rendered the whole page in background tabs.
+- **OpenAI pixel** is initialised with `debug:false` (it logged to every visitor's console).
+- **Form fields are 16 px on phones** (`.input`), so iOS Safari does not zoom into the contact form.
+- Left: `ChannelSurf` renders only the channel on screen, so six of the seven sections are not in the static HTML that crawlers read. Fixing it means rendering every channel and hiding the inactive ones, which touches the page's animation and focus handling; it needs its own PR and a design check. The ten case videos (40 MB) are not re-encoded.
+
 ## WhatsApp support button on every domain + "Report a problem" form (2026-12-03, owner ask, no DDL)
 
 - **One component, eight apps:** `packages/shared/src/support/WhatsAppSupport.tsx` (React, inline styles + one scoped `<style>`, no Tailwind/icon deps; import BY PATH, the shared barrel is also used by the API). Rendered once in each root layout: web, internal, client, hr, jobs, sales, billing, creators. A green "Help" button (bottom-right; `offsetBottom` clears a page's own bottom bar: web 72, client 64) opens a panel → **Chat on WhatsApp** (`wa.me/919930761000`, message names the site and the current page URL) and **Report a problem** (→ `digitalsukoon.com/report-bug?site=<host>&page=<url>`; the website itself uses `/report-bug`). Hidden in print; Escape / outside click closes.
@@ -908,6 +933,14 @@ A review that drove the client portal, the creator portal and the staff side as 
 - **Data:** `assigned_devices.model_number`, `imei_1`, `imei_2`, `storage` (all nullable text), from HR's "Employee Device Information" Google Sheet. Internal portal `/devices`: shown under the device name (type · storage · model number) and in the "Serial / IMEI" column; the add/edit form has the four fields (IMEI only for phones/tablets, or when one is already set); a search box matches employee, device and every identifier (IMEIs with or without spaces).
 - **Edit can reassign:** `PUT /admin/devices/:id` takes `employeeId` (400 `EMPLOYEE_NOT_FOUND` for an unknown id). Optional text fields go through `deviceText()` in admin-features.routes.ts: trimmed, `""` → null, a field left out of the body is left as is.
 - **Import:** `scripts/import-devices-sheet.ts --file <sheet exported as CSV>` (from `packages/db`; dry run by default, `--apply`, `--confirm-prod` for a non-local DB). Employees are matched by full name, then a unique "starts with" (the sheet often has first names), then a unique "contains" — never guessed: no match / several matches are listed with the closest names and skipped; fix with `--map "Sheet Name=email"`. Bracketed text in a name goes to notes ("Aslam(Wife)" → note "Wife"). A serial number already on an active device is skipped, so re-runs are safe. Section-title rows and names with no device are listed as skipped. The CSV is NOT in the repo (it holds IMEIs).
+
+## Creator portal: cached fonts, no zoom on phone fields, quieter polling (2026-12-27 review, `review/creators-portal-2026-12`, no DDL)
+
+- ⚠️ **nginx change, applied by hand:** `nginx/creators.digitalsukoon.com` gains a `location` for `/fonts/*.woff2`, the logo and the icons with `Cache-Control: public, max-age=86400`. They fell under `location /` and were sent `no-store`, so every page view downloaded the fonts again. The deploy does NOT copy nginx files: after merging, copy the file to `/etc/nginx/sites-available/`, run `nginx -t`, then `systemctl reload nginx` (or re-run `scripts/setup-creators.sh`, which backs up and tests). Until then nothing changes on the live site.
+- **Fields are 16 px on phones** (`.input` in `globals.css`, `.auth-input` in `components/auth/shared.tsx`, under 640 px): iOS Safari zooms into a focused field under 16 px and stays zoomed. Desktop keeps 14 px.
+- **Overview:** a failed `/creator/offers` call shows "Couldn't check your bookings" with Try again; it showed nothing, which reads as "no bookings waiting".
+- **Settings → WhatsApp link:** the 4 s check of `/creator/me` runs only while the tab is visible (a background tab made up to 450 requests in the code's 30 minutes) and once on return.
+- **WhatsApp sign-in:** the 2.5 s status poll skips a hidden tab and waits 15 s after a 429 (it ignored the 429 and kept asking).
 
 ## Creator portal (creators.digitalsukoon.com) — Phase A
 
@@ -1069,6 +1102,15 @@ The open decisions from the two-sided review, as the owner answered them:
 - The sales portal's booking list and the account picker on a phone (G64) were done right after — see the next section and "First screen on a phone (G64)".
 - Tests: creator-marketplace "staff see what needs doing (batch 5)" (4) + bell.test `campaign_alert` (1); 4 of 5 fail on the old code.
 
+## Sales portal: lists past 500, one request per search, honest client tiles (2026-12-27 review, `review/sales-portal-2026-12`, no DDL)
+
+- **Orders and quotes were cut at 500 rows with nothing on screen** (`take: 500`; prod had 541 orders, so the oldest 41 were missing from the list). The cap is `SALES_DOC_LIST_MAX` (2000) in `documents.service.ts`, and both pages print "Showing the newest 2,000…" when a list reaches it. ⚠️ If either list nears 2,000, add paging; do not just raise the number (each order row carries its items and invoices). Test: `sales.test.ts` "lists every order and quote once there are more than 500" (red-green checked).
+- **Search boxes** on Clients, Quotes and Orders feed the SWR key through `useDebounced` (`apps/sales/src/lib/use-debounced.ts`, 300 ms): typing "acme" is 1 request, was 4. They have `aria-label`s.
+- **Client page tiles** (Invoiced / Collected / Outstanding / Overdue) show "—" until the statement loads and an alert with Try again if it fails. They read ₹0 in both cases, which looks like a client who owes nothing.
+- **Quote / order editor:** a failed client list shows `LoadError` with retry (it stayed on "Loading clients…").
+- **Status buttons** on the order and quote pages (Confirm, Start, Mark delivered, Close, Mark sent, Mark accepted, Reopen) are disabled while one is in flight; a double click sent the POST twice.
+- Not changed: the Clients list's Outstanding column sums both companies while the client page shows the company picked at the top. Which one the list should show is the owner's call.
+
 ## Sales portal: review clock on campaign bookings (2026-11-12, no DDL)
 
 `GET /sales/bookings?stage=review` lists campaigns waiting on US (`paid_pending_review`) first, oldest submission first (`reviewOrder` in sales/bookings.service), then the ones waiting on the client (`changes_requested`). The list shows "Waiting N h / N d" under the status of every `paid_pending_review` row, amber from 24 h (we promise one working day); the time is read after mount and ticks once a minute. The dashboard's bookings banner adds "· oldest waiting N h" from `bookings.review.oldestWaitingSince`. Test: sales-bookings "lists the review stage …" (fails on the old code).
@@ -1168,6 +1210,16 @@ The open decisions from the two-sided review, as the owner answered them:
 
 **Tests:** `marketplace-stats` (40), `marketplace-payouts` (44), `marketplace-tracking` (68), `marketplace-plan` (21), `graph-governor` (10), `campaign-stats-planner` (55), `marketplace-shared` (14), plus the YouTube title case in `campaign-youtube-publish` and `whatsappCaption` in `creator-whatsapp`. Local data: `scripts/dev-seed-marketplace.ts` (after `scripts/dev-seed-campaigns.ts`; refuses non-local databases).
 
+## Billing portal: no double emails, no endless loading, fewer requests (2026-12-27 review, `review/billing-portal-2026-12`, no DDL, no money logic changed)
+
+- **"Email invoice" and "Mark sent"** are disabled while one is in flight (`sending` in `invoices/view/page.tsx`); a second click emailed the client the same invoice twice.
+- **Cancelling a refund asks first** (`payments/view/page.tsx`); it was one click.
+- **New invoice, Record payment and Recurring editor** show `LoadError` with retry when the client list fails; they stayed on "Loading…".
+- **Record payment and the bank "record" form ask for open invoices only once a client is chosen** (`useInvoices(null)` = don't fetch); with no client they fetched every open invoice of the company and used none.
+- **Record payment's client picker** says "₹X due in all" with a hint: that figure adds both companies, the invoices listed are the chosen company's only.
+- **Invoices and Bank search** wait 300 ms (`lib/use-debounced.ts`, same hook as the sales portal).
+- Left for the owner: the dashboard's Outstanding/Overdue tiles count tax invoices only while the Invoices list footer "Total balance" includes proformas (pick one meaning); invoices, payments, bank lines and recurring lists still stop at 500 rows without saying so (prod has 28 invoices today).
+
 ## Invoice signature (billing portal, 2026-11-27, `feat/invoice-signature`, no DDL)
 
 Billing → Settings → Identity has a **Signature** control per company: upload a PNG or JPEG (≤ 300 KB, admins only — the `sales.approve` gate), preview, Replace / Remove, and "Print the signature on invoices and credit notes". It prints between "For <legal name>" and the signatory's name on tax invoices, proformas and credit notes (`drawSignatory` in `services/sales/pdf.service.ts`; the block moves to a new page rather than running off the bottom).
@@ -1243,6 +1295,16 @@ More than one person can sign in to the client portal as the same company. The `
 
 Support is on WhatsApp **+91 99307 61000**. The number lives ONLY in `apps/client/src/lib/support.ts` (`SUPPORT_WHATSAPP_NUMBER`, `whatsappSupportUrl(context)` → `https://wa.me/919930761000?text=…` with a short prefilled message). Shown in the rail footer ("WhatsApp support", icon-only when collapsed), as a green button at the right of the phone top bar, under the sign-in form ("Trouble signing in?"), in the sign-up fine print, and next to hello@digitalsukoon.com in the campaign page's "preview is slow" and "posting window has passed" messages. It is a plain link — no WhatsApp API, nothing sent by us.
 
+## Client portal: Revise works, calendar days in IST, shared pages keep post numbers apart (2026-12-27 review, `review/client-portal-2026-12`, no DDL)
+
+- **"Revise" had failed since 2026-11-06.** The portal sends `REVISION_REQUESTED`, but `respondContentApprovalSchema` only knew `APPROVED` / `REJECTED`, so every Revise (Home card, Approvals row, bulk, post page) got a 400 and a "try again" toast. The validator now takes it. ⚠️ There is no such `ContentStatus` (adding an enum value is DDL): `respondToContentApproval` stores **`DRAFT`** for it (back with the team), `REJECTED` stays `REJECTED`. Never store a revision as `REJECTED`.
+- **The client's note is no longer dropped.** It has no column, so a Revise or a Reject writes a `GENERAL` bell row for the post's author ("<Company> asked for changes to "<title>". Note: …", `metadata.kind = "content_response"`). A failed notice never fails the answer. If notes need to live on the post, add a column (DDL) and show it on the staff post page.
+- **Content calendar days are IST.** `getCalendarData` (staff and client) bounds the month and keys each post with `dateToIST`; it used the server clock and the UTC date. The client grid built its cell keys with `toISOString()` on a local-midnight date, which in India is the day BEFORE, so every post sat one cell late and the wrong day was marked today. It now uses local date parts.
+- **Shared pages:** on an account another client's project also holds, `getClientSocialAccountDetail` narrowed the published links to the client's own campaign posts but returned EVERY Meta post with reach, saves and views. `recentPosts` now follows the same rule (`ownPermalinks`, read once and used for both). The two follow-up lookups run together.
+- **`GET /client/projects/:id` and `/client/content/:id` for another client's row** answer a real 403 error envelope (they sent `success: true, data: null` with status 403). The post page says "Couldn't load this post" with Try again for a failed load; only 404/403 say "Post not found".
+- **`Modal` (portal-shared)** is never taller than the screen: the body scrolls and the buttons stay visible on a phone; it has `role="dialog"`.
+- Tests: `content.test.ts` (Revise, reject note, IST calendar), `client-social-account.test.ts` (shared-page Meta posts); the four new ones red-green checked. Driven in a browser at 390 px: Revise on a pending post → Draft, bell row with the note; a post at 1:30 am on the 15th sits on the 15th.
+
 ## Client Portal — Revise vs Reject, approve from the row on phones, palette (2026-11-06, `feat/client-portal-ux`, no `db:push`)
 
 From the 2026-11-06 UX review (PR D). **⚠️ Revise and Reject are two different answers:** Revise sends `REVISION_REQUESTED` (the Home card always did), Reject sends `REJECTED`. Before this, the Approvals page's Revise modal, its bulk "Request revision" AND the post page's Revise all sent `REJECTED` with the note — a client who asked for changes was recorded as having rejected the post. `approvals/page.tsx` has `handleRevise` / `handleReject` / `handleBulkRevise`; `content/[id]/page.tsx` has `respond(status, note)` behind `handleRevise` / `handleReject`. Never collapse them again. **Phones:** the Approvals list is one pane below 768 px (`.approvals-detail` is hidden), so each row now carries Approve / Revise buttons (`compact` only; Revise focuses the row and opens the existing revise modal) — approving used to take menu → Approvals → row → post → Approve. The ⌘K palette lists Campaigns and Team (it had neither). The dashboard's "Recent activity" card, hard-coded to "No recent activity.", is gone. Verified in a browser at 375 px (Home without the card, palette entries); the row buttons compile and render only with pending posts, which the local demo client has none of.
@@ -1298,6 +1360,15 @@ All 9 implementation phases + 5-wave audit remediation complete + TC-191 (forgot
 - `createClientBrief` resolves `createdById` via fallback: recent post creator → recent task creator → any active user in the project's org.
 
 ---
+
+## Staff portal: honest failed-load states, phone targets (2026-12-27 review, `review/staff-portal-2026-12`, no DDL)
+
+- **A failed request is never drawn as zero, "not found" or an empty list.** `components/ds/load-failed.tsx` (`<LoadFailed what onRetry />`) is the one "couldn't load" state. Used on the dashboard (KPIs stay "—" with a banner: `statsFailed`), teams, daily reports, the three analytics pages, the content calendar, link analytics, the leaderboard, and the account / project / task / employee detail pages (which said "… not found" for a network error). The employee page's eight side fetches still fall back to empty so the page works, but `soft(name, fallback)` names the failed sections in a notice. ⚠️ A new page must read SWR's `error`; `data ?? []` alone repeats the bug.
+- **`readEnvelope()` in `lib/api.ts`:** a non-JSON answer (nginx's 502 page while the API restarts) reads "The server is restarting. Try again in a moment.", not "Unexpected token '<'".
+- **Dashboard requests:** the two leaderboard calls are made only when a Top Performers tab that needs them is open (`usePlatformLeaderboards(…, enabled)`). 15 → 13 requests on load.
+- **Polling:** teams no longer polls (every edit calls `mutate()`); expenses polls every 60 s, not 15 s.
+- **Dates:** the account page's link-stats range uses the device's calendar date (`dayKey`), not `toISOString()` (a day behind until 05:30 IST).
+- **Phones and keyboard:** the top bar's icon buttons and the menu button are 40 px below `sm`; notification rows are `role="button"` with Enter/Space; the account menu button has a name and `aria-expanded`.
 
 ## Internal Portal (`apps/internal`) — Implementation Status
 

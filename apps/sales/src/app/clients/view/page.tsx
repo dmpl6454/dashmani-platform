@@ -17,7 +17,7 @@ import { ClientProjects } from "@/components/client-projects";
 function ClientView() {
   const id = useSearchParams().get("id");
   const { data: client, error, isLoading, mutate } = useClient(id);
-  const { data: statement, mutate: mutateStatement } = useStatement(id);
+  const { data: statement, error: statementError, mutate: mutateStatement } = useStatement(id);
   const { info } = useCompany();
   const [toast, setToast] = useState<{ message: string; tone: "ok" | "err" } | null>(null);
   if (!id) return <Empty title="No client selected." action={<Link href="/clients" className="btn">Back to clients</Link>} />;
@@ -36,6 +36,19 @@ function ClientView() {
         <PortalLink portal="billing" href={`/reconcile/ledger?clientId=${id}`} className="btn btn-light">Statement &amp; confirmation</PortalLink>
       </PageHead>
       <p className="text-[11px] uppercase tracking-[0.1em] text-ink-3 mb-2">Account with {info.name} · switch company at the top to see the other</p>
+      {/* Until the statement is in, the tiles show a dash: they used to read ₹0 while it loaded,
+          and for good when it failed, which looks like a client who owes nothing. */}
+      {statementError && !statement && (
+        <div role="alert" className="card p-3 mb-3 flex flex-wrap items-center justify-between gap-3 border-danger">
+          <p className="text-sm">Couldn&apos;t load this client&apos;s account figures. This is a loading problem, not a zero balance.</p>
+          <button type="button" className="btn btn-sm" onClick={() => mutateStatement()}>Try again</button>
+        </div>
+      )}
+      {!t ? (
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6" aria-busy={!statementError}>
+        {["Invoiced", "Collected", "Outstanding", "Overdue"].map((l) => <Stat key={l} label={l} value="—" />)}
+      </div>
+      ) : (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
         <Stat label="Invoiced" value={<Money paise={t?.invoicedPaise ?? 0} whole />} />
         <Stat label="Collected" value={<Money paise={t?.collectedPaise ?? 0} whole />} sub={t?.tdsPaise || t?.refundedPaise ? <>{t?.tdsPaise ? <>TDS withheld <Money paise={t.tdsPaise} whole /></> : null}{t?.tdsPaise && t?.refundedPaise ? " · " : null}{t?.refundedPaise ? <>net of <Money paise={t.refundedPaise} whole /> refunded</> : null}</> : undefined} tone="success" />
@@ -43,6 +56,7 @@ function ClientView() {
         <Stat label="Overdue" value={<Money paise={t?.overduePaise ?? 0} whole />} tone={t?.overduePaise ? "danger" : undefined} />
         {!!t?.unappliedPaise && <Stat label="Unapplied credit" value={<Money paise={t.unappliedPaise} whole />} sub="Received, on no invoice: apply it from an invoice or refund it" tone="attention" />}
       </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
         <div className="lg:col-span-1 grid grid-cols-1 gap-4 content-start">
         <ClientDetails client={client} />

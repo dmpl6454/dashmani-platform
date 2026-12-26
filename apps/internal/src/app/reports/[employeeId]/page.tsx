@@ -12,6 +12,7 @@ import { DsRangeFilters, presetStart, todayISO, rangeLabel } from "../_range";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
 } from "recharts";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 // Dark-design platform palette (matches the converted reports pages).
 const PLATFORM_COLOR: Record<string, string> = {
@@ -96,7 +97,7 @@ export default function EmployeeReportsPage({ params }: { params: { employeeId: 
   const [endDate, setEndDate] = useState(() => todayISO());
 
   const { data: employeeData, isLoading: empLoading } = useEmployee(employeeId);
-  const { data: reportsData, isLoading: reportsLoading } = useAdminReports({ employeeId, startDate, endDate });
+  const { data: reportsData, error: reportsError, isLoading: reportsLoading, mutate: retryReports } = useAdminReports({ employeeId, startDate, endDate });
   const { data: statsData, isLoading: statsLoading } = useEmployeeReportStats(employeeId, startDate, endDate);
 
   const employee = (employeeData as any)?.data;
@@ -243,6 +244,10 @@ export default function EmployeeReportsPage({ params }: { params: { employeeId: 
         {reportsLoading ? (
           <div className="space-y-3" aria-busy="true">
             {[0, 1, 2].map((i) => <div key={i} className="h-[72px] rounded-[16px] bg-ds-card border border-ds-line motion-safe:animate-pulse" />)}
+          </div>
+        ) : reportsError && !reportsData ? (
+          <div className="rounded-[16px] border border-ds-line bg-ds-card">
+            <LoadFailed what="This employee's reports" onRetry={() => retryReports()} />
           </div>
         ) : reports.length === 0 ? (
           <div className="rounded-[16px] border border-ds-line bg-ds-card px-6 py-10 text-center">

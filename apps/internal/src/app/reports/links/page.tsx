@@ -13,6 +13,7 @@ import { useLinksAnalytics, useLinksAllAccounts, useTopYouTubeLinks } from "@/li
 import { usePageTitle } from "@/lib/hooks/use-page-title";
 import { RANGE_PRESETS, activePresetLabel, presetStart, todayISO, rangeLabel } from "../_range";
 import { ExportButton, AllLinksCsvButton } from "../_export";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 // Loaded only when the "Submission gaps" tab is opened — its code AND its request stay
 // off the page's normal load (the panel's SWR key exists only while it is mounted).
@@ -272,7 +273,7 @@ export default function LinksAnalyticsPage() {
   // open, changing the range must not also refetch these (links-analytics loads every
   // link in the window). Overview is the default tab, so the first load is unchanged.
   const overviewShown = tab === "overview";
-  const { data, isLoading } = useLinksAnalytics(startDate, endDate, overviewShown);
+  const { data, error: analyticsError, isLoading, mutate: retryAnalytics } = useLinksAnalytics(startDate, endDate, overviewShown);
   const { data: accountsData, isLoading: accountsLoading } = useLinksAllAccounts(startDate, endDate, overviewShown);
   const [ytAllTime, setYtAllTime] = useState(false);
   const { data: topYouTubeData, isLoading: topYouTubeLoading } = useTopYouTubeLinks(
@@ -360,6 +361,11 @@ export default function LinksAnalyticsPage() {
 
       {tab === "overview" && (
         <div role="tabpanel" id="links-panel-overview" aria-labelledby="links-tab-overview">
+          {analyticsError && !data && (
+            <section className={`${CARD} mt-5`}>
+              <LoadFailed what="Link analytics" onRetry={() => retryAnalytics()} className="!py-6" />
+            </section>
+          )}
           {/* Stats */}
           <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mt-5">
             <StatCard icon={<Link2 className="h-4 w-4" />} color="var(--hx-E9BD62)" value={isLoading || !d ? "—" : nf(d.totalLinks ?? 0)} label="Total Links" />

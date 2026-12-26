@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { LoadError } from "@/components/load-error";
 import useSWR from "swr";
 import Link from "next/link";
 import { apiFetch } from "@/lib/api";
@@ -35,7 +36,7 @@ const TIPS = [
 export default function DashboardPage() {
   const { user } = useHrAuth();
   const { data: accountsData, error: accountsError } = useAssignedAccounts();
-  const { data: reportData } = useTodayReport();
+  const { data: reportData, error: reportError, mutate: retryReport } = useTodayReport();
   const { data: attendanceData } = useSWR("/hr/attendance", (url: string) => apiFetch<any>(url).catch(() => null));
 
   const accounts = accountsData?.data ?? [];
@@ -45,6 +46,10 @@ export default function DashboardPage() {
   const attendance = isEmployee ? attendanceRaw : null;
   const todayLinks = todayReport?.links ?? [];
   const submitted = !!todayReport;
+  // Until today's report has loaded we don't know whether it was submitted. Showing "Pending ·
+  // Action Required: Submit your links" meanwhile told people who HAD submitted that they hadn't.
+  const reportKnown = reportData !== undefined;
+  const reportFailed = !reportKnown && reportError != null;
 
   const firstName = user?.name?.split(" ")[0] ?? "there";
   const today = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -61,9 +66,9 @@ export default function DashboardPage() {
   };
 
   const baseStats = [
-    { label: "Accounts Assigned", value: accounts.length,                   sub: "active",                      accent: "action",    icon: "📊" },
-    { label: "Links Today",       value: submitted ? todayLinks.length : 0, sub: submitted ? "submitted" : "pending", accent: submitted ? "success" : "attention", icon: "🔗" },
-    { label: "Today's Report",    value: submitted ? "Done" : "Pending",    sub: submitted ? "submitted" : "not yet",  accent: submitted ? "success" : "attention", icon: "📝" },
+    { label: "Accounts Assigned", value: accountsData === undefined ? "—" : accounts.length,                   sub: "active",                      accent: "action",    icon: "📊" },
+    { label: "Links Today",       value: !reportKnown ? "—" : submitted ? todayLinks.length : 0, sub: !reportKnown ? (reportFailed ? "couldn't load" : "checking…") : submitted ? "submitted" : "pending", accent: !reportKnown ? "action" : submitted ? "success" : "attention", icon: "🔗" },
+    { label: "Today's Report",    value: !reportKnown ? "—" : submitted ? "Done" : "Pending",    sub: !reportKnown ? (reportFailed ? "couldn't load" : "checking…") : submitted ? "submitted" : "not yet",  accent: !reportKnown ? "action" : submitted ? "success" : "attention", icon: "📝" },
   ];
   const attendanceStat = isEmployee
     ? [{ label: "Attendance", value: attendanceRate != null ? `${attendanceRate}%` : "—",
@@ -77,7 +82,7 @@ export default function DashboardPage() {
         title="Dashboard"
         sub={today}
         right={
-          !submitted ? (
+          reportKnown && !submitted ? (
             <Link href="/report"
               className="btn-3d inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-ink text-white text-[13px] font-semibold"
               style={{ border: "2px solid #1A1A1A" }}>
@@ -118,7 +123,15 @@ export default function DashboardPage() {
           </div>
 
           {/* CTA / Success banner */}
-          {!submitted ? (
+          {!reportKnown ? (
+            reportFailed ? (
+              <div className="anim-fade-up d6">
+                <LoadError what="report for today" onRetry={() => retryReport()} />
+              </div>
+            ) : (
+              <div className="v3-card p-6 h-[92px] animate-pulse" aria-busy="true" aria-label="Checking today's report" />
+            )
+          ) : !submitted ? (
             <div className="anim-fade-up d6">
               <Link href="/report"
                 className="group w-full v3-card text-white p-6 flex items-center justify-between overflow-hidden relative hover:shadow-[6px_6px_0_rgba(93,95,239,0.22)] transition-all block"

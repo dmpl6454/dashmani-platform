@@ -8,7 +8,7 @@ import { companyOfDoc, SALES_COMPANIES, useCompany } from "@/lib/company";
 import { errorSentence } from "@/lib/messages";
 import { fmtCompact, fmtInr } from "@/lib/format";
 import type { InventoryChannel, LineItem, Order, Quote, TaxMode } from "@/lib/sales-types";
-import { Field, Loading, Money, MoneyInput, Toast, platformLabel, titleCase } from "@/components/sales-ui";
+import { Field, LoadError, Loading, Money, MoneyInput, Toast, platformLabel, titleCase } from "@/components/sales-ui";
 import { ClientSelect } from "@/components/client-select";
 import { computeTotals, registrationFor, taxModeFor, GST_STATE_CODES } from "@dashmani/shared/src/sales/gst";
 
@@ -46,7 +46,7 @@ function fromDoc(d: Doc | undefined, clientIdPreset: string | null): FormState {
 
 export function DocumentEditor({ kind, initial, clientIdPreset }: { kind: Kind; initial?: Doc; clientIdPreset: string | null }) {
   const router = useRouter();
-  const { data: clients } = useClients();
+  const { data: clients, error: clientsError, mutate: retryClients } = useClients();
   // A new document is billed by the company the portal is working in; an existing one stays with its own.
   const { company: current } = useCompany();
   const companyKey = initial ? companyOfDoc(initial) : current;
@@ -103,6 +103,8 @@ export function DocumentEditor({ kind, initial, clientIdPreset }: { kind: Kind; 
     }
   }
 
+  // A failed client list used to leave "Loading clients…" on screen for ever.
+  if (!clients && clientsError) return <LoadError error={clientsError} retry={() => retryClients()} />;
   if (!clients) return <Loading label="Loading clients…" />;
   return (
     <form onSubmit={save} className="grid grid-cols-[minmax(0,1fr)] gap-5">

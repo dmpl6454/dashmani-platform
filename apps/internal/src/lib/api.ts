@@ -3,6 +3,23 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/v1";
 export const API_BASE = API_URL.replace(/\/v1\/?$/, "");
 
 
+/**
+ * Reads the API's JSON envelope. While the API restarts (a deploy), nginx answers with an
+ * HTML 502 page; `res.json()` then threw "Unexpected token '<'…" and that text was shown to
+ * people wherever a page prints the error. Say what is actually happening instead.
+ */
+async function readEnvelope(res: Response): Promise<any> {
+  try {
+    return await res.json();
+  } catch {
+    throw new Error(
+      res.status >= 500
+        ? "The server is restarting. Try again in a moment."
+        : `Unexpected response from the server (${res.status}). Try again.`,
+    );
+  }
+}
+
 function clearAuthAndRedirect() {
   if (typeof window === "undefined") return;
   localStorage.removeItem("accessToken");
@@ -23,7 +40,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, _retr
     },
   });
 
-  const data = await res.json();
+  const data = await readEnvelope(res);
 
   if (!data.success) {
     // A wrong password (sign-in, or the current password on change-password) is a 401 too, but it
@@ -55,7 +72,7 @@ export async function apiUpload<T>(path: string, formData: FormData, _retried = 
     body: formData,
   });
 
-  const data = await res.json();
+  const data = await readEnvelope(res);
 
   if (!data.success) {
     if (res.status === 401 && typeof window !== "undefined" && !_retried) {

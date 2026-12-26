@@ -65,17 +65,27 @@ const REVALIDATE_SECONDS = 3600;
 // role resolves within seconds, not the hour-long list cache.
 const FRESH_REVALIDATE_SECONDS = 10;
 
+/** True while `next build` runs. CI builds with no API at all, so a failed fetch there must
+ *  still produce a page. */
+const BUILDING = process.env.NEXT_PHASE === "phase-production-build";
+
 /** Low-level fetch of the public jobs list from a given URL with a caller-supplied
- *  cache policy. Returns [] on failure so a transient API hiccup degrades to an
- *  empty page rather than a 500. */
+ *  cache policy.
+ *
+ *  ⚠️ A failed fetch is NOT an empty list. Before 2026-12-27 it returned [] and the hourly
+ *  ISR cache then served "0 positions" (and a 404 for every role link) for up to an hour
+ *  after a few seconds of API restart, to visitors and to Googlebot. Now it throws at
+ *  runtime: a failed background revalidation keeps the last good page, and the next request
+ *  tries again. Only during the build does it fall back to []. */
 async function fetchJobsList(url: string, init: RequestInit): Promise<PublicJob[]> {
   try {
     const res = await fetch(url, init);
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(`jobs list answered ${res.status}`);
     const data = await res.json();
     return (data?.data as PublicJob[]) || [];
-  } catch {
-    return [];
+  } catch (err) {
+    if (BUILDING) return [];
+    throw err;
   }
 }
 
@@ -91,11 +101,15 @@ export async function getJob(id: string): Promise<PublicJob | null> {
     const res = await fetch(`${API_URL}/jobs/${id}`, {
       next: { revalidate: REVALIDATE_SECONDS },
     });
-    if (!res.ok) return null;
+    // Only "no such job" is a null (→ a real 404). Any other failure throws, so a blip is
+    // never cached as "this role does not exist" for an hour.
+    if (res.status === 404 || res.status === 400) return null;
+    if (!res.ok) throw new Error(`job answered ${res.status}`);
     const data = await res.json();
     return (data?.data as PublicJob) || null;
-  } catch {
-    return null;
+  } catch (err) {
+    if (BUILDING) return null;
+    throw err;
   }
 }
 
@@ -144,14 +158,13 @@ function cleanText(text?: string): string | undefined {
  * Build a schema.org JobPosting object for a single job.
  * Reference: https://developers.google.com/search/docs/appearance/structured-data/job-posting
  *
- * `validThrough` is set 90 days out from datePosted — Google requires a future date
- * and will drop a posting from the Jobs widget once it passes, so we keep it rolling.
+ * No `validThrough`: our roles have no closing date, and Google's rule for a posting that
+ * does not expire is to leave the property out. Before 2026-12-27 it was createdAt + 90 days,
+ * a fixed date, so every role open longer than three months was published as already expired
+ * and dropped from Google Jobs. A role leaves the page (and the index) when it is closed.
  */
 export function buildJobPostingSchema(job: PublicJob) {
   const datePosted = job.createdAt || job.updatedAt;
-  const validThrough = datePosted
-    ? new Date(new Date(datePosted).getTime() + 90 * 86400000).toISOString()
-    : undefined;
 
   // Combine the free-text sections into one description so the rich result has body.
   const descriptionParts = [
@@ -193,7 +206,6 @@ export function buildJobPostingSchema(job: PublicJob) {
   };
 
   if (datePosted) schema.datePosted = datePosted;
-  if (validThrough) schema.validThrough = validThrough;
 
   return schema;
 }

@@ -96,7 +96,7 @@ router.get("/client/projects/:id", authenticateClient, async (req: Request, res:
   try {
     const project = await projectService.getProjectById(req.params.id);
     if (project.client.id !== (req as any).client.id) {
-      return success(res, null, undefined, 403);
+      throw new AppError(403, "FORBIDDEN", "You do not have access to this");
     }
     return success(res, project);
   } catch (err) { next(err); }
@@ -186,7 +186,7 @@ router.get("/client/content/:id", authenticateClient, async (req: Request, res: 
   try {
     const post = await contentService.getContentPostById(req.params.id);
     if ((post.project as any).client.id !== (req as any).client.id) {
-      return success(res, null, undefined, 403);
+      throw new AppError(403, "FORBIDDEN", "You do not have access to this");
     }
     return success(res, post);
   } catch (err) { next(err); }
@@ -195,7 +195,7 @@ router.get("/client/content/:id", authenticateClient, async (req: Request, res: 
 router.put("/client/content/:id/respond", authenticateClient, validate(contentValidators.respondContentApprovalSchema), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const clientId = (req as any).client.id;
-    const post = await contentService.respondToContentApproval(req.params.id, clientId, req.body.status);
+    const post = await contentService.respondToContentApproval(req.params.id, clientId, req.body.status, req.body.clientNote);
     return success(res, post);
   } catch (err) { next(err); }
 });

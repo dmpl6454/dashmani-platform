@@ -212,7 +212,7 @@ export function DsSidebar() {
     <>
       {/* Phone top bar */}
       <div className="lg:hidden fixed top-0 inset-x-0 z-40 h-14 flex items-center gap-3 px-4 border-b border-ds-line bg-ds-rail/95 backdrop-blur-md">
-        <button onClick={() => setMobileOpen(true)} className="p-1 text-ds-t2 hover:text-ds-text" aria-label="Open menu">
+        <button onClick={() => setMobileOpen(true)} className="-ml-2 h-10 w-10 grid place-items-center text-ds-t2 hover:text-ds-text" aria-label="Open menu">
           <Menu className="h-5 w-5" />
         </button>
         <img src="/logo.png" alt="" className="h-7 w-7 rounded-full" />

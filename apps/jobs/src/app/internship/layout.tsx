@@ -38,7 +38,8 @@ export default function InternshipLayout({ children }: { children: React.ReactNo
     },
     url: `${SITE_URL}/internship`,
     datePosted: "2026-04-01",
-    validThrough: "2026-12-31",
+    // No validThrough: the programme takes applications all year. A fixed end date
+    // ("2026-12-31" until 2026-12-27) would have dropped this page from Google Jobs on 1 Jan.
     employmentType: "INTERN",
     hiringOrganization: {
       "@type": "Organization",

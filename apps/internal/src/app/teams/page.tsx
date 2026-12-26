@@ -9,6 +9,7 @@ import { apiFetch, API_BASE } from "@/lib/api";
 import { useEmployees } from "@/lib/hooks/use-employees";
 import { usePageTitle } from "@/lib/hooks/use-page-title";
 import { toTitleCase } from "@dashmani/shared";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 const TYPES: Record<string, { label: string; color: string; icon: any }> = {
   DEPARTMENT: { label: "Department", color: "var(--hx-E9BD62)", icon: Building2 },
@@ -59,7 +60,8 @@ function Modal({ title, sub, onClose, children }: { title: string; sub?: React.R
 
 export default function TeamsPage() {
   usePageTitle("Teams");
-  const { data: teamsData, mutate, isLoading } = useSWR("/teams", (url) => apiFetch<any>(url), { refreshInterval: 30000 });
+  // No timer: every edit on this page calls mutate(), and SWR refetches when the tab regains focus.
+  const { data: teamsData, error: teamsError, mutate, isLoading } = useSWR("/teams", (url) => apiFetch<any>(url));
   // limit:500 — the "Add Member" dropdown must list ALL employees. Without it the
   // API caps at 50 (sorted by name), silently hiding everyone past ~rank 50.
   const { data: employeesData } = useEmployees({ limit: 500 });
@@ -403,6 +405,8 @@ export default function TeamsPage() {
         <div className="flex flex-col gap-1.5 mt-4">
           {isLoading ? (
             Array.from({ length: 5 }, (_, i) => <div key={i} className="h-[56px] rounded-[8px] bg-ds-hover motion-safe:animate-pulse" aria-hidden="true" />)
+          ) : teamsError && !teamsData ? (
+            <LoadFailed what="Teams" onRetry={() => mutate()} />
           ) : teams.length === 0 ? (
             <p className="py-8 text-center text-[12.5px] text-ds-t3">No teams created yet. Click &ldquo;Create Team&rdquo; to get started.</p>
           ) : (

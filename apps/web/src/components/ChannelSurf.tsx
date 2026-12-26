@@ -227,6 +227,10 @@ export default function ChannelSurf() {
     const t0 = performance.now();
     const still = reducedMotion();
     const tick = () => {
+      // Nothing to draw in a background tab: skip the state updates (each one re-renders the
+      // whole page) until the visitor is back. The view counter is time-based, so it is right
+      // again on the first visible tick.
+      if (document.hidden) return;
       if (!still) {
         const max = tileCount();
         const next = new Set<number>();

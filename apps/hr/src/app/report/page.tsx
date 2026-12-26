@@ -9,7 +9,10 @@ import {
   BarChart3, Send, Loader2, ChevronDown, Hash, Eye, Heart, Share2,
   Clock, Zap, CheckCircle2, XCircle, X, Play,
 } from "lucide-react";
-import { canonicalKey, instagramEmbedUrl } from "@dashmani/shared";
+// By module path, not the "@dashmani/shared" barrel (it drags every zod validator into this route).
+import { canonicalKey } from "@dashmani/shared/src/utils/canonical-url";
+import { instagramEmbedUrl } from "@dashmani/shared/src/utils/instagram";
+import { datetimeLocalValue } from "@dashmani/shared/src/utils/date";
 import { InstagramEmbed } from "@dashmani/ui";
 import { apiFetch, ApiError } from "@/lib/api";
 import { useAssignedAccounts } from "@/lib/hooks/use-accounts";
@@ -405,7 +408,7 @@ const LinkRow = memo(function LinkRow({ link, i, accounts, rowErr, canRemove, ac
 
 export default function ReportPage() {
   const router = useRouter();
-  const { data: accountsData } = useAssignedAccounts();
+  const { data: accountsData, error: accountsError, mutate: retryAccounts, isValidating: accountsValidating } = useAssignedAccounts();
   const { data: todayData, mutate: mutateToday, error: todayError } = useTodayReport();
   const { data: myInsightsData, isLoading: myInsightsLoading } = useMyLinkInsights(30);
 
@@ -532,7 +535,7 @@ export default function ReportPage() {
       views: l.views?.toString() || "",
       mediaUrl: l.mediaUrl || "",
       isScheduled: l.isScheduled || false,
-      scheduledFor: l.scheduledFor ? new Date(l.scheduledFor).toISOString().slice(0, 16) : "",
+      scheduledFor: datetimeLocalValue(l.scheduledFor),
       matchStatus: "manual" as const,
     });
     const keyOf = (url: string) => canonicalKey(url) || url.trim().toLowerCase();
@@ -1296,6 +1299,23 @@ export default function ReportPage() {
             </div>
           )}
         </div>
+
+        {/* Without the account list every Account select is empty and the report can't be
+            saved; say why and offer a retry instead of leaving a form that silently refuses. */}
+        {accountsData === undefined && accountsError && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3" role="alert">
+            <AlertTriangle className="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-[#1A1A1A]">Couldn&apos;t load your accounts</p>
+              <p className="text-xs text-[#7A7A7A] mt-1">
+                The Account list below is empty until this loads, so links can&apos;t be saved yet. Anything you have typed stays on this page.
+              </p>
+              <button type="button" onClick={() => retryAccounts()} disabled={accountsValidating} className="mt-2 inline-flex items-center h-9 text-xs font-semibold text-[#1A1A1A] underline disabled:opacity-60">
+                {accountsValidating ? "Retrying…" : "Retry now"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* ── Post Links section header ─────────────────────────────────── */}
         <div id="post-links-form" className="flex items-center gap-2">

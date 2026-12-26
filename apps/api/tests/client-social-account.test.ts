@@ -191,6 +191,52 @@ describe("Client social account detail", () => {
     expect(b.body.data.links.items.map((l: any) => l.url)).toEqual(["https://instagram.com/p/globex-reel"]);
   });
 
+  it("on a shared account, shows each client only their own Meta posts (reach, saves, views)", async () => {
+    await prisma.projectAccount.create({ data: { projectId: projectB.id, accountId: accountA.id } });
+    const conn = await prisma.metaConnection.create({ data: { metaUserId: `u${Date.now()}`, connectedById: staffId } });
+    const asset = await prisma.metaAsset.create({
+      data: { connectionId: conn.id, kind: "INSTAGRAM_ACCOUNT", metaId: `ig${Date.now()}`, name: "Acme Official", username: "acme.official", selected: true, socialAccountId: accountA.id },
+    });
+    const card = await prisma.campaignRateCard.create({
+      data: { targetType: "social_account", targetId: accountA.id, platform: "instagram", format: "reel", pricePaise: 100_000, active: true },
+    });
+    for (const [clientId, name, permalink] of [
+      [clientA.id, "Acme Drop", "https://instagram.com/p/acme-reel"],
+      [clientB.id, "Globex Drop", "https://instagram.com/p/globex-reel"],
+    ] as const) {
+      const booking = await prisma.campaignBooking.create({ data: { clientId, name, brand: name, status: "live", format: "reel", totalPaise: 100_000 } });
+      await prisma.campaignBookingItem.create({
+        data: { bookingId: booking.id, rateCardId: card.id, targetType: "social_account", targetId: accountA.id, platform: "instagram", format: "reel", accountName: "Acme Official", pricePaise: 100_000, permalink },
+      });
+    }
+    let n = 0;
+    for (const permalink of ["https://instagram.com/p/acme-reel", "https://instagram.com/p/globex-reel", "https://instagram.com/p/network-post"]) {
+      await prisma.metaPost.create({
+        data: { assetId: asset.id, metaPostId: `mp${Date.now()}-${++n}`, matchId: `M${n}`, permalink, reach: 1000 * n, saves: n, views: 5000 * n, metricsStatus: "ok", postedAt: new Date() },
+      });
+    }
+
+    const a = await request(app).get(`/v1/client/social-accounts/${accountA.id}`).set("Authorization", `Bearer ${tokenA}`);
+    expect(a.status).toBe(200);
+    expect(JSON.stringify(a.body.data)).toContain("acme-reel");
+    expect(JSON.stringify(a.body.data)).not.toContain("globex-reel");
+    expect(JSON.stringify(a.body.data)).not.toContain("network-post");
+
+    const b = await request(app).get(`/v1/client/social-accounts/${accountA.id}`).set("Authorization", `Bearer ${tokenB}`);
+    expect(JSON.stringify(b.body.data)).toContain("globex-reel");
+    expect(JSON.stringify(b.body.data)).not.toContain("acme-reel");
+  });
+
+  it("on an account only this client holds, shows every Meta post", async () => {
+    const conn = await prisma.metaConnection.create({ data: { metaUserId: `u${Date.now()}`, connectedById: staffId } });
+    const asset = await prisma.metaAsset.create({
+      data: { connectionId: conn.id, kind: "INSTAGRAM_ACCOUNT", metaId: `ig${Date.now()}`, name: "Acme Official", username: "acme.official", selected: true, socialAccountId: accountA.id },
+    });
+    await prisma.metaPost.create({ data: { assetId: asset.id, metaPostId: `solo${Date.now()}`, matchId: "S1", permalink: "https://instagram.com/p/solo-post", reach: 10, postedAt: new Date() } });
+    const res = await request(app).get(`/v1/client/social-accounts/${accountA.id}`).set("Authorization", `Bearer ${tokenA}`);
+    expect(JSON.stringify(res.body.data)).toContain("solo-post");
+  });
+
   it("on an account only this client holds, shows every published link", async () => {
     const report = await prisma.dailyReport.create({ data: { employeeId: staffId, date: istMidnight(todayIST()) } });
     for (const url of ["https://instagram.com/p/one", "https://instagram.com/p/two"]) {

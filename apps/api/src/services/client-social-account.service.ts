@@ -13,8 +13,11 @@ import { thumbnailIfFresh } from "./top-posts.service";
  * Scoping inside the payload:
  *   - content posts and campaign posts are filtered to THIS client as well, so a network page
  *     linked to two clients' projects never shows one client the other's briefs or bookings;
- *   - profile, follower history, channel metrics and published posts describe the page itself
- *     (public-facing numbers about the profile the client is linked to);
+ *   - profile, follower history and channel metrics describe the page itself (public-facing
+ *     numbers about the profile the client is linked to);
+ *   - "Recent posts" (Meta posts, with reach / saves / views) follow the same rule as the
+ *     published links below: all of them on a page only this client holds, only this client's
+ *     own campaign posts on a shared one;
  *   - "Published posts" (daily-report links) carry no client tag of their own. When the page is
  *     linked ONLY to this client's projects they are all shown; when another client's project
  *     also holds the page, only links that are this client's campaign deliverables (permalink
@@ -194,48 +197,59 @@ export async function getClientSocialAccountDetail(clientId: string, accountId: 
     ]);
 
   const assetIds = assets.map((a) => a.id);
-  const metaPosts = assetIds.length
-    ? await prisma.metaPost.findMany({
-        where: { assetId: { in: assetIds } },
-        select: {
-          id: true, assetId: true, permalink: true, caption: true, mediaType: true, mediaProductType: true,
-          postedAt: true, thumbnailUrl: true, views: true, likes: true, comments: true, shares: true,
-          saves: true, reach: true, metricsStatus: true, metricsFetchedAt: true,
-        },
-        orderBy: { postedAt: { sort: "desc", nulls: "last" } },
-        take: POSTS_LIMIT,
-      })
-    : [];
 
-  // Campaign items can also point at the connected Meta asset of this account.
-  const assetCampaignItems = assetIds.length
-    ? await prisma.campaignBookingItem.findMany({
-        where: { booking: { clientId }, targetType: "meta_asset", targetId: { in: assetIds } },
-        select: {
-          id: true, status: true, format: true, permalink: true, postedAt: true, pricePaise: true,
-          booking: { select: { id: true, name: true, brand: true, status: true, launchFrom: true, launchTo: true } },
-        },
-        orderBy: { createdAt: "desc" },
-        take: CONTENT_LIMIT,
-      })
-    : [];
+  // On a page another client's project also holds, "this client's posts" are the permalinks
+  // of their own campaign deliverables. Read first: both the Meta post list and the
+  // published links below are narrowed to it.
+  const ownPermalinks = sharedWithOtherClient
+    ? (
+        await prisma.campaignBookingItem.findMany({
+          where: {
+            booking: { clientId },
+            permalink: { not: null },
+            OR: [
+              { targetType: "social_account", targetId: accountId },
+              ...(assetIds.length ? [{ targetType: "meta_asset", targetId: { in: assetIds } }] : []),
+            ],
+          },
+          select: { permalink: true },
+        })
+      ).map((i) => i.permalink!)
+    : null;
+
+  const [metaPosts, assetCampaignItems] = await Promise.all([
+    // ⚠️ These rows carry private insights (reach, saves, views). On a shared page they are
+    // narrowed like the published links, or one client would read the other's post numbers.
+    assetIds.length && (!ownPermalinks || ownPermalinks.length)
+      ? prisma.metaPost.findMany({
+          where: { assetId: { in: assetIds }, ...(ownPermalinks ? { permalink: { in: ownPermalinks } } : {}) },
+          select: {
+            id: true, assetId: true, permalink: true, caption: true, mediaType: true, mediaProductType: true,
+            postedAt: true, thumbnailUrl: true, views: true, likes: true, comments: true, shares: true,
+            saves: true, reach: true, metricsStatus: true, metricsFetchedAt: true,
+          },
+          orderBy: { postedAt: { sort: "desc", nulls: "last" } },
+          take: POSTS_LIMIT,
+        })
+      : Promise.resolve([]),
+    // Campaign items can also point at the connected Meta asset of this account.
+    assetIds.length
+      ? prisma.campaignBookingItem.findMany({
+          where: { booking: { clientId }, targetType: "meta_asset", targetId: { in: assetIds } },
+          select: {
+            id: true, status: true, format: true, permalink: true, postedAt: true, pricePaise: true,
+            booking: { select: { id: true, name: true, brand: true, status: true, launchFrom: true, launchTo: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          take: CONTENT_LIMIT,
+        })
+      : Promise.resolve([]),
+  ]);
 
   // Report links have no client of their own — see the header note on shared pages.
-  let linkWhere: Prisma.ReportLinkWhereInput = { accountId, url: { not: null } };
-  if (sharedWithOtherClient) {
-    const ownPermalinks = await prisma.campaignBookingItem.findMany({
-      where: {
-        booking: { clientId },
-        permalink: { not: null },
-        OR: [
-          { targetType: "social_account", targetId: accountId },
-          ...(assetIds.length ? [{ targetType: "meta_asset", targetId: { in: assetIds } }] : []),
-        ],
-      },
-      select: { permalink: true },
-    });
-    linkWhere = { accountId, url: { in: ownPermalinks.map((i) => i.permalink!) } };
-  }
+  const linkWhere: Prisma.ReportLinkWhereInput = ownPermalinks
+    ? { accountId, url: { in: ownPermalinks } }
+    : { accountId, url: { not: null } };
   const [reportLinks, totalReportLinks] = await Promise.all([
     prisma.reportLink.findMany({
       where: linkWhere,

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { useContentAnalytics } from "@/lib/hooks/use-analytics";
 import { formatStatus } from "@dashmani/shared";
+import { LoadFailed } from "@/components/ds/load-failed";
 
 const pct = (n: number, d: number) => `${d > 0 ? Math.min(100, Math.round((n / d) * 100)) : 0}%`;
 
@@ -63,7 +64,7 @@ function Card({ title, children, className = "" }: { title: string; children: Re
 }
 
 export default function ContentAnalyticsPage() {
-  const { data, isLoading } = useContentAnalytics();
+  const { data, error, isLoading, mutate } = useContentAnalytics();
   const content = (data as any)?.data;
 
   if (isLoading) {
@@ -77,6 +78,15 @@ export default function ContentAnalyticsPage() {
           {[0, 1, 2, 3].map((i) => <div key={i} className="h-[128px] rounded-[16px] bg-ds-card border border-ds-line motion-safe:animate-pulse" />)}
         </div>
         <div className="mt-4 h-64 rounded-[16px] bg-ds-card border border-ds-line motion-safe:animate-pulse" />
+      </div>
+    );
+  }
+
+  if (error && !data) {
+    return (
+      <div className="pb-8">
+        <Header />
+        <LoadFailed what="Content analytics" onRetry={() => mutate()} />
       </div>
     );
   }

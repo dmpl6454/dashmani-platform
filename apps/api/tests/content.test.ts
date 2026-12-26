@@ -469,6 +469,60 @@ describe("Content API", () => {
       expect(res.body.data.status).toBe("REJECTED");
     });
 
+    it("client Revise sends the post back to the team with the note", async () => {
+      const createRes = await request(app)
+        .post("/v1/content")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ title: "Revise This", projectId, accountId, scheduledAt: SCHED });
+      await request(app)
+        .put(`/v1/content/${createRes.body.data.id}/status`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ status: "PENDING_APPROVAL" });
+
+      const res = await request(app)
+        .put(`/v1/client/content/${createRes.body.data.id}/respond`)
+        .set("Authorization", `Bearer ${clientToken}`)
+        .send({ status: "REVISION_REQUESTED", clientNote: "Please change the opening line." });
+
+      expect(res.status).toBe(200);
+      // Not REJECTED: a request for changes goes back to the team as a draft.
+      expect(res.body.data.status).toBe("DRAFT");
+      const notice = await prisma.notification.findFirst({ where: { userId: createRes.body.data.createdBy.id, title: "Client asked for changes" } });
+      expect(notice?.message).toContain("Revise This");
+      expect(notice?.message).toContain("Please change the opening line.");
+    });
+
+    it("a client rejection carries its note to the author too", async () => {
+      const createRes = await request(app)
+        .post("/v1/content")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ title: "No Thanks", projectId, accountId, scheduledAt: SCHED });
+      await request(app)
+        .put(`/v1/content/${createRes.body.data.id}/status`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ status: "PENDING_APPROVAL" });
+      const res = await request(app)
+        .put(`/v1/client/content/${createRes.body.data.id}/respond`)
+        .set("Authorization", `Bearer ${clientToken}`)
+        .send({ status: "REJECTED", clientNote: "Off brand for us." });
+      expect(res.body.data.status).toBe("REJECTED");
+      const notice = await prisma.notification.findFirst({ where: { title: "Client rejected a post" } });
+      expect(notice?.message).toContain("Off brand for us.");
+    });
+
+    it("the calendar files a post under its IST day, not the UTC one", async () => {
+      // 30 April 20:00 UTC is 1 May 01:30 in India.
+      await request(app)
+        .post("/v1/content")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ title: "Late Night Post", projectId, accountId, scheduledAt: "2026-04-30T20:00:00.000Z" });
+
+      const may = await request(app).get("/v1/client/content/calendar?year=2026&month=5").set("Authorization", `Bearer ${clientToken}`);
+      expect(may.body.data.days["2026-05-01"]?.length).toBe(1);
+      const april = await request(app).get("/v1/client/content/calendar?year=2026&month=4").set("Authorization", `Bearer ${clientToken}`);
+      expect(april.body.data.days["2026-04-30"]).toBeUndefined();
+    });
+
     it("client cannot approve content not in PENDING_APPROVAL", async () => {
       const createRes = await request(app)
         .post("/v1/content")

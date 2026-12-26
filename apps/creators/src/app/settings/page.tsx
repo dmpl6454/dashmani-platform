@@ -476,10 +476,14 @@ function WhatsappCard({ me, onChanged }: { me: CreatorMe; onChanged: () => void 
 
   useEffect(() => {
     if (!link || wa.connected) return;
-    const t = setInterval(onChanged, 4000);
+    // Only while the tab is on screen: a tab left open in the background asked every 4 s for
+    // 30 minutes (450 requests). Coming back to the tab checks at once.
+    const t = setInterval(() => { if (document.visibilityState === "visible") onChanged(); }, 4000);
+    const back = () => { if (document.visibilityState === "visible") onChanged(); };
+    document.addEventListener("visibilitychange", back);
     // The code lasts 30 minutes; stop asking after that.
     const stop = setTimeout(() => setLink(null), Math.max(0, new Date(link.expiresAt).getTime() - Date.now()));
-    return () => { clearInterval(t); clearTimeout(stop); };
+    return () => { clearInterval(t); clearTimeout(stop); document.removeEventListener("visibilitychange", back); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [link, wa.connected]);
 

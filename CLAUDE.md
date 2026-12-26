@@ -1069,6 +1069,15 @@ The open decisions from the two-sided review, as the owner answered them:
 - The sales portal's booking list and the account picker on a phone (G64) were done right after — see the next section and "First screen on a phone (G64)".
 - Tests: creator-marketplace "staff see what needs doing (batch 5)" (4) + bell.test `campaign_alert` (1); 4 of 5 fail on the old code.
 
+## Sales portal: lists past 500, one request per search, honest client tiles (2026-12-27 review, `review/sales-portal-2026-12`, no DDL)
+
+- **Orders and quotes were cut at 500 rows with nothing on screen** (`take: 500`; prod had 541 orders, so the oldest 41 were missing from the list). The cap is `SALES_DOC_LIST_MAX` (2000) in `documents.service.ts`, and both pages print "Showing the newest 2,000…" when a list reaches it. ⚠️ If either list nears 2,000, add paging; do not just raise the number (each order row carries its items and invoices). Test: `sales.test.ts` "lists every order and quote once there are more than 500" (red-green checked).
+- **Search boxes** on Clients, Quotes and Orders feed the SWR key through `useDebounced` (`apps/sales/src/lib/use-debounced.ts`, 300 ms): typing "acme" is 1 request, was 4. They have `aria-label`s.
+- **Client page tiles** (Invoiced / Collected / Outstanding / Overdue) show "—" until the statement loads and an alert with Try again if it fails. They read ₹0 in both cases, which looks like a client who owes nothing.
+- **Quote / order editor:** a failed client list shows `LoadError` with retry (it stayed on "Loading clients…").
+- **Status buttons** on the order and quote pages (Confirm, Start, Mark delivered, Close, Mark sent, Mark accepted, Reopen) are disabled while one is in flight; a double click sent the POST twice.
+- Not changed: the Clients list's Outstanding column sums both companies while the client page shows the company picked at the top. Which one the list should show is the owner's call.
+
 ## Sales portal: review clock on campaign bookings (2026-11-12, no DDL)
 
 `GET /sales/bookings?stage=review` lists campaigns waiting on US (`paid_pending_review`) first, oldest submission first (`reviewOrder` in sales/bookings.service), then the ones waiting on the client (`changes_requested`). The list shows "Waiting N h / N d" under the status of every `paid_pending_review` row, amber from 24 h (we promise one working day); the time is read after mount and ticks once a minute. The dashboard's bookings banner adds "· oldest waiting N h" from `bookings.review.oldestWaitingSince`. Test: sales-bookings "lists the review stage …" (fails on the old code).

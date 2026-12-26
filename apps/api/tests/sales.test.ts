@@ -118,6 +118,21 @@ describe("sales API", () => {
 
   beforeEach(seedWorld);
 
+  it("lists every order and quote once there are more than 500 (the old silent cap)", async () => {
+    const n = 510;
+    await prisma.salesOrder.createMany({
+      data: Array.from({ length: n }, (_, i) => ({ number: `SO/T/${String(i).padStart(4, "0")}`, clientId: clientMh, title: `Bulk order ${i}`, createdById: salesUserId })),
+    });
+    await prisma.salesQuote.createMany({
+      data: Array.from({ length: n }, (_, i) => ({ number: `Q/T/${String(i).padStart(4, "0")}`, clientId: clientMh, title: `Bulk quote ${i}`, createdById: salesUserId })),
+    });
+    const orders = await request(app).get("/v1/sales/orders").set(auth(salesToken));
+    expect(orders.status).toBe(200);
+    expect(orders.body.data.length).toBe(n);
+    const quotes = await request(app).get("/v1/sales/quotes").set(auth(salesToken));
+    expect(quotes.body.data.length).toBe(n);
+  });
+
   it("gates every route on the sales permission", async () => {
     expect((await request(app).get("/v1/sales/dashboard")).status).toBe(401);
     expect((await request(app).get("/v1/sales/dashboard").set(auth(employeeToken))).status).toBe(403);

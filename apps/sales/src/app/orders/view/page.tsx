@@ -46,12 +46,16 @@ function OrderView() {
   const { data: events, mutate: mutateEvents } = useEvents("order", id);
   const [confirm, setConfirm] = useState<null | "cancel" | "invoice">(null);
   const [toast, setToast] = useState<{ message: string; tone: "ok" | "err" } | null>(null);
+  // One status change at a time: a second click used to send the same POST again.
+  const [acting, setActing] = useState(false);
   if (!id) return <Empty title="No order selected." action={<Link href="/orders" className="btn">Back to orders</Link>} />;
   if (error) return <LoadError error={error} retry={() => mutate()} />;
   if (isLoading || !o) return <Loading />;
   const refresh = () => Promise.all([mutate(), mutateEvents()]);
   async function act(path: string, ok: string) {
-    try { await apiFetch(`/sales/orders/${id}/${path}`, { method: "POST" }); await refresh(); setToast({ message: ok, tone: "ok" }); } catch (err) { setToast({ message: errorSentence(err), tone: "err" }); }
+    if (acting) return;
+    setActing(true);
+    try { await apiFetch(`/sales/orders/${id}/${path}`, { method: "POST" }); await refresh(); setToast({ message: ok, tone: "ok" }); } catch (err) { setToast({ message: errorSentence(err), tone: "err" }); } finally { setActing(false); }
   }
   async function invoice() {
     // The draft opens on the billing portal (invoices live there since 2026-11-07), already signed in.
@@ -62,10 +66,10 @@ function OrderView() {
     <>
       <PageHead kicker={<><Link href="/orders" className="hover:text-white">Orders</Link> · {companyName(o.companyKey)} · <span className="font-mono">{o.number}</span></> as unknown as string} title={<>{o.title} <StatusPill status={o.status} /></>}>
         {(o.status === "draft" || o.status === "confirmed") && <Link href={`/orders/edit?id=${o.id}`} className="btn btn-light">Edit</Link>}
-        {o.status === "draft" && <button type="button" className="btn" onClick={() => act("confirm", "Order confirmed.")}>Confirm</button>}
-        {o.status === "confirmed" && <button type="button" className="btn btn-ghost" onClick={() => act("start", "Marked in progress.")}>Start</button>}
-        {(o.status === "confirmed" || o.status === "in_progress") && <button type="button" className="btn btn-ghost" onClick={() => act("deliver", "Marked delivered.")}>Mark delivered</button>}
-        {o.status === "delivered" && <button type="button" className="btn btn-ghost" onClick={() => act("close", "Order closed.")}>Close</button>}
+        {o.status === "draft" && <button type="button" className="btn" disabled={acting} onClick={() => act("confirm", "Order confirmed.")}>Confirm</button>}
+        {o.status === "confirmed" && <button type="button" className="btn btn-ghost" disabled={acting} onClick={() => act("start", "Marked in progress.")}>Start</button>}
+        {(o.status === "confirmed" || o.status === "in_progress") && <button type="button" className="btn btn-ghost" disabled={acting} onClick={() => act("deliver", "Marked delivered.")}>Mark delivered</button>}
+        {o.status === "delivered" && <button type="button" className="btn btn-ghost" disabled={acting} onClick={() => act("close", "Order closed.")}>Close</button>}
         {!locked && o.status !== "draft" && <button type="button" className="btn" onClick={() => setConfirm("invoice")}>Create invoice</button>}
         {!locked && o.status !== "delivered" && <button type="button" className="btn btn-danger" onClick={() => setConfirm("cancel")}>Cancel order</button>}
       </PageHead>

@@ -2,17 +2,18 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useClients } from "@/lib/hooks";
+import { useDebounced } from "@/lib/use-debounced";
 import { Empty, LoadError, Loading, Money, PageHead } from "@/components/sales-ui";
 
 export default function ClientsPage() {
   const [q, setQ] = useState("");
-  const { data, error, isLoading, mutate } = useClients(q.trim() || undefined);
+  const { data, error, isLoading, mutate } = useClients(useDebounced(q.trim()) || undefined);
   return (
     <>
       <PageHead kicker={data ? `${data.length} clients` : "Clients"} title="Clients">
         <Link href="/clients/new" className="btn">Add client</Link>
       </PageHead>
-      <div className="card p-3 mb-4"><input className="input" placeholder="Search company, contact, email or legal name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+      <div className="card p-3 mb-4"><input className="input" placeholder="Search company, contact, email or legal name" aria-label="Search company, contact, email or legal name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
       {error ? <LoadError error={error} retry={() => mutate()} /> : isLoading && !data ? <Loading /> : !data?.length ? <Empty title={q.trim() ? "No clients match." : "No clients yet."} action={<Link href="/clients/new" className="btn">Add client</Link>} /> : (
         <div className="card overflow-x-auto">
           <table className="w-full text-sm">

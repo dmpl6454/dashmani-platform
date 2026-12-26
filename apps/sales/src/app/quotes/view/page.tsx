@@ -18,18 +18,24 @@ function QuoteView() {
   const { data: events, mutate: mutateEvents } = useEvents("quote", id);
   const [confirm, setConfirm] = useState<null | "delete" | "convert" | "decline">(null);
   const [toast, setToast] = useState<{ message: string; tone: "ok" | "err" } | null>(null);
+  // One status change at a time: a second click used to send the same POST again.
+  const [acting, setActing] = useState(false);
   if (!id) return <Empty title="No quote selected." action={<Link href="/quotes" className="btn">Back to quotes</Link>} />;
   if (error) return <LoadError error={error} retry={() => mutate()} />;
   if (isLoading || !q) return <Loading />;
   const status = q.expired ? "expired" : q.status;
 
   async function act(path: string, ok: string) {
+    if (acting) return;
+    setActing(true);
     try {
       await apiFetch(`/sales/quotes/${id}/${path}`, { method: "POST" });
       await Promise.all([mutate(), mutateEvents()]);
       setToast({ message: ok, tone: "ok" });
     } catch (err) {
       setToast({ message: errorSentence(err), tone: "err" });
+    } finally {
+      setActing(false);
     }
   }
   async function convert() {
@@ -53,11 +59,11 @@ function QuoteView() {
     <>
       <PageHead kicker={<><Link href="/quotes" className="hover:text-white">Quotes</Link> · {companyName(q.companyKey)} · <span className="font-mono">{q.number}</span></> as unknown as string} title={<>{q.title} <StatusPill status={status} /></>}>
         {(status === "draft" || status === "sent") && <Link href={`/quotes/edit?id=${q.id}`} className="btn btn-light">Edit</Link>}
-        {status === "draft" && <button type="button" className="btn" onClick={() => act("send", "Marked as sent.")}>Mark sent</button>}
-        {(status === "draft" || status === "sent") && <button type="button" className="btn" onClick={() => act("accept", "Marked as accepted.")}>Mark accepted</button>}
+        {status === "draft" && <button type="button" className="btn" disabled={acting} onClick={() => act("send", "Marked as sent.")}>Mark sent</button>}
+        {(status === "draft" || status === "sent") && <button type="button" className="btn" disabled={acting} onClick={() => act("accept", "Marked as accepted.")}>Mark accepted</button>}
         {(status === "draft" || status === "sent" || status === "accepted") && <button type="button" className="btn btn-light" onClick={() => setConfirm("convert")}>Convert to order</button>}
         {(status === "draft" || status === "sent") && <button type="button" className="btn btn-danger" onClick={() => setConfirm("decline")}>Declined</button>}
-        {(status === "declined" || status === "expired") && <button type="button" className="btn btn-ghost" onClick={() => act("reopen", "Back to draft.")}>Reopen</button>}
+        {(status === "declined" || status === "expired") && <button type="button" className="btn btn-ghost" disabled={acting} onClick={() => act("reopen", "Back to draft.")}>Reopen</button>}
         {status === "converted" && q.convertedOrderId && <Link href={`/orders/view?id=${q.convertedOrderId}`} className="btn">Open order</Link>}
         {status === "draft" && <button type="button" className="btn btn-ghost" onClick={() => setConfirm("delete")}>Delete</button>}
       </PageHead>

@@ -2,6 +2,7 @@
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useDebounced } from "@/lib/use-debounced";
 import { useInvoices } from "@/lib/hooks";
 import { fmtDate } from "@/lib/format";
 import { Empty, LoadError, Loading, Money, PageHead, StatusPill } from "@/components/sales-ui";
@@ -23,7 +24,8 @@ function InvoicesList() {
     if (wanted && TABS.includes(wanted)) setStatus(wanted);
   }, [wanted]);
   const [q, setQ] = useState("");
-  const { data, error, isLoading, mutate } = useInvoices({ status: status === "all" ? undefined : status, q: q.trim() || undefined, importId });
+  const term = useDebounced(q.trim());
+  const { data, error, isLoading, mutate } = useInvoices({ status: status === "all" ? undefined : status, q: term || undefined, importId });
   const total = (data ?? []).reduce((s, i) => s + i.balancePaise, 0);
   return (
     <>

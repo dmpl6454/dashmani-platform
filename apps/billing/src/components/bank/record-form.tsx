@@ -32,7 +32,7 @@ export function RecordForm({ line, fill, ack, onDone }: { line: BankLineView; fi
   const [alloc, setAlloc] = useState<Alloc>({});
   const [notes, setNotes] = useState("");
   const [asking, setAsking] = useState<null | "confirm" | "advance">(null);
-  const { data: invoices } = useInvoices({ status: "outstanding", clientId: clientId || undefined, company });
+  const { data: invoices } = useInvoices(clientId ? { status: "outstanding", clientId, company } : null);
   const open = useMemo(() => (clientId ? (invoices ?? []).filter((i) => i.clientId === clientId && i.balancePaise > 0) : []), [invoices, clientId]);
 
   // "Use this" on a suggestion fills the whole form.

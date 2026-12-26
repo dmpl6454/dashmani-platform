@@ -3,8 +3,9 @@ import Link from "next/link";
 import { LegalPage } from "@/components/site-shell";
 
 // The creator agreement. Plain English on purpose; it describes what the portal actually does.
-// 27 December 2026 (written 17 December): section 6 — brands see a typical-views figure (worked out from how your recent
-// posts perform, including figures only you see in your insights) and the numbers of their booked posts.
+// 27 December 2026 (written 17 December): section 6 — brands see a typical-views figure and the page's 28-day views and
+// engagement rate (worked out from how the page and its recent posts perform, including figures only the creator sees
+// in their insights) and the numbers of their booked posts.
 
 /** Bump whenever the terms' wording changes (and the API's CREATOR_TERMS_VERSION with it). */
 const UPDATED = "27 December 2026";
@@ -60,9 +61,10 @@ export default function TermsPage() {
       <h2>6. Your content stays yours</h2>
       <p>
         Your pages, your audience and your own content remain yours. You give us permission to show your page&apos;s name, picture and
-        public statistics to brands considering a booking, together with a typical-views figure we work out from how your recent posts
-        perform (including figures only you can see in your insights), and to show a brand the numbers of the posts it booked on your
-        page. The brand owns the promotional material it supplies; publishing it on your
+        public statistics to brands considering a booking, together with figures we work out from how your page and its recent posts
+        perform — its views and engagement rate over the last 28 days, and a typical-views figure (for a page you connected through
+        Facebook, these include figures only you can see in your insights) — and to show a brand the numbers of the posts it booked
+        on your page. The brand owns the promotional material it supplies; publishing it on your
         page does not transfer ownership of your page or your other content to anyone.
       </p>
 

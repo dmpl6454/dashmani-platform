@@ -26,7 +26,7 @@ export default function PrivacyPage() {
         <li>Your name, email address, country and (if you give it) phone number.</li>
         <li>Your password, stored only as a one-way hash — we can&apos;t read it. If you sign in with Google, we receive your name and verified email from Google, nothing else.</li>
         <li>When you accepted the creator terms and confirmed you are 18 or older, and your account&apos;s review status and any note our team wrote about it.</li>
-        <li>To pay you: your GSTIN or PAN and the name on it, and the bank account or UPI id you give us. These are <strong>stored encrypted</strong> and used only to pay you; only our team that makes payments, and our accountants for our tax filings, can see the full numbers.</li>
+        <li>To pay you: your GSTIN or PAN and the name on it, and the bank account or UPI id you give us. These are <strong>stored encrypted</strong> and used only to pay you. Only our team that makes payments can see them in full; our accountants also see your GSTIN or PAN (and the name on it) for our tax filings.</li>
         <li>A record of each payment we make to you: the posts it covers, the amounts, GST and TDS, the GSTIN or PAN it was paid against, and where we sent the money.</li>
       </ul>
       <h3>From Facebook and Instagram (Meta)</h3>
@@ -58,7 +58,7 @@ export default function PrivacyPage() {
       <ul>
         <li>To run your account: signing in, confirming your email, password resets and messages about your account.</li>
         <li>To review your profile: checking that the pages are yours, active, and that we can publish to them, and how their recent posts perform.</li>
-        <li>To offer your pages to brands: showing a page&apos;s name, picture, public statistics and a typical-views figure (worked out from how your recent posts perform) to brands considering a booking.</li>
+        <li>To offer your pages to brands: showing a page&apos;s name, picture, public statistics, its views and engagement rate over the last 28 days, and a typical-views figure (worked out from how your recent posts perform) to brands considering a booking.</li>
         <li>To publish the campaigns you accept, report how they performed, and pay you.</li>
         <li>To prevent fraud and keep the service secure, and to meet legal obligations such as tax and accounting records.</li>
       </ul>
@@ -67,10 +67,11 @@ export default function PrivacyPage() {
       <h2>Who sees it</h2>
       <p>
         Our team, to review and support your account. Brands see only what is needed to choose a booking (page name, picture, public
-        statistics, a typical-views figure for your page, and the booking price our team agrees with them) — never your asking price.
-        We read how your posts perform, including figures only you can see in your insights (for example views), and show brands a
-        typical-views figure for your page and the numbers of the posts they book. Your bank or UPI details are seen only by our team
-        that makes payments. We use service providers to host the service and send email, under agreements that let them use the data
+        statistics, your page&apos;s views and engagement rate over the last 28 days, a typical-views figure for your page, and the booking
+        price our team agrees with them) — never your asking price. We read how your page and posts perform, including figures only you
+        can see in your insights (for example views), and show brands those 28-day figures, a typical-views figure for your page and the
+        numbers of the posts they book. Your bank or UPI details are seen only by our team that makes payments. Our accountants see
+        your GSTIN or PAN and the payments we made to you, for our tax filings. We use service providers to host the service and send email, under agreements that let them use the data
         only for us. We share data with authorities only when the law requires it.
       </p>
 
@@ -87,14 +88,16 @@ export default function PrivacyPage() {
           app on Facebook), or your account is closed. A page that was added to a campaign keeps its details (name, picture, follower and
           post counts, last 28-day figures and your prices) with that campaign&apos;s record, and so does the Facebook account it came
           through (your Facebook user ID and name, never a token). Its typical views are still deleted, but a booking keeps the views
-          figure the brand was shown when it booked. A data-deletion request through Meta deletes all of this at once for the pages you
-          connected through Facebook.
+          figure the brand was shown when it booked. A data-deletion request through Meta deletes at once the details, insights and
+          typical views of the pages you connected through Facebook, and the views figures kept with bookings; a campaign&apos;s record
+          keeps the page&apos;s name and handle as the brand booked it, and our price list keeps the last price set for the page.
         </li>
         <li>
           <strong>When you close your account</strong>, we keep a basic record of it — your name, email address, country and the history of
           our reviews — so nobody can reuse your email address to sign up as you. We also keep any GSTIN or PAN you gave us. Email{" "}
           <a href="mailto:creators@digitalsukoon.com">creators@digitalsukoon.com</a> to have that record erased. If we still owe you for a
-          post, we also keep the bank or UPI details you gave us until it is settled, then delete them. The record of each payment,
+          post, or a post you accepted may still go live, we also keep the bank or UPI details you gave us until that is settled, then
+          delete them. The record of each payment,
           including where we sent it, stays as described below.
         </li>
         <li>

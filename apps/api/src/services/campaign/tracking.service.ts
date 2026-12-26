@@ -665,8 +665,8 @@ export async function setAdminTracking(
         409,
         "POSTS_ALREADY_LIVE",
         restoresLink && what === "the link"
-          ? `${n === 1 ? "A post of this campaign" : `${n} posts of this campaign`} went up (or may have), or ${n === 1 ? "was" : "were"} offered to or accepted by a creator, while the links were off and wouldn't carry the link — so the links can't be turned back on.`
-          : `${n === 1 ? "A post of this campaign is" : `${n} posts of this campaign are`} already live, being published, offered to or accepted by a creator, or with someone to post by hand without ${what}, so ${what} can't be added now.`,
+          ? `${n === 1 ? "A post of this campaign" : `${n} posts of this campaign`} went up (or may have) since the links were turned off, or ${n === 1 ? "is" : "are"} with a creator who is deciding, posting it by hand or accepted it since then — ${n === 1 ? "it" : "they"} wouldn't carry the link, so the links can't be turned back on now.`
+          : `${n === 1 ? "A post of this campaign is" : `${n} posts of this campaign are`} already live, being published, with a creator who is deciding or has accepted it, or with someone to post by hand — ${n === 1 ? "it" : "they"} might go up without ${what}, so ${what} can't be added now.`,
       );
     }
   }
@@ -702,7 +702,7 @@ export async function setAdminTracking(
   // refused above), and the publisher puts the link into the posts it makes.
   if (inLinkStatus) {
     const change = restoresLink ? "restored" : oldHost && oldHost !== newHost ? (newHost ? "moved" : "off") : null;
-    if (change) void notifyCreatorsOfLinkChange(bookingId, b.brand, newHost, change).catch((err) => warnOnce("link change email failed", err));
+    if (change) void notifyCreatorsOfLinkChange(bookingId, b.brand, newHost, change, !!next.couponCode).catch((err) => warnOnce("link change email failed", err));
   }
 }
 
@@ -779,8 +779,12 @@ export async function turnedOffLink(bookingId: string): Promise<{ landingUrl: st
   }
 }
 
-/** Creators who accepted a post of this booking: their link now opens elsewhere, is off, or works again. */
-async function notifyCreatorsOfLinkChange(bookingId: string, brand: string, host: string | null, change: "moved" | "off" | "restored") {
+/**
+ * Creators who accepted a post of this booking: their link now opens elsewhere, is off, or works again.
+ * `codeStays`: the campaign still has a code after this change. Without one (and with the link off) a post
+ * not yet up goes out with no tracking line at all, so its coupon code comes out too.
+ */
+async function notifyCreatorsOfLinkChange(bookingId: string, brand: string, host: string | null, change: "moved" | "off" | "restored", codeStays: boolean) {
   const items = await prisma.campaignBookingItem.findMany({
     where: { bookingId, targetType: "creator_asset", creatorId: { not: null }, creatorDecidedAt: { not: null }, creatorDeclineReason: null, status: { notIn: DEAD_ITEM_STATUSES } },
     select: { id: true, creatorId: true, accountName: true },
@@ -797,7 +801,7 @@ async function notifyCreatorsOfLinkChange(bookingId: string, brand: string, host
         ? `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} works again and opens <b>${esc(host ?? "the brand's page")}</b>. It is the same link: if you took it down from your bio or a story, you can put it back.</p>`
         : change === "moved"
           ? `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} now opens <b>${esc(host ?? "the brand's page")}</b>. You don't need to change anything — your link stays the same.</p>`
-          : `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} has been turned off. If you added it to your bio or a story, you can take it down. The rest of the booking is unchanged.</p>`;
+          : `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} has been turned off. If you added it to your bio or a story, you can take it down. ${codeStays ? "The rest of the booking is unchanged." : "If your post isn't up yet, it goes up without a coupon code too; the rest of the booking is unchanged."}</p>`;
     await sendCreatorEmail(
       c.email,
       change === "restored" ? `The link for ${brand} works again` : change === "moved" ? `The link for ${brand} now opens ${host}` : `The link for ${brand} was turned off`,

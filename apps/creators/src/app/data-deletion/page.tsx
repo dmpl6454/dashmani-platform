@@ -126,8 +126,8 @@ function Instructions() {
       </p>
       <p>
         We keep a basic record of a closed account — your name, email address, country and the history of our reviews — so nobody can
-        reuse your email address to sign up as you. We also keep any GSTIN or PAN you gave us and, if we still owe you for a post, the
-        bank or UPI details you gave us until it is settled. Email us if you want that record erased too.
+        reuse your email address to sign up as you. We also keep any GSTIN or PAN you gave us and, if we still owe you for a post or a post
+        you accepted may still go live, the bank or UPI details you gave us until that is settled. Email us if you want that record erased too.
       </p>
 
       <h2>4. Email us</h2>

@@ -601,7 +601,7 @@ function TrackingCard({ b, onSaved }: { b: Booking; onSaved: (next: Booking) => 
           </label>
           <p className="text-[12px] text-ds-t3">
             {linksLive
-              ? "Each account keeps its tracked link — it opens the new page. Creators who accepted are emailed when the site changes. Codes given to accounts at approval stay as they are."
+              ? "Each account keeps its tracked link — it opens the new page. Creators who accepted are emailed when the site changes. Codes given to accounts at approval stay as they are, unless the campaign is left with neither a link nor a code: then posts not yet up go out without either."
               : b.status === "paid_pending_review"
                 ? "The client can't change these while the campaign is in review — they write to us and the change is made here. Asking them for changes lets them edit these again."
                 : ["draft", "awaiting_payment", "changes_requested"].includes(b.status)

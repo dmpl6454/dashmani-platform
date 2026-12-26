@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState, type Ref } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { mutate as revalidate } from "swr";
@@ -9,10 +9,29 @@ import { Icon } from "@/components/portal-icons";
 import { CAMPAIGN_TYPE_LABELS, FORMAT_LABELS, formatLabelFor, postingWhen, type CampaignFormat } from "@dashmani/shared/src/validators/campaign";
 import { todayIST } from "@dashmani/shared/src/utils/date";
 import { useAuth } from "@/lib/auth";
-import { compact, mutateJson, previewUrl, renderFailed, renderPending, renderPendingCounts, rupees, useCampaign, useResults, PLATFORM_LABEL, type Campaign, type CampaignListRow } from "@/lib/campaign";
+import {
+  compact,
+  expectedViewsSummary,
+  expectedViewsText,
+  mutateJson,
+  previewUrl,
+  renderFailed,
+  renderPending,
+  renderPendingCounts,
+  rupees,
+  useCampaign,
+  useCatalogue,
+  useResults,
+  PLATFORM_LABEL,
+  type Campaign,
+  type CampaignItem,
+  type CampaignListRow,
+  type CampaignResults,
+} from "@/lib/campaign";
 import { AccountsStep, CreativeStep, InfoForm } from "../_steps";
 import { ItemTextRow } from "../_item-text";
 import { CreatorDeclined } from "../_declined";
+import { AccountCode, PostLink, PostStats, TrackingCard } from "../_tracking";
 import { StepNav, STEPS, type Step } from "../_step-nav";
 import { Card, CampaignStatus, CreatorTag, ErrorBanner, ItemStatus, PlatformDot, fmtDate, fmtDateTime } from "../_ui";
 import { InvoiceList } from "@/components/invoice-list";
@@ -217,12 +236,18 @@ export default function CampaignPage() {
             {current === "info" && (
               <InfoForm
                 initial={c}
+                initialTracking={c.tracking}
+                linksAvailable={c.linksAvailable}
                 submitLabel="Save & continue"
                 onSubmit={async (v) => {
                   const n = await mutateJson<Campaign>(`/client/campaigns/${c.id}/info`, "PUT", v);
                   noteDropped(c, n);
-                  resume(n, "creative");
+                  // Into the cache at once: if the link or code then fails to save, every step
+                  // already sees the saved details (a type change re-prices the accounts).
+                  mutate(n, { revalidate: false });
+                  return n;
                 }}
+                onSaved={(n) => resume(n, "creative")}
               />
             )}
             {current === "creative" && (
@@ -244,7 +269,7 @@ export default function CampaignPage() {
             {current === "pay" && (
               <PayStep
                 campaign={c}
-                onChanged={() => mutate()}
+                onChanged={(n) => (n ? mutate(n, { revalidate: true }) : mutate())}
                 onEdit={detour("pay")}
                 busy={payBusy}
                 setBusy={setPayBusy}
@@ -317,7 +342,8 @@ function loadRazorpay(): Promise<void> {
 
 function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, setConfirming }: {
   campaign: Campaign;
-  onChanged: () => void;
+  /** Re-read the campaign, or take the one a save answered with. */
+  onChanged: (n?: Campaign) => void;
   onEdit: (s: Step) => void;
   /** Lifted to the page so the header's Cancel hides while checkout runs or a payment confirms. */
   busy: boolean;
@@ -346,10 +372,36 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
     : c.postTiming === "schedule" ? !!c.postAt && Date.parse(c.postAt) < Date.now()
     : !!c.launchFrom && c.launchFrom < todayIST();
 
+  // Typical views per account: the figure frozen at checkout when there is one, else the
+  // catalogue's for this format. An estimate from recent posts; unknown stays "—", never 0.
+  const { data: catalogue } = useCatalogue(true);
+  const viewsByCard = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const a of catalogue ?? []) for (const o of a.offers) if (o.typicalViews != null && o.typicalViews > 0) m.set(o.rateCardId, o.typicalViews);
+    return m;
+  }, [catalogue]);
+  const viewsOf = (i: CampaignItem): number | null => {
+    const frozen = i.expectedViews?.views;
+    return frozen != null && frozen > 0 ? frozen : viewsByCard.get(i.rateCardId) ?? null;
+  };
+  const expected = expectedViewsText(expectedViewsSummary(c.items.map(viewsOf)));
+
   // "Text per account" is folded away unless something there needs the client's eye.
   const forced = c.items.some((i) => i.renderStatus === "queued" || i.renderStatus === "failed");
   const nCustom = c.items.filter((i) => i.captionOverride != null || i.superTextOverride != null).length;
-  const open = forced || (userOpen ?? nCustom > 0);
+  // Accounts with their own coupon code (only counted while the campaign has a link or a code).
+  const nCode = c.tracking ? c.items.filter((i) => i.accountCoupon != null && i.accountCoupon !== (c.tracking?.couponCode ?? null)).length : 0;
+  const open = forced || (userOpen ?? nCustom + nCode > 0);
+  const toggleLabel =
+    nCustom && nCode
+      ? `${nCustom} account${nCustom === 1 ? " has its" : "s have their"} own text, ${nCode} ${nCode === 1 ? "its" : "their"} own code`
+      : nCustom
+        ? `${nCustom} account${nCustom === 1 ? " has its" : "s have their"} own text`
+        : nCode
+          ? `${nCode} account${nCode === 1 ? " has its" : "s have their"} own code`
+          : c.tracking
+            ? "Different text or codes on some accounts? Customise per account"
+            : "Different text on some accounts? Customise per account";
 
   const pay = async () => {
     setBusy(true);
@@ -446,6 +498,18 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
           {c.caption && <Row k="Caption" v={<span className="whitespace-pre-line break-words">{c.caption}</span>} />}
           {c.hashtags.length > 0 && <Row k="Hashtags" v={c.hashtags.map((h) => `#${h}`).join(" ")} />}
           {(c.userTags.length > 0 || c.collaborators.length > 0) && <Row k="Tags" v={[...c.userTags, ...c.collaborators].map((h) => `@${h}`).join(" ")} />}
+          {c.tracking?.landingUrl && <Row k="Link" v={<span className="[overflow-wrap:anywhere]">{c.tracking.landingUrl}</span>} />}
+          {c.tracking?.couponCode && <Row k="Coupon code" v={<span className="font-semibold break-all">{c.tracking.couponCode}</span>} />}
+          {c.tracking && (
+            <Row
+              k=""
+              v={
+                <button type="button" className="text-[12.5px] underline font-semibold text-ink-2 hover:text-ink py-3 -my-3 sm:py-0 sm:my-0" onClick={() => onEdit("info")}>
+                  Change the link or code
+                </button>
+              }
+            />
+          )}
         </dl>
       </Card>
 
@@ -465,6 +529,7 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
                     {i.targetType === "creator_asset" && <CreatorTag />}
                   </span>
                 )}
+                <span className="block text-[11.5px] text-ink-3 tabular-nums">{(() => { const v = viewsOf(i); return v != null ? `~${compact(v)} views (estimate)` : "— views"; })()}</span>
               </span>
               <span className="text-ink-3 hidden sm:inline">{PLATFORM_LABEL[i.platform]}</span>
               <span className="text-right">
@@ -480,15 +545,21 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
           aria-controls="item-text-list"
           disabled={forced && open}
           onClick={() => setUserOpen(!open)}
-          className="mt-4 text-[13px] font-semibold text-ink-2 hover:text-ink disabled:cursor-default disabled:hover:text-ink-2"
+          className="mt-4 text-left text-[13px] font-semibold text-ink-2 hover:text-ink disabled:cursor-default disabled:hover:text-ink-2"
         >
-          {nCustom
-            ? `${nCustom} account${nCustom === 1 ? " has its" : "s have their"} own text`
-            : "Different text on some accounts? Customise per account"}
+          {toggleLabel}
         </button>
         <ul id="item-text-list" hidden={!open} className="divide-y divide-ink/5">
           {c.items.map((i) => (
-            <ItemTextRow key={i.id} campaign={c} item={i} editable onSaved={() => onChanged()} />
+            <Fragment key={i.id}>
+              <ItemTextRow campaign={c} item={i} editable onSaved={() => onChanged()} />
+              {/* This account's code, joined to its text row (no divider between the two). */}
+              {(c.tracking || i.accountCoupon) && (
+                <li className="!border-t-0 pb-3 pl-5 -mt-1">
+                  <AccountCode campaign={c} item={i} editable preview onChanged={onChanged} />
+                </li>
+              )}
+            </Fragment>
           ))}
         </ul>
         <div className="mt-3 pt-3 space-y-1" style={{ borderTop: "2px solid rgba(255,255,255,0.18)" }}>
@@ -497,6 +568,7 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
             <span className="text-[13px] font-semibold text-ink-2">{pricing && pricing.gstPaise > 0 ? "Total incl. GST" : "Total"}</span>
             <span className="text-[19px] font-bold text-ink tabular-nums">{rupees(total)}</span>
           </div>
+          {expected && <p className="text-[12px] text-ink-3 text-right tabular-nums">{expected}</p>}
         </div>
         <p className="text-[13px] text-ink-2 mt-2">
           {offline
@@ -605,9 +677,24 @@ function PricingLines({ pricing }: { pricing: NonNullable<Campaign["pricing"]> }
 
 // ── After payment: status, changes, results ─────────────────────────────────────
 
+/** One "Your posts" row: the results item once results load (live), else the campaign's own item. */
+type PostRow = CampaignResults["items"][number];
+
 function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign; onChanged: (saved?: Campaign) => void; focusRef?: Ref<HTMLParagraphElement> }) {
   const live = ["approved", "publishing", "completed", "partially_published"].includes(c.status);
   const { data: results } = useResults(c.id, live);
+  // Under review, being fixed or going live: where the link, the codes and the estimates matter.
+  // (A rejected, refunded, cancelled or expired campaign shows none of them.)
+  const activeBooking = live || c.status === "paid_pending_review" || c.status === "changes_requested";
+  const showTracking = activeBooking;
+  const posts: PostRow[] = results?.items
+    ? results.items.map((r) => {
+        // The results poll can lag the campaign (a post just sent back to its creator): the
+        // campaign's own item status is the fresher one.
+        const f = c.items.find((x) => x.id === r.id);
+        return f ? { ...r, status: f.status, creatorRespondBy: f.creatorRespondBy ?? null } : r;
+      })
+    : c.items.map((i) => ({ ...i, metrics: null, metricsAvailable: undefined, link: null }));
   const { user } = useAuth();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -775,64 +862,58 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
         </>
       )}
 
-      <Card title="Your posts" sub={live ? (results?.items ?? []).some((i) => i.metricsAvailable !== false) ? "Each post with its link once it's live. Views and likes appear after our next sync." : "Each post with its link once it's live." : undefined}>
+      {showTracking && <TrackingCard campaign={c} live={live} totalClicks={results?.tracking?.totalClicks ?? null} onChanged={onChanged} />}
+
+      <Card title="Your posts" sub={live ? (results?.items ?? []).some((i) => i.metricsAvailable !== false) ? "Each post with its link once it's live. Views and likes are measured a few times over the first two weeks after posting." : "Each post with its link once it's live." : undefined}>
         <ul className="divide-y divide-ink/5">
-          {(results?.items
-            // The results poll can lag the campaign (a post just sent back to its creator): the
-            // campaign's own item status is the fresher one.
-            ? results.items.map((r) => {
-                const f = c.items.find((x) => x.id === r.id);
-                return f ? { ...r, status: f.status, creatorRespondBy: f.creatorRespondBy ?? null } : r;
-              })
-            : c.items.map((i) => ({ ...i, metrics: null, metricsAvailable: undefined as boolean | undefined }))).map((i) => (
-            <li key={i.id} className="py-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-3">
-              <div className="min-w-0 flex-1 flex items-center gap-2">
-                <PlatformDot platform={i.platform} />
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-semibold text-ink line-clamp-2 [overflow-wrap:anywhere]" title={i.accountName}>{i.accountName}</div>
-                  {(i.accountHandle || ("targetType" in i && i.targetType === "creator_asset")) && (
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-[12px] text-ink-3">
-                      {i.accountHandle && <span className="min-w-0 truncate">@{i.accountHandle}</span>}
-                      {"targetType" in i && i.targetType === "creator_asset" && <CreatorTag />}
+          {posts.map((i) => {
+            const full = c.items.find((x) => x.id === i.id);
+            const closed = i.status === "refunded" || i.status === "failed" || i.status === "creator_declined";
+            // The estimate it was bought on is news only while the post can still happen (or has).
+            const showStats = !!i.permalink || (!closed && activeBooking);
+            return (
+              <li key={i.id} className="py-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-3">
+                <div className="min-w-0 flex-1 flex items-center gap-2">
+                  <PlatformDot platform={i.platform} />
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-ink line-clamp-2 [overflow-wrap:anywhere]" title={i.accountName}>{i.accountName}</div>
+                    {(i.accountHandle || i.targetType === "creator_asset") && (
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-[12px] text-ink-3">
+                        {i.accountHandle && <span className="min-w-0 truncate">@{i.accountHandle}</span>}
+                        {i.targetType === "creator_asset" && <CreatorTag />}
+                      </div>
+                    )}
+                    <div className="text-[12px] text-ink-3">
+                      {PLATFORM_LABEL[i.platform]} · {formatLabelFor(i.platform, i.format)}
+                      {i.postedAt ? ` · posted ${fmtDateTime(i.postedAt)}` : ""}
+                      {i.status === "awaiting_creator" && i.creatorRespondBy ? ` · the creator answers by ${fmtDateTime(i.creatorRespondBy)}` : ""}
+                      {!i.postedAt && i.scheduledFor && new Date(i.scheduledFor) > new Date() ? ` · posts ${fmtDateTime(i.scheduledFor)}` : ""}
                     </div>
-                  )}
-                  <div className="text-[12px] text-ink-3">
-                    {PLATFORM_LABEL[i.platform]} · {formatLabelFor(i.platform, i.format)}
-                    {i.postedAt ? ` · posted ${fmtDateTime(i.postedAt)}` : ""}
-                    {i.status === "awaiting_creator" && "creatorRespondBy" in i && i.creatorRespondBy ? ` · the creator answers by ${fmtDateTime(i.creatorRespondBy)}` : ""}
-                    {!i.postedAt && "scheduledFor" in i && i.scheduledFor && new Date(i.scheduledFor) > new Date() ? ` · posts ${fmtDateTime(i.scheduledFor)}` : ""}
                   </div>
                 </div>
-              </div>
-              {i.permalink && (
-                <div className="text-[12px] text-ink-2 tabular-nums flex gap-3 shrink-0">
-                  {i.metrics ? (
-                    <>
-                      <span>{compact(i.metrics.views)} views</span>
-                      <span>{compact(i.metrics.likes)} likes</span>
-                      <span>{compact(i.metrics.comments)} comments</span>
-                    </>
-                  ) : i.metricsAvailable === false ? (
-                    <span className="text-ink-3">Stats aren&apos;t available for this page</span>
-                  ) : (
-                    <span className="text-ink-3">Collecting stats…</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <ItemStatus status={i.status} paidOnline={paidOnline} bookingStatus={c.status} />
+                  {i.permalink && (
+                    <a href={i.permalink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 h-8 px-3 rounded-xl border-2 border-ink text-[12.5px] font-semibold text-ink btn-3d bg-surface">
+                      View post <Icon.External size={12} />
+                    </a>
                   )}
                 </div>
-              )}
-              <div className="flex items-center gap-2 shrink-0">
-                <ItemStatus status={i.status} paidOnline={paidOnline} bookingStatus={c.status} />
-                {i.permalink && (
-                  <a href={i.permalink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 h-8 px-3 rounded-xl border-2 border-ink text-[12.5px] font-semibold text-ink btn-3d bg-surface">
-                    View post <Icon.External size={12} />
-                  </a>
+                {/* Numbers, then the account's tracked link and code — under the name, full width. */}
+                <div className="sm:basis-full w-full pl-[18px] grid gap-1.5 empty:hidden">
+                  {showStats && <PostStats metrics={i.metrics} expected={i.expectedViews} postedAt={i.postedAt} permalink={i.permalink} metricsAvailable={i.metricsAvailable} />}
+                  {i.link ? (
+                    <PostLink link={i.link} platform={i.platform} format={i.format} accountName={i.accountName} />
+                  ) : !closed && activeBooking && full && (c.tracking || full.accountCoupon) ? (
+                    <AccountCode campaign={c} item={full} editable={c.trackingEditable === true} onChanged={onChanged} />
+                  ) : null}
+                </div>
+                {i.status === "creator_declined" && full && (
+                  <div className="sm:basis-full w-full"><CreatorDeclined campaign={c} item={full} onSent={(n) => onChanged(n)} /></div>
                 )}
-              </div>
-              {i.status === "creator_declined" && (() => {
-                const full = c.items.find((x) => x.id === i.id);
-                return full ? <div className="sm:basis-full w-full"><CreatorDeclined campaign={c} item={full} onSent={(n) => onChanged(n)} /></div> : null;
-              })()}
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       </Card>
       <BookingInvoices bookingId={c.id} />

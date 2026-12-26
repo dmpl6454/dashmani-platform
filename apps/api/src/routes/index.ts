@@ -44,10 +44,17 @@ import creatorAuthRoutes from "./creator-auth.routes";
 import creatorRoutes from "./creator.routes";
 import creatorMetaRoutes from "./creator-meta.routes";
 import creatorAdminRoutes from "./creator-admin.routes";
+import campaignLinksRoutes from "./campaign-links.routes";
+import campaignTrackingRoutes from "./campaign-tracking.routes";
+import campaignPlanRoutes from "./campaign-plan.routes";
+import marketplaceStatsRoutes from "./marketplace-stats.routes";
+import creatorPayoutsRoutes from "./creator-payouts.routes";
 import metaPlatformRoutes from "./meta-platform.routes";
 
 const router = Router();
 
+// Tracked campaign links (/go/:code): public, unauthenticated, first so nothing else can capture it.
+router.use(campaignLinksRoutes);
 router.use(healthRoutes);
 router.use(webVitalsRoutes);
 router.use(authRoutes);
@@ -60,6 +67,9 @@ router.use(accountRoutes);
 router.use(clientRoutes);
 // Self-serve campaign booking: client portal + the signed /campaign-media links.
 router.use(campaignClientRoutes);
+// The client's landing link + coupon codes, and the budget planner (/client/campaigns/:id/…).
+router.use(campaignTrackingRoutes);
+router.use(campaignPlanRoutes);
 router.use(projectRoutes);
 router.use(contentRoutes);
 router.use(analyticsRoutes);
@@ -106,6 +116,11 @@ router.use(creatorAuthRoutes);
 router.use(creatorRoutes);
 router.use(creatorMetaRoutes);
 router.use(creatorAdminRoutes);
+// Creator marketplace growth (2026-12-14): typical views, tags and the standard rate
+// (/admin/marketplace/*, /admin/campaign-targets/*, /creator/pages/:id/tags), and creator
+// earnings and payouts (/creator/earnings, /creator/me/payout-account, /admin/creator-payouts*).
+router.use(marketplaceStatsRoutes);
+router.use(creatorPayoutsRoutes);
 router.use(metaPlatformRoutes);
 router.use(adminReportsRoutes);
 router.use(notificationRoutes);

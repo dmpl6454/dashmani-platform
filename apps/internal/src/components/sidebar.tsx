@@ -6,7 +6,7 @@ import {
   Briefcase, FolderOpen, FileEdit, TrendingUp, FileText, UserPlus, Megaphone,
   Wallet, FileSignature, Calendar, BriefcaseBusiness, Bug, Sparkles, Laptop,
   GraduationCap, AlertCircle, Settings, CalendarOff, ClipboardList, Search, Receipt,
-  ShoppingBag, BadgeCheck, Banknote,
+  ShoppingBag, BadgeCheck, Banknote, HandCoins, SlidersHorizontal,
 } from "lucide-react";
 
 /* ── Primary nav — grouped by what the person is doing. A `group` label starts a section;
@@ -31,7 +31,12 @@ export const primaryNav = [
   { href: "/clients",       label: "Clients",          icon: Briefcase,       group: "Business" },
   { href: "/projects",      label: "Projects",         icon: FolderOpen,      group: null },
   { href: "/campaigns",     label: "Campaign Bookings", icon: ShoppingBag,    group: null },
-  { href: "/creators",      label: "Creators",         icon: BadgeCheck,      group: null },
+  // The creator rows are Admin/Super Admin only on the API; `adminOnly` marks them so the rail and
+  // the ⌘K palette can leave them out for everyone else. Either way the pages tell a non-admin so
+  // and the API refuses them.
+  { href: "/creators",      label: "Creators",         icon: BadgeCheck,      group: null, adminOnly: true },
+  { href: "/creators/payouts", label: "Creator payouts", icon: HandCoins,   group: null, adminOnly: true },
+  { href: "/creators/marketplace", label: "Marketplace settings", icon: SlidersHorizontal, group: null, adminOnly: true },
   { href: "/expenses",      label: "Expense Claims",   icon: Wallet,          group: "Workplace" },
   { href: "/devices",       label: "Assigned Devices", icon: Laptop,          group: null },
   { href: "/complaints",    label: "Complaints",       icon: AlertCircle,     group: null },
@@ -56,6 +61,8 @@ export const moreNav = [
    holds the matching route allowlist; keep the two in step. ── */
 export type NavItem = {
   href: string; label: string; icon: typeof Users; group: string | null; badgeKey?: "pendingEmployees";
+  /** The page's API is Admin/Super Admin only (lib/roles.ts isAdminUser). */
+  adminOnly?: boolean;
 };
 
 export const hrNav: NavItem[] = [

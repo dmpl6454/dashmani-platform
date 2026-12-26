@@ -18,6 +18,14 @@ import { BookingContent } from "@/components/booking-content";
 import { BookingReview } from "@/components/booking-review";
 import { LoadError, Loading, Money, PageHead, StatusPill, Toast, platformLabel, titleCase } from "@/components/sales-ui";
 
+/**
+ * The brand's landing link and campaign code (GET /sales/bookings/:id `tracking`, creator
+ * marketplace F3). null when the brand set neither. Approving freezes each account's code and
+ * turns the tracked links on, so the review shows where they lead.
+ */
+type BookingTracking = { landingUrl: string | null; destinationHost: string | null; couponCode: string | null };
+type BookingWithTracking = BookingDetail & { tracking?: BookingTracking | null };
+
 /** "Create project" on the Pipeline, filled in from the booking (title, client, brief + link back). */
 function projectHref(b: BookingDetail): string {
   const lines = [
@@ -40,6 +48,7 @@ function BookingView() {
   if (error) return <LoadError error={error} retry={() => mutate()} />;
   if (isLoading || !b) return <Loading />;
   const staff = portals?.portals.find((p) => p.key === "internal");
+  const tracking = (b as BookingWithTracking).tracking ?? null;
   const live = b.invoices.filter((i) => i.status !== "cancelled");
   const canInvoice = b.billable && live.length === 0 && b.billablePaise > 0;
 
@@ -71,6 +80,21 @@ function BookingView() {
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Campaign</div>{titleCase(b.campaignType)}{b.format ? ` · ${titleCase(b.format)}` : ""}{b.audioIntegration ? ` · song${b.audioTrack ? `: ${b.audioTrack}` : ""}` : ""}</div>
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Goes live</div>{postingWhen(b) ?? "—"}</div>
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Payment</div>{b.paidOnline ? "Paid online (Razorpay)" : "Collected offline — not paid online"}</div>
+          <div>
+            <div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Link and code</div>
+            {!tracking ? (
+              <span className="text-ink-3">None — the brand didn&apos;t add a link or a code</span>
+            ) : (
+              <>
+                {tracking.landingUrl ? (
+                  <>Their link opens <span className="font-bold">{tracking.destinationHost ?? tracking.landingUrl}</span> <a href={tracking.landingUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-xs underline hover:text-indigo-light">open<ExternalLink size={11} aria-hidden /></a></>
+                ) : (
+                  <span className="text-ink-3">No link</span>
+                )}
+                <div className="text-ink-3 text-xs">{tracking.couponCode ? <>Campaign code <span className="font-mono text-ink">{tracking.couponCode}</span></> : "No campaign code"}</div>
+              </>
+            )}
+          </div>
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Submitted</div>{fmtDate(b.submittedAt ?? b.createdAt)}{b.approvedAt ? ` · approved ${fmtDate(b.approvedAt)}` : ""}</div>
           {b.reviewNote && <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Review note</div>{b.reviewNote}</div>}
         </section>
@@ -93,6 +117,14 @@ function BookingView() {
         </section>
       </div>
       <BookingContent b={b} />
+      {b.status === "paid_pending_review" && tracking && (
+        <div className="card p-3 text-sm mb-4">
+          <span className="font-bold">Check the link before you approve.</span>{" "}
+          {tracking.landingUrl ? <>Their link opens <span className="font-bold">{tracking.destinationHost ?? tracking.landingUrl}</span> — make sure it is the brand&apos;s own site. </> : null}
+          {tracking.couponCode ? <>The campaign code is <span className="font-mono">{tracking.couponCode}</span>. </> : null}
+          Approving gives every account its tracked link and fixes the codes.
+        </div>
+      )}
       <BookingReview b={b} onToast={setToast} />
       <section className="card overflow-x-auto">
         <table className="w-full text-sm min-w-[640px]">

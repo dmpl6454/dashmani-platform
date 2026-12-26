@@ -3121,6 +3121,245 @@ model MetaDeletionRequest {
   @@map("meta_deletion_requests")
 }
 
+// ─── Marketplace: views-based numbers, tracked links, post results, creator payouts (2026-12-14) ───
+// Eight additive tables, no ALTER on any existing table and no foreign key into one: a missing
+// table only switches its own feature off (scripts/marketplace-growth-ddl.sql is applied by hand
+// before the merge). Money is integer paise; statuses are VARCHAR checked in code.
+
+/// What we know about one bookable page — one of ours (meta_asset / social_account) or a
+/// creator's (creator_asset): the tags people set and the typical-views figures a job measures.
+/// One row per page, upserted in place (never an append-only log).
+model CampaignTargetProfile {
+  targetType        String    @map("target_type") @db.VarChar(16)
+  targetId          String    @map("target_id") @db.VarChar(36)
+  platform          String    @db.VarChar(16)
+  /// Content languages (codes from packages/shared campaign/languages), set by the page's
+  /// creator or, for our own pages, by staff.
+  languages         String[]  @default([])
+  /// The creator's own category for the page. A category staff type on the rate card wins.
+  category          String?   @db.VarChar(60)
+  tagsUpdatedAt     DateTime? @map("tags_updated_at")
+  /// "creator:<id>" or "staff:<id>".
+  tagsUpdatedBy     String?   @map("tags_updated_by") @db.VarChar(48)
+  /// Median views of the recent posts we could measure. NULL = not known — never 0 for unknown.
+  medianViews       Int?      @map("median_views")
+  /// Median likes + comments of those posts.
+  medianEngagements Int?      @map("median_engagements")
+  /// Posts in the sample, and how many of them carried a view count.
+  postsSampled      Int       @default(0) @map("posts_sampled")
+  viewPosts         Int       @default(0) @map("view_posts")
+  /// Per format: { reel: { views, engagements, posts, viewPosts }, post: {…}, carousel: {…} }.
+  byFormat          Json?     @map("by_format")
+  newestPostAt      DateTime? @map("newest_post_at")
+  oldestPostAt      DateTime? @map("oldest_post_at")
+  /// creator_grant | business_discovery | meta_posts | youtube_api
+  statsSource       String?   @map("stats_source") @db.VarChar(24)
+  /// When the figures were last measured, and when we last TRIED (rotation follows attempts, so a
+  /// page that keeps failing does not hold the queue).
+  statsFetchedAt    DateTime? @map("stats_fetched_at")
+  statsAttemptedAt  DateTime? @map("stats_attempted_at")
+  statsError        String?   @map("stats_error") @db.VarChar(300)
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@id([targetType, targetId])
+  @@index([statsAttemptedAt])
+  @@map("campaign_target_profiles")
+}
+
+/// The latest measured numbers of one live campaign post that our Meta sync does not cover
+/// (a creator's page, a YouTube channel). One row per booking item; no history.
+model CampaignItemStat {
+  itemId      String    @id @map("item_id") @db.VarChar(36)
+  bookingId   String    @map("booking_id") @db.VarChar(36)
+  /// NULL = the platform publishes no such number for this post. Never 0 for unknown.
+  views       Int?
+  likes       Int?
+  comments    Int?
+  /// creator_grant | staff_graph | business_discovery | youtube_api
+  source      String?   @db.VarChar(24)
+  fetchedAt   DateTime? @map("fetched_at")
+  /// Real failures in a row since the last success (throttles and timeouts don't count).
+  attempts    Int       @default(0)
+  /// When to read it again; NULL = finished (the post is old enough that its numbers have settled).
+  nextFetchAt DateTime? @map("next_fetch_at")
+  error       String?   @db.VarChar(300)
+  /// The platform's own id for the post, found once (a hand-posted post has only its link): the
+  /// Instagram media id, the Facebook page_post id, or the YouTube video id.
+  remoteRef   String?   @map("remote_ref") @db.VarChar(80)
+  resolvedAt  DateTime? @map("resolved_at")
+  /// Tries at finding remoteRef (stops after 3).
+  resolveAttempts Int   @default(0) @map("resolve_attempts")
+  /// When the post's link was last corrected: the new post is looked for around this time, not
+  /// around when the first link was recorded.
+  relinkedAt  DateTime? @map("relinked_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([nextFetchAt])
+  @@index([bookingId])
+  @@map("campaign_item_stats")
+}
+
+/// Per campaign: where the brand wants people sent, and the coupon code to mention.
+model CampaignTracking {
+  bookingId  String   @id @map("booking_id") @db.VarChar(36)
+  landingUrl String?  @map("landing_url") @db.VarChar(600)
+  couponCode String?  @map("coupon_code") @db.VarChar(40)
+  /// The landing link in effect when staff turned the tracked links off. Posts already up carry
+  /// those links, so they may be turned back on (a FIRST link can't be added once posts are up).
+  previousLandingUrl String? @map("previous_landing_url") @db.VarChar(600)
+  /// When staff turned the links off (NULL while a link is in effect). Posts that started after it
+  /// carry no link, so the links can be turned back on only while no such post exists.
+  linksOffAt DateTime? @map("links_off_at")
+  /// When the link AND the code were both taken away after approval (NULL while either is in
+  /// effect): posts that started after it carry neither. The row is kept while this is set.
+  offAt      DateTime? @map("off_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@map("campaign_tracking")
+}
+
+/// One tracked short link per account in a campaign: /go/<code> sends the visitor to the
+/// campaign's landing link with UTM tags and counts the click. Keyed on the account (not the
+/// booking item, whose id changes each time the client re-picks accounts before paying).
+model CampaignLink {
+  id          String    @id @default(uuid())
+  code        String    @unique @db.VarChar(12)
+  bookingId   String    @map("booking_id") @db.VarChar(36)
+  targetType  String    @map("target_type") @db.VarChar(16)
+  targetId    String    @map("target_id") @db.VarChar(36)
+  /// Snapshot of the account for the UTM tags (utm_source = platform, utm_content = handle).
+  platform    String    @db.VarChar(16)
+  handle      String?   @db.VarChar(100)
+  /// This account's own coupon code. NULL = the campaign's.
+  couponCode  String?   @map("coupon_code") @db.VarChar(40)
+  /// People only: link-preview fetchers and crawlers are redirected but not counted.
+  clicks      Int       @default(0)
+  lastClickAt DateTime? @map("last_click_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  days CampaignLinkDay[]
+
+  @@unique([bookingId, targetType, targetId])
+  @@map("campaign_links")
+}
+
+/// Clicks of one tracked link per IST day (an aggregate row, never one row per click).
+model CampaignLinkDay {
+  linkId String   @map("link_id")
+  day    DateTime @db.Date
+  clicks Int      @default(0)
+
+  link CampaignLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@id([linkId, day])
+  @@map("campaign_link_days")
+}
+
+/// One payment we made to a creator (a bank transfer or UPI payment) for one or more live posts.
+/// Recorded by an admin; never edited — a mistake is voided and recorded again.
+model CreatorPayout {
+  id                     String    @id @default(uuid())
+  /// Short reference shown to the creator and staff, e.g. "CP-7K2M9QXA".
+  code                   String    @unique @db.VarChar(16)
+  creatorId              String    @map("creator_id") @db.VarChar(36)
+  /// The IST day the money left our account.
+  paidOn                 DateTime  @map("paid_on") @db.Date
+  /// bank_transfer | upi | other
+  mode                   String    @db.VarChar(16)
+  /// Bank UTR / UPI reference.
+  reference              String?   @db.VarChar(80)
+  /// The posts' amounts added up; GST we paid on top; TDS we deducted; net = gross + gst − tds.
+  /// gross 0 = a record that only withholds posts (every item amount 0, see CreatorPayoutItem).
+  grossPaise             Int       @map("gross_paise")
+  gstPaise               Int       @default(0) @map("gst_paise")
+  tdsPaise               Int       @default(0) @map("tds_paise")
+  netPaise               Int       @map("net_paise")
+  note                   String?   @db.VarChar(300)
+  /// Frozen at record time so a later change to the creator's GSTIN/PAN never rewrites a recorded
+  /// payment (TDS returns and GST matching use what was true then). gst | pan | null (none on file).
+  taxRoute               String?   @map("tax_route") @db.VarChar(4)
+  /// "GSTIN ••••1Z5" / "PAN ••••34F" at record time.
+  taxHint                String?   @map("tax_hint") @db.VarChar(80)
+  /// token-crypto JSON {route, gstin, pan, legalName} at record time. Admin only.
+  taxDetailsEnc          String?   @map("tax_details_enc") @db.Text
+  /// 194C | 194J | 194H | other (TDS_SECTIONS) — required when TDS > 0.
+  tdsSection             String?   @map("tds_section") @db.VarChar(8)
+  /// TDS as basis points of gross (what the deduction works out to).
+  tdsRateBp              Int?      @map("tds_rate_bp")
+  /// The creator's own invoice — GST-registered creators invoice us; required when GST > 0.
+  invoiceRef             String?   @map("invoice_ref") @db.VarChar(120)
+  invoiceDate            DateTime? @map("invoice_date") @db.Date
+  /// Where the money went, frozen at record time: upi | bank | null (mode "other").
+  paidToKind             String?   @map("paid_to_kind") @db.VarChar(8)
+  paidToHint             String?   @map("paid_to_hint") @db.VarChar(80)
+  /// token-crypto JSON of the payout account details used. Admin only.
+  paidToEnc              String?   @map("paid_to_enc") @db.Text
+  /// When those payout details were last changed by the creator (as the admin saw them).
+  paidToUpdatedAt        DateTime? @map("paid_to_updated_at")
+  /// The details had changed in the 7 days before this payment and the admin confirmed them with
+  /// the creator on a channel we already had (account-takeover guard).
+  accountChangeConfirmed Boolean   @default(false) @map("account_change_confirmed")
+  /// recorded | voided
+  status                 String    @default("recorded") @db.VarChar(12)
+  voidReason             String?   @map("void_reason") @db.VarChar(300)
+  voidedAt               DateTime? @map("voided_at")
+  voidedById             String?   @map("voided_by_id") @db.VarChar(36)
+  createdById            String    @map("created_by_id") @db.VarChar(36)
+  /// When the creator was emailed about this payment.
+  emailedAt              DateTime? @map("emailed_at")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  items CreatorPayoutItem[]
+
+  @@index([creatorId, paidOn])
+  @@map("creator_payouts")
+}
+
+/// One post covered by a payout.
+model CreatorPayoutItem {
+  id           String  @id @default(uuid())
+  payoutId     String  @map("payout_id")
+  /// campaign_booking_items.id (no FK).
+  itemId       String  @map("item_id") @db.VarChar(36)
+  /// = itemId while the payout stands, NULL once it is voided. Unique, so a post can be in only
+  /// one standing payout — two admins recording at once cannot both pay it.
+  activeItemId String? @unique @map("active_item_id") @db.VarChar(36)
+  /// What this payment paid for the post: fullPaise, less any reduction; 0 = withheld.
+  amountPaise  Int     @map("amount_paise")
+  /// The post's frozen payout (campaign_booking_items.creator_payout_paise) at record time.
+  fullPaise    Int     @map("full_paise")
+  /// Why amountPaise is below fullPaise. Shown to the creator.
+  adjustReason String? @map("adjust_reason") @db.VarChar(300)
+  /// The post link we paid for (the creator can still correct the link later).
+  permalink    String? @db.VarChar(500)
+
+  payout CreatorPayout @relation(fields: [payoutId], references: [id], onDelete: Cascade)
+
+  @@index([payoutId])
+  @@index([itemId])
+  @@map("creator_payout_items")
+}
+
+/// Where we pay a creator: a UPI id or a bank account, encrypted (enc:v1, token-crypto). The
+/// creator sees only the hint; the full details go to admins on the payout desk.
+model CreatorPayoutAccount {
+  creatorId  String   @id @map("creator_id") @db.VarChar(36)
+  /// upi | bank
+  kind       String   @db.VarChar(8)
+  detailsEnc String   @map("details_enc") @db.Text
+  /// e.g. "UPI ••••@okhdfc" or "A/c ••••4321 · HDFC0001234".
+  hint       String   @db.VarChar(80)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@map("creator_payout_accounts")
+}
+
 // ─── Sales: sales.digitalsukoon.com (2026-10-26) ────────────────────────────────────────────
 // Staff-facing commerce on top of the campaign tables: client billing profiles, quotes, sales
 // orders, GST invoices, offline payments, credit notes. Money is integer PAISE (INR), statuses

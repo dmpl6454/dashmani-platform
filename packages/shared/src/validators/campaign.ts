@@ -577,6 +577,8 @@ export function isPlatformPostUrl(platform: CampaignPlatform, url: string): bool
   if (SHORT_LINK_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return segs.length >= 1;
   const first = (segs[0] ?? "").toLowerCase();
   if (first === "profile.php" || first === "add" || first.startsWith("@")) return false;
+  // instagram.com/share/… names a share, not the post: the post can't be found or told apart by it.
+  if (platform === "instagram" && first === "share") return false;
   if (segs.length >= 2) return true;
   const q = u.searchParams;
   if (platform === "youtube") return first === "watch" && !!q.get("v");
@@ -585,6 +587,9 @@ export function isPlatformPostUrl(platform: CampaignPlatform, url: string): bool
 }
 
 /** The error a wrong post link gets, on every path that records one (staff and creator). */
-export function platformPostLinkError(platform: CampaignPlatform): string {
+export function platformPostLinkError(platform: CampaignPlatform, url?: string): string {
+  if (platform === "instagram" && url && /^https?:\/\/(?:[^/]+\.)?instagram\.com\/share\//i.test(url.trim())) {
+    return "That's a share link, not the post's own link. Open it, then copy the address of the post (instagram.com/reel/… or instagram.com/p/…).";
+  }
   return `That isn't a link to a post on ${CAMPAIGN_PLATFORM_LABELS[platform]}. Open the post itself and copy its link from the share menu.`;
 }

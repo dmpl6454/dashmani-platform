@@ -9,6 +9,8 @@ import { toAssetView, toConnectionView, toCreatorMe, isPublishable, usablePageWh
 import { syncNetworkDuplicates } from "./creator-discovery.service";
 import { sendCreatorEmail, esc, button, creatorLink } from "./creator-email";
 import { invalidateCatalogueCache } from "../campaign/rate-card.service";
+import { AUDIENCE_HINT_TEXT, audienceHints, type AudienceHint } from "@dashmani/shared/src/campaign/stats";
+import { getTargetProfiles, profileKey, statsNoteFor, statsSummary } from "../campaign/target-stats.service";
 
 // Staff review queue for the creator portal (internal portal → /creators).
 // ⚠️ Every response goes through creator-view.ts builders plus the admin extras below — never a
@@ -100,7 +102,7 @@ export async function listCreators(opts: { status?: string; q?: string }) {
   return { creators, counts };
 }
 
-function toAdminCreator(c: Creator, reviewedByName: string | null) {
+function toAdminCreator(c: Creator, reviewedByName: string | null, fullTax: boolean) {
   return {
     ...toCreatorMe(c),
     // Staff always see the last review note (the creator only sees it while it explains their state).
@@ -109,8 +111,10 @@ function toAdminCreator(c: Creator, reviewedByName: string | null) {
     reviewedById: c.reviewedById,
     reviewedByName,
     closedAt: c.closedAt ? c.closedAt.toISOString() : null,
-    // Staff pay the creator, so they see the full GSTIN / PAN (admin-gated route only).
-    taxDetails: readCreatorTax(c),
+    // Admins pay the creator, so they see the full GSTIN / PAN. The Sales role reads this same
+    // detail (routes/sales.routes.ts) and gets null (DESIGN-CHANGES C3): the masked hint in `tax`
+    // is enough to review a creator.
+    taxDetails: fullTax ? readCreatorTax(c) : null,
   };
 }
 
@@ -131,17 +135,58 @@ async function toAdminAssetViews(assets: CreatorAsset[]) {
     : [];
   const listedOf = new Map<string, string[]>();
   for (const c of cards) listedOf.set(c.targetId, [...(listedOf.get(c.targetId) ?? []), c.format]);
-  return assets.map((a) => ({
-    ...toAssetView(a),
-    listedFormats: (listedOf.get(a.id) ?? []).sort(),
-    tasks: a.tasks,
-    // "Already on our network": the duplicate exists even when its network row has since gone.
-    networkDuplicateOfName: a.networkDuplicateOf ? nameOf.get(a.networkDuplicateOf) ?? null : null,
-  }));
+  // Typical views, tags and vetting hints — STAFF ONLY (these views are served to admins and the
+  // Sales role, never to creators: creators see their own numbers only through getOwnPrices, and
+  // never the hints). Fail-open: an unreadable profile shows no figures, never a failed page.
+  const ids = assets.map((a) => a.id);
+  const [profiles, categoryCards] = await Promise.all([
+    getTargetProfiles(ids.map((id) => ({ targetType: "creator_asset", targetId: id }))),
+    ids.length
+      ? prisma.campaignRateCard.findMany({ where: { targetType: "creator_asset", targetId: { in: ids }, category: { not: null } }, select: { targetId: true, category: true } })
+      : [],
+  ]);
+  const staffCategoryOf = new Map<string, string>();
+  for (const c of categoryCards) if (c.category && !staffCategoryOf.has(c.targetId)) staffCategoryOf.set(c.targetId, c.category);
+  const now = new Date();
+  return assets.map((a) => {
+    const profile = profiles.get(profileKey("creator_asset", a.id));
+    const stats = statsSummary(profile, now);
+    // Hints need measured figures: a page never measured has none (not "too few posts").
+    const hints: AudienceHint[] = stats
+      ? audienceHints({ followers: a.followerCount, medianViews: stats.medianViews, medianEngagements: stats.medianEngagements, postsSampled: stats.postsSampled })
+      : [];
+    return {
+      ...toAssetView(a),
+      listedFormats: (listedOf.get(a.id) ?? []).sort(),
+      tasks: a.tasks,
+      // "Already on our network": the duplicate exists even when its network row has since gone.
+      networkDuplicateOfName: a.networkDuplicateOf ? nameOf.get(a.networkDuplicateOf) ?? null : null,
+      /** Content languages (codes) — set by the creator or by staff. */
+      languages: profile?.languages ?? [],
+      /** The creator's own category suggestion ("Creator suggests: Food"). Brands never see it. */
+      profileCategory: profile?.category ?? null,
+      /** The category staff set on the rate card — what brands see. */
+      staffCategory: staffCategoryOf.get(a.id) ?? null,
+      /** Typical views (as of stats.fetchedAt). null = not measured yet. */
+      stats,
+      /** Why the last measurement failed (staff only; the last good figures are kept). */
+      statsError: profile?.statsError ?? null,
+      statsAttemptedAt: profile?.statsAttemptedAt ? profile.statsAttemptedAt.toISOString() : null,
+      /** A label the figures need (business discovery reel views), else null. */
+      statsNote: statsNoteFor(profile),
+      /** Things to check before listing the page — reasons to look, never proof. */
+      hints,
+      hintText: hints.map((h) => AUDIENCE_HINT_TEXT[h]),
+    };
+  });
 }
 export type AdminAssetView = Awaited<ReturnType<typeof toAdminAssetViews>>[number];
 
-export async function getCreatorDetail(id: string) {
+/**
+ * The staff creator page. `fullTax` (default true, the admin route) includes the full GSTIN / PAN;
+ * the Sales role's routes pass false.
+ */
+export async function getCreatorDetail(id: string, opts: { fullTax?: boolean } = {}) {
   const c = await prisma.creator.findUnique({
     where: { id },
     include: {
@@ -156,7 +201,7 @@ export async function getCreatorDetail(id: string) {
   const { connections, assets, ...creator } = c;
   const conn = currentConnection(connections);
   return {
-    creator: toAdminCreator(creator, reviewer?.name ?? null),
+    creator: toAdminCreator(creator, reviewer?.name ?? null, opts.fullTax !== false),
     connection: conn ? toConnectionView(conn) : null,
     assets: await toAdminAssetViews(assets),
   };
@@ -232,7 +277,7 @@ function reviewEmail(action: ReviewAction, name: string, note: string | null, ga
   }
 }
 
-export async function reviewCreator(id: string, action: ReviewAction, staffId: string, note?: string | null) {
+export async function reviewCreator(id: string, action: ReviewAction, staffId: string, note?: string | null, opts: { fullTax?: boolean } = {}) {
   const { from, to } = TRANSITIONS[action];
   const now = new Date();
   const reviewNote = note?.trim() || null;
@@ -290,7 +335,7 @@ export async function reviewCreator(id: string, action: ReviewAction, staffId: s
     if (!emailSent) console.warn(`[creator-admin] ${action} email for ${id} was not sent`);
   }
 
-  return { ...(await getCreatorDetail(id)), emailSent };
+  return { ...(await getCreatorDetail(id, opts)), emailSent };
 }
 
 // ── Page (asset) switch ───────────────────────────────────────────────────────

@@ -3,10 +3,15 @@ import Link from "next/link";
 import { LegalPage } from "@/components/site-shell";
 
 // The creator agreement. Plain English on purpose; it describes what the portal actually does.
+// 17 December 2026: section 6 — brands see a typical-views figure (worked out from how your recent
+// posts perform, including figures only you see in your insights) and the numbers of their booked posts.
+
+/** Bump whenever the terms' wording changes (and the API's CREATOR_TERMS_VERSION with it). */
+const UPDATED = "17 December 2026";
 
 export default function TermsPage() {
   return (
-    <LegalPage kicker="Creator agreement" title="Creator terms" updated="12 November 2026">
+    <LegalPage kicker="Creator agreement" title="Creator terms" updated={UPDATED}>
       <p>
         These terms are the agreement between you and Digital Sukoon Private Limited (“Digital Sukoon”, “we”, “us”) when you join
         Digital Sukoon Creators at creators.digitalsukoon.com. Please read them — by creating an account you agree to them. If you
@@ -55,7 +60,9 @@ export default function TermsPage() {
       <h2>6. Your content stays yours</h2>
       <p>
         Your pages, your audience and your own content remain yours. You give us permission to show your page&apos;s name, picture and
-        public statistics to brands considering a booking. The brand owns the promotional material it supplies; publishing it on your
+        public statistics to brands considering a booking, together with a typical-views figure we work out from how your recent posts
+        perform (including figures only you can see in your insights), and to show a brand the numbers of the posts it booked on your
+        page. The brand owns the promotional material it supplies; publishing it on your
         page does not transfer ownership of your page or your other content to anyone.
       </p>
 

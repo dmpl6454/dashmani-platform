@@ -4,10 +4,15 @@ import { LegalPage } from "@/components/site-shell";
 
 // Privacy policy for the creator portal. Linked from sign-up and listed as the Meta app's
 // privacy policy URL for the creator connect flow, so it names exactly what we read from Meta.
+// 17 December 2026: typical views shown to brands (worked out partly from figures only the creator
+// sees in their insights), the numbers of booked posts, bank / UPI details and payout records.
+
+/** Bump whenever the policy's wording changes. */
+const UPDATED = "17 December 2026";
 
 export default function PrivacyPage() {
   return (
-    <LegalPage kicker="Privacy" title="Privacy policy" updated="12 November 2026">
+    <LegalPage kicker="Privacy" title="Privacy policy" updated={UPDATED}>
       <p>
         This policy explains what Digital Sukoon Private Limited (“Digital Sukoon”, “we”, “us”) collects when you use Digital Sukoon
         Creators at creators.digitalsukoon.com, why, how long we keep it, and how to delete it. Questions or requests:{" "}
@@ -20,13 +25,15 @@ export default function PrivacyPage() {
         <li>Your name, email address, country and (if you give it) phone number.</li>
         <li>Your password, stored only as a one-way hash — we can&apos;t read it. If you sign in with Google, we receive your name and verified email from Google, nothing else.</li>
         <li>When you accepted the creator terms and confirmed you are 18 or older, and your account&apos;s review status and any note our team wrote about it.</li>
-        <li>To pay you: your GSTIN or PAN and the name on it. These are <strong>stored encrypted</strong>; only our team that makes payments can see the full number.</li>
+        <li>To pay you: your GSTIN or PAN and the name on it, and the bank account or UPI id you give us. These are <strong>stored encrypted</strong> and used only to pay you; only our team that makes payments can see the full numbers.</li>
+        <li>A record of each payment we make to you: the posts it covers, the amounts, GST and TDS, and where we sent the money.</li>
       </ul>
       <h3>From Facebook and Instagram (Meta)</h3>
       <ul>
         <li>Your Facebook user ID and name, which permissions you granted, and when the access expires.</li>
         <li>The access tokens Meta issues for your account and your Pages. These are <strong>stored encrypted</strong> and are never shown to anyone, including our staff.</li>
         <li>For each Page and Instagram professional account you choose to share: its ID, name, username, profile picture, follower and post counts, your role on the Page, whether we can publish to it, and its recent insights (such as views and engagement over 28 days).</li>
+        <li>How your recent posts perform — views, likes and comments — including figures only you can see in your insights (for example views), and the same numbers for the posts brands book through us.</li>
       </ul>
       <p>
         We do <strong>not</strong> read your personal Facebook profile, friends list, private messages, comments, ad accounts or payment
@@ -42,7 +49,7 @@ export default function PrivacyPage() {
       <ul>
         <li>To run your account: signing in, confirming your email, password resets and messages about your account.</li>
         <li>To review your profile: checking that the pages are yours, active, and that we can publish to them.</li>
-        <li>To offer your pages to brands: showing a page&apos;s name, picture and public statistics to brands considering a booking.</li>
+        <li>To offer your pages to brands: showing a page&apos;s name, picture, public statistics and a typical-views figure (worked out from how your recent posts perform) to brands considering a booking.</li>
         <li>To publish the campaigns you accept, report how they performed, and pay you.</li>
         <li>To prevent fraud and keep the service secure, and to meet legal obligations such as tax and accounting records.</li>
       </ul>
@@ -51,9 +58,11 @@ export default function PrivacyPage() {
       <h2>Who sees it</h2>
       <p>
         Our team, to review and support your account. Brands see only what is needed to choose a booking (page name, picture, public
-        statistics, and the booking price our team agrees with them) — never your asking price. We use service providers to host the
-        service and send email, under agreements that let them use the data only for us. We share data with authorities only when the
-        law requires it.
+        statistics, a typical-views figure for your page, and the booking price our team agrees with them) — never your asking price.
+        We read how your posts perform, including figures only you can see in your insights (for example views), and show brands a
+        typical-views figure for your page and the numbers of the posts they book. Your bank or UPI details are seen only by our team
+        that makes payments. We use service providers to host the service and send email, under agreements that let them use the data
+        only for us. We share data with authorities only when the law requires it.
       </p>
 
       <h2>How long we keep it</h2>
@@ -64,16 +73,21 @@ export default function PrivacyPage() {
           the portal, remove “Post Automation 2” on Facebook, close your account, or send us a data-deletion request through Meta.
         </li>
         <li>
-          <strong>Page details and insights</strong> (page names, pictures, follower counts and 28-day figures) are deleted within 30 days
+          <strong>Page details and insights</strong> (page names, pictures, follower counts, 28-day figures and typical views) are deleted within 30 days
           after a page is disconnected, your Facebook connection is removed (in the portal or by removing our app on Facebook), or your
           account is closed. A data-deletion request through Meta deletes them at once.
         </li>
         <li>
           <strong>When you close your account</strong>, we keep a basic record of it — your name, email address, country and the history of
           our reviews — so nobody can reuse your email address to sign up as you. Email{" "}
-          <a href="mailto:creators@digitalsukoon.com">creators@digitalsukoon.com</a> to have that record erased.
+          <a href="mailto:creators@digitalsukoon.com">creators@digitalsukoon.com</a> to have that record erased. If we still owe you for a
+          post, we also keep your bank or UPI details until it is settled, then delete them.
         </li>
-        <li>Records of any bookings and payments are kept for as long as tax and accounting law requires, then deleted.</li>
+        <li>
+          Records of any bookings and payments are kept for as long as tax and accounting law requires, then deleted. This includes the
+          records of each payment we make to you and the numbers of the posts brands booked, which stay part of the campaign&apos;s record
+          after a page is disconnected. A data-deletion request through Meta removes the numbers we read through your login.
+        </li>
         <li>Email links (confirmation and password reset) expire after 7 days and 24 hours respectively, and work only once.</li>
       </ul>
 

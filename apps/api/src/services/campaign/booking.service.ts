@@ -23,6 +23,9 @@ import { durationLimitSec } from "./media.service";
 import { overlayKey } from "./render.service";
 import { priceFor, resolveCatalogueTargets } from "./rate-card.service";
 import { notifyStaffResubmitted, notifyStaffWithdrawn } from "./delivery.service";
+import { landingHost, postTextFor, TRACKED_LINK_PLACEHOLDER, type TrackingText } from "@dashmani/shared/src/campaign/links";
+import { getTrackingMap, linkKey, linksEnabled, loadTrackingContext, trackedLinkLength, trackingEditable, type TrackingContext } from "./tracking.service";
+import { expectedViewsOf } from "./item-stats.service";
 
 // Campaign bookings — the client's side of the lifecycle and the one state-transition helper
 // every other module goes through.
@@ -120,6 +123,8 @@ const itemSelect = {
   // creator_asset = an independent creator's page (the creator confirms the post); the client
   // sees which of their accounts those are, and until when the creator has to answer.
   targetType: true,
+  // With targetType: the account a per-account coupon code is set on (PUT …/tracking/coupon).
+  targetId: true,
   creatorRespondBy: true,
   // ⚠️ No lastError: staff-only reasons and raw Meta error text. The creator's decline reason is
   // read here only to be shaped by clientDecline() (shapeBooking), never returned as-is.
@@ -146,13 +151,28 @@ export function itemOverlay(
   return { text, style, key, custom: key !== defaultKey };
 }
 
-/** The caption + hashtags an item posts with: its own when it has a caption override, else the booking's. */
+/**
+ * The caption + hashtags an item posts with: its own when it has a caption override, else the
+ * booking's. With `tracking` (and the item's platform + format), the caption ends with the
+ * tracking line — "Use code X" and, where a link can be tapped, the account's tracked link — on
+ * its own paragraph, unless the caption already carries them. With the platform + format, `text`
+ * is everything the post carries, as published (postTextFor: hashtags, YouTube's rules).
+ * A placeholder where the link goes (until it can be used) is fitted as long as the real link
+ * will be, so the caption is shortened where the post's will be.
+ */
 export function itemText(
   b: { caption: string | null; hashtags: string[] },
-  item: { captionOverride: string | null; hashtagsOverride: string[] },
-): { caption: string; hashtags: string[]; custom: boolean } {
-  if (item.captionOverride == null) return { caption: b.caption ?? "", hashtags: b.hashtags, custom: false };
-  return { caption: item.captionOverride, hashtags: item.hashtagsOverride, custom: true };
+  item: { captionOverride: string | null; hashtagsOverride: string[]; platform?: string; format?: string },
+  tracking?: TrackingText | null,
+): { caption: string; hashtags: string[]; custom: boolean; line?: string; text?: string } {
+  const base =
+    item.captionOverride == null
+      ? { caption: b.caption ?? "", hashtags: b.hashtags, custom: false }
+      : { caption: item.captionOverride, hashtags: item.hashtagsOverride, custom: true };
+  if (!item.platform || !item.format) return base;
+  // The line is never cut: a caption too long for both is shortened to make room (postCaption).
+  const full = postTextFor(base.caption, base.hashtags, item.platform, item.format, tracking ?? null, tracking?.link === TRACKED_LINK_PLACEHOLDER ? trackedLinkLength() : null);
+  return { ...base, ...(full.line ? { caption: full.caption, line: full.line } : {}), text: full.text };
 }
 
 /**
@@ -195,8 +215,9 @@ function summariseRenders(files: Array<{ custom: boolean; status: string }>): st
   return "done";
 }
 
-function shapeBooking(b: any, files?: Awaited<ReturnType<typeof resolveItemFiles>>) {
+function shapeBooking(b: any, files?: Awaited<ReturnType<typeof resolveItemFiles>>, trackingCtx?: TrackingContext) {
   const media = (b.media ?? []).map((m: any) => ({ ...m, bytes: Number(m.bytes) }));
+  const t = trackingCtx?.tracking.get(b.id) ?? null;
   return {
     id: b.id,
     name: b.name,
@@ -234,7 +255,22 @@ function shapeBooking(b: any, files?: Awaited<ReturnType<typeof resolveItemFiles
       ...i,
       creatorDecline: clientDecline({ status: i.status, creatorDeclineReason, creatorDecidedAt }),
       renderStatus: files ? summariseRenders(files.get(i.id) ?? []) : null,
+      // This account's own coupon code (null = it uses the campaign's). Once approved every
+      // account's code is frozen, so it then equals the campaign's unless one was set.
+      accountCoupon: trackingCtx?.links.get(linkKey(b.id, i.targetType, i.targetId))?.couponCode ?? null,
+      // The typical views it was bought on, frozen at checkout (brand only).
+      expectedViews: expectedViewsOf(b.pricingSnapshot, i.id),
     })),
+    // The brand's landing link + campaign code; null when neither is set.
+    tracking: t ? { landingUrl: t.landingUrl, destinationHost: landingHost(t.landingUrl), couponCode: t.couponCode } : null,
+    // The link and codes can be changed only before approval (409 TRACKING_LOCKED afterwards).
+    trackingEditable: trackingEditable(b.status),
+    // false while tracked links are switched off (production without TRACKED_LINK_BASE_URL):
+    // the page then offers the coupon code only.
+    linksAvailable: linksEnabled(),
+    // How long each account's tracked link will be (null while links are off): the preview fits
+    // the caption with a stand-in this long, so it is shortened where the post will be.
+    trackedLinkLength: trackedLinkLength(),
   };
 }
 
@@ -260,6 +296,7 @@ export async function listClientBookings(clientId: string) {
       items: { select: { status: true } },
     },
   });
+  const tracking = await getTrackingMap(rows.map((r) => r.id));
   return rows.map((r) => ({
     id: r.id,
     name: r.name,
@@ -276,6 +313,10 @@ export async function listClientBookings(clientId: string) {
     updatedAt: r.updatedAt,
     itemCount: r.items.length,
     liveCount: r.items.filter((i) => (LIVE_ITEM_STATUSES as readonly string[]).includes(i.status)).length,
+    tracking: (() => {
+      const t = tracking.get(r.id);
+      return t ? { landingUrl: t.landingUrl, destinationHost: landingHost(t.landingUrl), couponCode: t.couponCode } : null;
+    })(),
   }));
 }
 
@@ -292,7 +333,7 @@ export async function getClientBooking(clientId: string, id: string) {
   // Subtotal + GST + total: frozen at checkout, else worked out live from the current item prices
   // (the same computation checkout and the tax invoice use).
   const pricing = snapshotPricing(b.pricingSnapshot) ?? (b.items.length ? await campaignPricing(clientId, b.items.map((i: { pricePaise: number }) => i.pricePaise)) : null);
-  return { ...shapeBooking(b, await resolveItemFiles(b.id)), pricing };
+  return { ...shapeBooking(b, await resolveItemFiles(b.id), await loadTrackingContext([b.id])), pricing };
 }
 
 async function requireEditable(clientId: string, id: string, allowed: readonly BookingStatus[] = EDITABLE_BOOKING_STATUSES) {

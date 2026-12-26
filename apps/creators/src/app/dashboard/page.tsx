@@ -7,13 +7,15 @@ import { apiFetch, fetcher } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { errorSentence } from "@/lib/messages";
 import { fmtDate } from "@/lib/format";
+import { usePayoutAccount } from "@/lib/payout-account";
 import type { CreatorMe, CreatorMeWithChecklist, CreatorOfferList } from "@/lib/types";
 import { Banner, Loading, PageHead } from "@/components/ui";
 
 // Overview: the onboarding checklist from GET /v1/creator/me — everything after sign-up happens
 // here (owner, 2026-11-30): verify email → add pages (Instagram/YouTube/X by link, or Facebook) →
 // a page brands can book → prices →
-// WhatsApp booking requests (optional) → how you're paid (optional) → send for review.
+// WhatsApp booking requests (optional) → how you're paid (optional: tax details AND bank or UPI,
+// GET /v1/creator/me/payout-account) → send for review.
 
 export default function DashboardPage() {
   const { updateCreator } = useAuth();
@@ -283,16 +285,7 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
           </Step>
         )}
 
-        <Step n={me.whatsapp?.available ? 6 : 5} done={!!me.tax} title="How you're paid" optional>
-          {me.tax ? (
-            <p>Saved ({me.tax.hint}). <Link href="/settings#payout" className="text-indigo-light underline underline-offset-2">Change it</Link>.</p>
-          ) : (
-            <>
-              <p>Recommended. Add your GSTIN if you&apos;re GST registered (you invoice us and we pay your price plus GST), or your PAN if you&apos;re not (tax is deducted at source). We need it before your first payout.</p>
-              <Link href="/settings#payout" className="btn btn-ghost btn-sm mt-3">Add payout details <ArrowRight size={14} aria-hidden /></Link>
-            </>
-          )}
-        </Step>
+        <PayoutStep n={me.whatsapp?.available ? 6 : 5} me={me} />
 
         <Step n={me.whatsapp?.available ? 7 : 6} done={c.submitted} title="Send your profile for review">
           {me.status === "in_review" && <p>Sent on {fmtDate(me.submittedAt)}. We&apos;ll email you with the outcome.</p>}
@@ -325,5 +318,62 @@ function Checklist({ me, onChange }: { me: CreatorMeWithChecklist; onChange: (ne
         </Step>
       </ol>
     </section>
+  );
+}
+
+/**
+ * "How you're paid" (recommended — never needed to send for review): done only when BOTH the tax
+ * details (GSTIN or PAN, on /creator/me) and the bank account or UPI id (GET
+ * /v1/creator/me/payout-account) are on file. Until that answer arrives we don't say it's missing.
+ */
+function PayoutStep({ n, me }: { n: number; me: CreatorMeWithChecklist }) {
+  const { data: account, error } = usePayoutAccount();
+  const done = !!me.tax && !!account;
+  const taxHint = me.tax?.hint ? ` (${me.tax.hint})` : "";
+  if (done) {
+    return (
+      <Step n={n} done title="How you're paid" optional>
+        <p>
+          Your tax details{taxHint} and bank or UPI ({account.hint}) are saved.{" "}
+          <Link href="/settings#payout" className="text-indigo-light underline underline-offset-2">Change them</Link>.
+        </p>
+      </Step>
+    );
+  }
+  const next = !me.tax
+    ? { href: "/settings#payout", label: "Add tax details" }
+    : account === null
+      ? { href: "/settings#payout-account", label: "Add bank or UPI" }
+      : { href: "/settings#payout-account", label: "Open Settings" };
+  return (
+    <Step n={n} done={false} title="How you're paid" optional>
+      <p>Recommended. We need two things before your first payout:</p>
+      <ul className="mt-2 list-none flex flex-col gap-1.5">
+        <PayoutPart done={!!me.tax}>
+          {me.tax
+            ? `Tax details saved${taxHint}.`
+            : <>Your GSTIN if you&apos;re GST registered (you invoice us and we pay your price plus GST), or your PAN if you&apos;re not (tax is deducted at source).</>}
+        </PayoutPart>
+        <PayoutPart done={!!account}>
+          {account
+            ? `Bank or UPI saved (${account.hint}).`
+            : account === null
+              ? "The bank account or UPI id we pay you at."
+              : error
+                ? "We couldn't check your bank or UPI details just now — see Settings."
+                : "Checking your bank or UPI details…"}
+        </PayoutPart>
+      </ul>
+      <Link href={next.href} className="btn btn-ghost btn-sm mt-3">{next.label} <ArrowRight size={14} aria-hidden /></Link>
+    </Step>
+  );
+}
+
+function PayoutPart({ done, children }: { done: boolean; children: React.ReactNode }) {
+  return (
+    <li className="flex gap-2">
+      {done ? <Check size={14} strokeWidth={3} className="mt-1 shrink-0 text-success" aria-label="Done" /> : <Circle size={8} className="mt-1.5 shrink-0" aria-hidden />}
+      <span>{children}</span>
+    </li>
   );
 }

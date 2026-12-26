@@ -7,6 +7,7 @@ import {
   LINK_CODE_RE,
   TRACKED_LINK_PLACEHOLDER,
   UTM_MEDIUM,
+  captionHasCode,
   couponProblem,
   isLikelyBot,
   landingHost,
@@ -636,7 +637,8 @@ export async function setAdminTracking(
   // tracking was off can never be credited with a link or code, and we never ADD a link or code to
   // a post a creator has in front of them or has accepted (creator terms §3 and §5). Taking them
   // away (links off, or link and code both removed) still changes a post not yet up: that is the
-  // kill switch, and creators are emailed when their link goes off.
+  // kill switch, and creators are emailed whenever it takes a link or code out of a post of theirs
+  // that isn't up yet (creator terms §5; notifyTrackingChange).
   const restoresLink = !cur?.landingUrl && !!cur?.previousLandingUrl && !!landing;
   const addsLink = !cur?.landingUrl && !cur?.previousLandingUrl && !!landing;
   const addsCode = !cur?.couponCode && !!couponNext;
@@ -697,15 +699,31 @@ export async function setAdminTracking(
     }
   }
   if (inLinkStatus) await ensureLinks(bookingId);
-  // Creators who accepted are told when their link opens elsewhere, is turned off, or works again, and
-  // when the code is taken away with no link left (a code-only campaign, or links already off): posts
-  // not yet up then go out without it, account codes included (creator terms §5 says we email them).
-  // A first link needs no email: no creator has a post of this campaign in front of them yet (that is
-  // refused above), and the publisher puts the link into the posts it makes.
+  // Creators are told when their link opens elsewhere, is turned off or works again, and when the
+  // code comes out of the campaign or back (no link either way): creator terms §5 promises an email
+  // whenever a withdrawn link or code is taken out of a post that isn't up yet. A first link needs no
+  // email: no creator has a post of this campaign in front of them yet (that is refused above), and
+  // the publisher puts the link into the posts it makes.
   if (inLinkStatus) {
-    const codeOff = !landing && !cur?.landingUrl && !!cur?.couponCode && !next.couponCode;
-    const change = restoresLink ? "restored" : oldHost && oldHost !== newHost ? (newHost ? "moved" : "off") : codeOff ? "code_off" : null;
-    if (change) void notifyCreatorsOfLinkChange(bookingId, b.brand, newHost, change, !!next.couponCode).catch((err) => warnOnce("link change email failed", err));
+    const wasOn = !!cur?.landingUrl || !!cur?.couponCode;
+    const isOn = !!landing || !!next.couponCode;
+    const noLink = !landing && !cur?.landingUrl;
+    const change: TrackingChange | null = restoresLink
+      ? "restored"
+      : oldHost && oldHost !== newHost
+        ? newHost
+          ? "moved"
+          : "off"
+        : noLink && wasOn && !isOn
+          ? "code_off"
+          : noLink && !wasOn && isOn
+            ? "code_back"
+            : null;
+    if (change) {
+      const before = { landingUrl: cur?.landingUrl ?? null, couponCode: cur?.couponCode ?? null };
+      const after = { landingUrl: next.landingUrl, couponCode: next.couponCode };
+      void notifyTrackingChange(bookingId, b.brand, newHost, change, before, after).catch((err) => warnOnce("link change email failed", err));
+    }
   }
 }
 
@@ -782,63 +800,139 @@ export async function turnedOffLink(bookingId: string): Promise<{ landingUrl: st
   }
 }
 
-/**
- * Creators who accepted a post of this booking: their link now opens elsewhere, is off, or works again,
- * or the code was taken away with no link left. `codeStays`: the campaign still has a code after this
- * change. Without a link and a code, a post not yet up goes out with no tracking line at all, so its
- * account's coupon code comes out too (and comes back with the links). Each creator is told about a code
- * only when one of their posts not yet up had one. Many creators post by hand from text they copied, so
- * they are asked to copy it again.
- */
-async function notifyCreatorsOfLinkChange(
-  bookingId: string,
-  brand: string,
-  host: string | null,
-  change: "moved" | "off" | "restored" | "code_off",
-  codeStays: boolean,
-) {
-  const items = await prisma.campaignBookingItem.findMany({
-    where: { bookingId, targetType: "creator_asset", creatorId: { not: null }, creatorDecidedAt: { not: null }, creatorDeclineReason: null, status: { notIn: DEAD_ITEM_STATUSES } },
-    select: { id: true, creatorId: true, accountName: true, targetType: true, targetId: true, status: true },
-  });
-  const coded = new Set(
-    codeStays && change !== "code_off"
-      ? []
-      : (await prisma.campaignLink.findMany({ where: { bookingId, couponCode: { not: null } }, select: { targetType: true, targetId: true } })).map(
-          (r) => `${r.targetType}|${r.targetId}`,
-        ),
+type TrackingChange = "moved" | "off" | "restored" | "code_off" | "code_back";
+
+/** A post whose text the publisher may already have handed to the platform (or that may be up). */
+function textFixed(
+  i: { status: string; containerId: string | null; remotePostId: string | null; lockedUntil: Date | null; lastError: string | null },
+  now: Date,
+): boolean {
+  if (i.status !== "queued" && i.status !== "manual_pending") return false;
+  return (
+    i.containerId != null ||
+    i.remotePostId != null ||
+    (i.lockedUntil != null && i.lockedUntil > now) ||
+    MAY_BE_POSTED_PREFIXES.some((pre) => !!i.lastError?.startsWith(pre))
   );
-  type Row = (typeof items)[number];
-  const byCreator = new Map<string, Row[]>();
-  for (const i of items) byCreator.set(i.creatorId!, [...(byCreator.get(i.creatorId!) ?? []), i]);
-  for (const [creatorId, rows] of byCreator) {
-    // A post not yet up whose account has a code: the code leaves it (or comes back to it) with this change.
-    const codeMoves = !codeStays && rows.some((r) => !(LIVE_ITEM_STATUSES as readonly string[]).includes(r.status) && coded.has(`${r.targetType}|${r.targetId}`));
-    if (change === "code_off" && !codeMoves) continue;
+}
+
+/**
+ * Creators told about a change to the campaign's tracked link or coupon code, after it was saved.
+ * Each creator post's tracking line — "Use code X" unless the caption already names it, the link
+ * only where it can be tapped — is compared before and after. A post whose line changes and that
+ * isn't up yet gets the email creator terms §5 promises ("we may take it out of a post that isn't
+ * up yet; we email you when we do"): accepted posts, and posts still waiting for the creator's
+ * answer (a request they got earlier shows the old text). A post the publisher has started, or
+ * that may already be up, keeps its text and is left out. Creators who accepted also hear when
+ * the link itself opens elsewhere, goes off or works again (it may be in their bio, a story or a
+ * post already up).
+ */
+async function notifyTrackingChange(bookingId: string, brand: string, host: string | null, change: TrackingChange, before: TrackingRow, after: TrackingRow) {
+  const booking = await prisma.campaignBooking.findUnique({ where: { id: bookingId }, select: { id: true, status: true, reviewedById: true, caption: true } });
+  if (!booking) return;
+  const items = await prisma.campaignBookingItem.findMany({
+    where: { bookingId, targetType: "creator_asset", creatorId: { not: null }, creatorDeclineReason: null, status: { notIn: DEAD_ITEM_STATUSES } },
+    select: {
+      id: true, creatorId: true, accountName: true, targetType: true, targetId: true, platform: true, format: true, status: true,
+      creatorDecidedAt: true, creatorDeclineReason: true, containerId: true, remotePostId: true, lockedUntil: true, lastError: true, captionOverride: true,
+    },
+    orderBy: [{ createdAt: "asc" }, { accountName: "asc" }, { id: "asc" }],
+  });
+  if (!items.length) return;
+  const links = new Map<string, LinkRow>();
+  for (const r of await prisma.campaignLink.findMany({ where: { bookingId }, select: LINK_SELECT })) links.set(linkKey(bookingId, r.targetType, r.targetId), r);
+  // The parts of the line we add under this post's caption, under a given link and code.
+  const lineOf = (t: TrackingRow, i: (typeof items)[number]) => {
+    const tt = trackingTextFor({ tracking: new Map([[bookingId, t]]), links }, booking, i, { placeholder: true });
+    const caption = i.captionOverride ?? booking.caption ?? "";
+    return {
+      code: !!tt?.coupon && !captionHasCode(caption, tt.coupon),
+      link: !!tt?.link && linkTappable(i.platform, i.format) && !caption.includes(tt.link),
+    };
+  };
+  type Part = { pages: string[]; link: boolean; code: boolean };
+  type Who = { accepted: string[]; live: boolean; ids: string[]; gone: Part; back: Part; deciding: Part };
+  const part = (): Part => ({ pages: [], link: false, code: false });
+  const add = (p: Part, page: string, link: boolean, code: boolean) => {
+    if (!link && !code) return;
+    p.pages.push(page);
+    p.link ||= link;
+    p.code ||= code;
+  };
+  const now = new Date();
+  const byCreator = new Map<string, Who>();
+  for (const i of items) {
+    const accepted = i.creatorDecidedAt != null;
+    const deciding = !accepted && i.status === "awaiting_creator";
+    if (!accepted && !deciding) continue;
+    const w = byCreator.get(i.creatorId!) ?? { accepted: [], live: false, ids: [], gone: part(), back: part(), deciding: part() };
+    byCreator.set(i.creatorId!, w);
+    w.ids.push(i.id);
+    const live = (LIVE_ITEM_STATUSES as readonly string[]).includes(i.status);
+    if (accepted) w.accepted.push(i.accountName);
+    if (live) w.live = true;
+    if (live || textFixed(i, now)) continue;
+    const was = lineOf(before, i);
+    const now_ = lineOf(after, i);
+    if (deciding) add(w.deciding, i.accountName, was.link && !now_.link, was.code && !now_.code);
+    else {
+      add(w.gone, i.accountName, was.link && !now_.link, was.code && !now_.code);
+      add(w.back, i.accountName, !was.link && now_.link, !was.code && now_.code);
+    }
+  }
+  const linkNews = change === "moved" || change === "off" || change === "restored";
+  const what = (p: Part) => (p.link && p.code ? "the link and the coupon code" : p.link ? "the link" : "the coupon code");
+  const pagesOf = (names: string[]) => [...new Set(names)].map((n) => esc(n)).join(", ");
+  const para = (text: string) => `<p style="margin:0 0 12px">${text}</p>`;
+  const b = `<b>${esc(brand)}</b>`;
+  const to = `<b>${esc(host ?? "the brand's page")}</b>`;
+  for (const [creatorId, w] of byCreator) {
+    const tellsLink = linkNews && w.accepted.length > 0;
+    if (!tellsLink && !w.gone.pages.length && !w.back.pages.length && !w.deciding.pages.length) continue;
     const c = await prisma.creator.findUnique({ where: { id: creatorId }, select: { email: true, name: true, status: true } });
     if (!c || c.status === "closed") continue;
-    const pages = [...new Set(rows.map((r) => r.accountName))].map((n) => esc(n)).join(", ");
-    const hi = `<p style="margin:0 0 12px">Hi ${esc(c.name)},</p>`;
-    const copyAgain = "If you post it yourself, copy the text again from your booking page.";
-    const body =
-      change === "restored"
-        ? `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} works again and opens <b>${esc(host ?? "the brand's page")}</b>. It is the same link: if you took it down from your bio or a story, you can put it back.${codeMoves ? ` If your post isn't up yet, the coupon code is back in it too. ${copyAgain}` : ""}</p>`
-        : change === "moved"
-          ? `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} now opens <b>${esc(host ?? "the brand's page")}</b>. You don't need to change anything — your link stays the same.</p>`
-          : change === "code_off"
-            ? `${hi}<p style="margin:0 0 12px">The coupon code in your post for <b>${esc(brand)}</b> on ${pages} has been taken out. If your post isn't up yet, it goes up without the code. ${copyAgain} The rest of the booking is unchanged.</p>`
-            : `${hi}<p style="margin:0 0 12px">The tracked link in your post for <b>${esc(brand)}</b> on ${pages} has been turned off. If you added it to your bio or a story, you can take it down. If your post isn't up yet, it goes up without the link${codeMoves ? " or the coupon code" : ""}. ${copyAgain} The rest of the booking is unchanged.</p>`;
+    const paras = [para(`Hi ${esc(c.name)},`)];
+    const pages = pagesOf(w.accepted);
+    if (tellsLink && change === "moved") {
+      paras.push(para(`The tracked link in your post for ${b} on ${pages} now opens ${to}. You don't need to change anything — your link stays the same.`));
+    } else if (tellsLink && change === "off") {
+      paras.push(para(`The tracked link in your post for ${b} on ${pages} has been turned off. If you added it to your bio or a story, you can take it down.`));
+    } else if (tellsLink && change === "restored") {
+      paras.push(para(`The tracked link in your post for ${b} on ${pages} works again and opens ${to}. It is the same link: if you took it down from your bio or a story, you can put it back.`));
+    } else if (change === "off") {
+      paras.push(para(`${b} has turned off its tracked link.`));
+    } else if (change === "code_off") {
+      paras.push(para(`${b} has taken its coupon code out of the campaign.`));
+    } else if (change === "code_back") {
+      paras.push(para(`${b} has put its coupon code back in the campaign.`));
+    }
+    if (w.gone.pages.length) {
+      paras.push(para(`Your post on ${pagesOf(w.gone.pages)} isn't up yet, so it goes up without ${what(w.gone)}. If you post it yourself, copy the text again from your booking page.`));
+    }
+    if (w.back.pages.length) paras.push(para(`Your post on ${pagesOf(w.back.pages)} isn't up yet, so it goes up with ${what(w.back)} again.`));
+    if (w.deciding.pages.length) {
+      paras.push(
+        para(
+          `You haven't answered the booking for ${b} on ${pagesOf(w.deciding.pages)} yet. If you accept, the post goes up without ${what(w.deciding)}. A request we sent you earlier may still show the old text, so check the post on your booking page first.`,
+        ),
+      );
+    }
+    if (w.live && (change === "off" || change === "code_off")) paras.push(para("Posts already up stay as they are — please don't edit them."));
+    if (change === "off" || change === "code_off") paras.push(para("The rest of the booking is unchanged."));
+    const codeNews = change === "code_off" || change === "code_back";
     await sendCreatorEmail(
       c.email,
-      change === "restored"
-        ? `The link for ${brand} works again`
-        : change === "moved"
-          ? `The link for ${brand} now opens ${host}`
-          : change === "code_off"
-            ? `The coupon code for ${brand} was taken out`
-            : `The link for ${brand} was turned off`,
-      change === "code_off" ? "Your coupon code changed" : "Your tracked link changed",
-      `${body}<p style="margin:18px 0">${button(creatorLink(rows.length === 1 ? `/offers/view?id=${rows[0].id}` : "/offers"), "See your booking")}</p>`,
+      change === "moved"
+        ? `The link for ${brand} now opens ${host}`
+        : change === "off"
+          ? `The link for ${brand} was turned off`
+          : change === "restored"
+            ? `The link for ${brand} works again`
+            : change === "code_off"
+              ? `The coupon code for ${brand} was taken out`
+              : `The coupon code for ${brand} is back`,
+      codeNews ? "Your coupon code changed" : "Your tracked link changed",
+      `${paras.join("")}<p style="margin:18px 0">${button(creatorLink(w.ids.length === 1 ? `/offers/view?id=${w.ids[0]}` : "/offers"), "See your booking")}</p>`,
       { replyTo: CREATOR_SUPPORT_EMAIL },
     );
   }

@@ -832,38 +832,126 @@ describe("marketplace tracked links and post results", () => {
       expect(again.body.error.code).toBe("POSTS_ALREADY_LIVE");
     });
 
-    it("creators who accepted are told when their code comes out of a post not yet up, and only then", async () => {
+    it("a creator is emailed when a withdrawn link or code comes out of a post of theirs that isn't up yet, and only then", async () => {
       const mails = () => vi.mocked(sendEmail).mock.calls.map((c) => ({ subject: String(c[0]?.subject ?? c[1] ?? ""), html: String(c[0]?.html ?? c[2] ?? "") }));
+      const aboutBrandQ = () => mails().filter((m) => m.subject.includes("for Brand Q"));
+      const settle = () => new Promise((r) => setTimeout(r, 300));
+      const creatorPost = (extra: Partial<ItemSpec> = {}): ItemSpec => ({ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true, ...extra });
+
       // A code-only campaign: taking the code out changes the accepted post, so the creator is emailed.
-      const codeOnly = await makeBooking({
-        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
-        tracking: { couponCode: "DIWALI10" },
-      });
+      const codeOnly = await makeBooking({ items: [creatorPost()], tracking: { couponCode: "DIWALI10" } });
       await ensureLinks(codeOnly.id);
       vi.mocked(sendEmail).mockClear();
       expect((await asAdmin().put(`/admin/campaigns/${codeOnly.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
-      await vi.waitFor(() => expect(mails().some((m) => m.subject.includes("coupon code for Brand Q was taken out"))).toBe(true));
-      // A link-only campaign whose post never had a code: the links-off email doesn't mention one.
-      const linkOnly = await makeBooking({
-        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
-        tracking: { landingUrl: LANDING },
+      await vi.waitFor(() => expect(aboutBrandQ().some((m) => m.subject.includes("coupon code for Brand Q was taken out"))).toBe(true));
+      expect(aboutBrandQ()[0].html).toContain("goes up without the coupon code");
+
+      // Still deciding: the request they got shows the old text, so they are told too.
+      const deciding = await makeBooking({ items: [creatorPost({ status: "awaiting_creator", accepted: false })], tracking: { couponCode: "DIWALI10" } });
+      await ensureLinks(deciding.id);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${deciding.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      await vi.waitFor(() => expect(aboutBrandQ().length).toBe(1));
+      expect(aboutBrandQ()[0].html).toContain("You haven't answered the booking");
+      expect(aboutBrandQ()[0].html).toContain("goes up without the coupon code");
+
+      // The post is already up: nothing about it changes, so no email.
+      const live = await makeBooking({
+        items: [creatorPost({ status: "posted_manual", permalink: "https://www.facebook.com/reel/7001", postedAt: new Date() })],
+        tracking: { couponCode: "DIWALI10" },
       });
+      await ensureLinks(live.id);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${live.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      await settle();
+      expect(aboutBrandQ()).toEqual([]);
+
+      // The publisher has started the post (its text is with the platform): it goes up as it is, so no email.
+      const started = await makeBooking({ items: [creatorPost()], tracking: { couponCode: "DIWALI10" } });
+      await ensureLinks(started.id);
+      await prisma.campaignBookingItem.update({ where: { id: started.items[0].id }, data: { containerId: "17890001" } });
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${started.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      await settle();
+      expect(aboutBrandQ()).toEqual([]);
+
+      // The caption already names the code: we never added it, so taking it out changes nothing.
+      const named = await makeBooking({ caption: "Glow up this Diwali — use code DIWALI10", items: [creatorPost()], tracking: { couponCode: "DIWALI10" } });
+      await ensureLinks(named.id);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${named.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      await settle();
+      expect(aboutBrandQ()).toEqual([]);
+
+      // The link stays: each account keeps the code it had, so removing the campaign code changes no post.
+      const linked = await makeBooking({ items: [creatorPost()], tracking: { landingUrl: LANDING, couponCode: "DIWALI10" } });
+      await ensureLinks(linked.id);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${linked.id}/tracking`, { landingUrl: LANDING, couponCode: null })).status).toBe(200);
+      await settle();
+      expect(aboutBrandQ()).toEqual([]);
+
+      // A link-only campaign whose post never had a code: the links-off email doesn't mention one.
+      const linkOnly = await makeBooking({ items: [creatorPost()], tracking: { landingUrl: LANDING } });
       await ensureLinks(linkOnly.id);
       vi.mocked(sendEmail).mockClear();
       expect((await asAdmin().put(`/admin/campaigns/${linkOnly.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
-      await vi.waitFor(() => expect(mails().some((m) => m.subject.includes("link for Brand Q was turned off"))).toBe(true));
-      const off = mails().find((m) => m.subject.includes("link for Brand Q was turned off"))!;
-      expect(off.html).not.toContain("coupon code");
-      // The same with a code on the account but none on the campaign: the code comes out too, and says so.
-      const accountCode = await makeBooking({
-        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
-        tracking: { landingUrl: LANDING },
-      });
+      await vi.waitFor(() => expect(aboutBrandQ().some((m) => m.subject.includes("link for Brand Q was turned off"))).toBe(true));
+      expect(aboutBrandQ()[0].html).toContain("goes up without the link.");
+      expect(aboutBrandQ()[0].html).not.toContain("coupon code");
+
+      // A code on the account but none on the campaign: with the link off, the code comes out too.
+      const accountCode = await makeBooking({ items: [creatorPost()], tracking: { landingUrl: LANDING } });
       await ensureLinks(accountCode.id);
       await prisma.campaignLink.updateMany({ where: { bookingId: accountCode.id }, data: { couponCode: "ASHA5" } });
       vi.mocked(sendEmail).mockClear();
       expect((await asAdmin().put(`/admin/campaigns/${accountCode.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
-      await vi.waitFor(() => expect(mails().some((m) => m.html.includes("without the link or the coupon code"))).toBe(true));
+      await vi.waitFor(() => expect(aboutBrandQ().some((m) => m.html.includes("goes up without the link and the coupon code"))).toBe(true));
+    });
+
+    it("links turned back on: the email says what comes back into a post that isn't up yet", async () => {
+      const mails = () => vi.mocked(sendEmail).mock.calls.map((c) => ({ subject: String(c[0]?.subject ?? c[1] ?? ""), html: String(c[0]?.html ?? c[2] ?? "") }));
+      const works = () => mails().filter((m) => m.subject.includes("link for Brand Q works again"));
+      const S = 1000;
+      // Links off with the code kept: the code never left, so only the link comes back (whatever staff
+      // do to the campaign code meanwhile).
+      const kept = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
+        tracking: { landingUrl: LANDING, couponCode: "EARLY10" },
+      });
+      await ensureLinks(kept.id);
+      await prisma.campaignBookingItem.update({ where: { id: kept.items[0].id }, data: { creatorDecidedAt: new Date(Date.now() - 60 * S) } });
+      expect((await asAdmin().put(`/admin/campaigns/${kept.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${kept.id}/tracking`, { landingUrl: LANDING, couponCode: null })).status).toBe(200);
+      await vi.waitFor(() => expect(works().length).toBe(1));
+      expect(works()[0].html).toContain("goes up with the link again");
+      expect(works()[0].html).not.toContain("coupon code");
+      // Link and code both off: the account's own code comes back with the link.
+      const both = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
+        tracking: { landingUrl: LANDING },
+      });
+      await ensureLinks(both.id);
+      await prisma.campaignLink.updateMany({ where: { bookingId: both.id }, data: { couponCode: "ASHA5" } });
+      await prisma.campaignBookingItem.update({ where: { id: both.items[0].id }, data: { creatorDecidedAt: new Date(Date.now() - 60 * S) } });
+      expect((await asAdmin().put(`/admin/campaigns/${both.id}/tracking`, { landingUrl: null, disableLinks: true })).status).toBe(200);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${both.id}/tracking`, { landingUrl: LANDING })).status).toBe(200);
+      await vi.waitFor(() => expect(works().length).toBe(1));
+      expect(works()[0].html).toContain("goes up with the link and the coupon code again");
+      // A code-only campaign whose code comes back: the creator who accepted it with the code is told.
+      const coded = await makeBooking({
+        items: [{ targetType: "creator_asset", targetId: creatorPageId, platform: "facebook", status: "queued", creator: true, accepted: true }],
+        tracking: { couponCode: "DIWALI10" },
+      });
+      await prisma.campaignBookingItem.update({ where: { id: coded.items[0].id }, data: { creatorDecidedAt: new Date(Date.now() - 60 * S) } });
+      await ensureLinks(coded.id);
+      expect((await asAdmin().put(`/admin/campaigns/${coded.id}/tracking`, { landingUrl: null, couponCode: null })).status).toBe(200);
+      vi.mocked(sendEmail).mockClear();
+      expect((await asAdmin().put(`/admin/campaigns/${coded.id}/tracking`, { landingUrl: null, couponCode: "DIWALI10" })).status).toBe(200);
+      await vi.waitFor(() => expect(mails().some((m) => m.subject.includes("coupon code for Brand Q is back"))).toBe(true));
+      expect(mails().find((m) => m.subject.includes("is back"))!.html).toContain("goes up with the coupon code again");
     });
 
     it("the history names both full links of a same-site change, however long", async () => {

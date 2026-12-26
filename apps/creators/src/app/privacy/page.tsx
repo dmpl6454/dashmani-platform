@@ -69,7 +69,7 @@ export default function PrivacyPage() {
       <p>
         Our team, to review and support your account. Brands see only what is needed to choose a booking (page name, picture, public
         statistics, your page&apos;s views and engagement rate over the last 28 days, a typical-views figure for your page, the languages
-        you set for it, and the booking price our team agrees with them) — never your asking price. If you decline a booking, the brand
+        set for it, and the booking price our team agrees with them) — never your asking price. If you decline a booking, the brand
         sees the reason you give. We read how your page and posts perform, including figures only you
         can see in your insights (for example views), and show brands those 28-day figures, a typical-views figure for your page and the
         numbers of the posts they book. Your full bank or UPI details are seen only by our team that makes payments. Our accountants see

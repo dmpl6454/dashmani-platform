@@ -183,7 +183,7 @@ function InvoiceUs({ to, posts, waitingPosts, creatorName }: { to: InvoiceTo; po
       <div>
         <h2 id="invoice-title" className="text-xl font-extrabold tracking-[-0.03em]">Invoice us for these posts</h2>
         <p className="mt-1 text-sm text-ink-3 leading-relaxed max-w-2xl">
-          You&apos;re GST registered, so we pay against your GST invoice: your price plus GST. Send us a GST invoice for the posts below (one invoice can cover them all),
+          You&apos;re GST registered, so we pay against your GST invoice: your price plus GST. Send us a GST invoice for the posts below,
           addressed to:
         </p>
       </div>

@@ -99,7 +99,7 @@ describe("Continue with WhatsApp", () => {
     const s = await start();
     await text(`Hi! ${s.text}`);
     const confirm = lastTo();
-    expect(confirm.to).toBe(NUMBER);
+    expect(confirm.to).toBe(`+${NUMBER}`);
     expect(confirm.type).toBe("interactive");
     const yesId = confirm.interactive.action.buttons[0].reply.id as string;
     expect((await status(s.pollToken)).body.data).toEqual({ status: "confirm_on_phone", numberHint: "••••5678" });
@@ -181,6 +181,10 @@ describe("Continue with WhatsApp", () => {
 
   it("an unknown code is told it expired; ordinary chat from a stranger gets no reply", async () => {
     await text("LOGIN ZZZZZZZZ");
+    expect(lastTo().text.body).toMatch(/expired/);
+    // Words around a code-shaped token still make it a sign-in attempt.
+    sent = [];
+    await text("Hi! LOGIN ZZZZZZZZ please");
     expect(lastTo().text.body).toMatch(/expired/);
     sent = [];
     await text("hello", "919700000002");

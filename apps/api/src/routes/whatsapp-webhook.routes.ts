@@ -1,6 +1,7 @@
 import express, { Router, Request, Response } from "express";
 import { AppError } from "../middleware/error-handler";
 import { handleWhatsappWebhook, verifyWebhookChallenge } from "../services/creator/creator-whatsapp.service";
+import { whatsappConfig } from "../services/creator/creator-whatsapp-config";
 
 // WhatsApp Cloud API webhook (creator booking requests). ⚠️ Mounted in app.ts BEFORE the global
 // JSON parser: Meta's signature is an HMAC of the exact raw bytes.
@@ -21,7 +22,26 @@ router.get("/", (req: Request, res: Response) => {
   }
 });
 
-router.post("/", express.raw({ type: () => true, limit: "1mb" }), async (req: Request, res: Response) => {
+// Meta batches up to 3 MB of updates in one delivery (statuses of the employee posting alerts
+// share this number); a delivery over the limit was answered 500 and retried for days.
+const rawBody = express.raw({ type: () => true, limit: "4mb" });
+
+// Meta signs every delivery. One without a well-formed signature is refused before its body is
+// read, so nobody can make the API hold megabytes for an unsigned request (this path skips the
+// rate limiter). A wrong but well-formed signature is refused by the handler, which says so in
+// the log (a wrong WHATSAPP_APP_SECRET looks exactly like that).
+function signedBody(req: Request, res: Response, next: (err?: unknown) => void) {
+  if (whatsappConfig.enabled() && !/^sha256=[0-9a-f]{64}$/i.test(req.header("x-hub-signature-256") ?? "")) {
+    return res.status(400).json({ success: false, error: { code: "BAD_SIGNATURE", message: "Signature mismatch" } });
+  }
+  rawBody(req, res, (err?: unknown) => {
+    if (!err) return next();
+    const tooLarge = (err as { type?: string }).type === "entity.too.large";
+    return res.status(tooLarge ? 413 : 400).json({ success: false, error: { code: tooLarge ? "TOO_LARGE" : "BAD_BODY", message: "The body could not be read" } });
+  });
+}
+
+router.post("/", signedBody, async (req: Request, res: Response) => {
   try {
     const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     const result = await handleWhatsappWebhook(raw, req.header("x-hub-signature-256") ?? undefined);

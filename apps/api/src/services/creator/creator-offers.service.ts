@@ -36,7 +36,7 @@ const creatorActor = (id: string): Actor => ({ type: "creator", id });
 const MIN_RESPONSE_MS = 6 * 3600_000;
 /** Offers expired per job run (the job runs every 10 minutes). */
 const EXPIRE_BATCH = 50;
-const BOOKING_LIVE = ["approved", "publishing"];
+export const BOOKING_LIVE = ["approved", "publishing"];
 /** The decline reason the expiry job writes (the creator never answered). */
 const NO_ANSWER = CREATOR_NO_ANSWER_REASON;
 /** A recorded link may still be corrected after the campaign settles (the client keeps the link). */

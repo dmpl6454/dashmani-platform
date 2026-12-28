@@ -60,12 +60,15 @@ export async function resendToCreator(clientId: string, bookingId: string, itemI
     ({ offered, toStaff } = await offerCreatorItems(tx, bookingId));
   });
 
+  // The creator first (email and WhatsApp), before the History lines: those can be slow or fail.
+  if (offered.length) {
+    void notifyCreatorsOfOffers(offered);
+    void queueWhatsappOffers(offered);
+  }
   const changed = caption !== item.captionOverride || hashtags.join(" ") !== item.hashtagsOverride.join(" ");
   await logBookingEvent(bookingId, { type: "client", id: clientId }, `${note}${changed ? " with a new caption" : " unchanged"}`);
   for (const t of toStaff) await logBookingEvent(bookingId, { type: "system" }, `Creator page unavailable — ${t.accountName}: ${t.reason}`);
   if (offered.length) {
-    void notifyCreatorsOfOffers(offered);
-    void queueWhatsappOffers(offered);
     void notifyStaffBell(bookingId, "A client sent a declined post back to the creator", `${item.accountName}: no refund needed unless the creator declines again.`);
   } else if (toStaff.length) {
     void notifyStaffBell(bookingId, "A creator page couldn't be offered", `${toStaff.map((t) => `${t.accountName}: ${t.reason}`).join("; ")}. Post it another way, or refund it.`);

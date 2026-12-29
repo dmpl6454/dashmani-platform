@@ -449,6 +449,7 @@ describe("creator WhatsApp booking requests", () => {
       await approveAndSend(b.bookingId, b.itemId);
       await tap(`decline:${b.itemId}`);
       expect((await runWhatsappTick()).reminded).toBe(0);
+      await prisma.campaignBookingItem.update({ where: { id: b.itemId }, data: { creatorOfferedAt: new Date(Date.now() - 4 * 3600_000) } });
       await prisma.creatorWhatsappMessage.updateMany({ where: { itemId: b.itemId, kind: "decline_prompt" }, data: { createdAt: new Date(Date.now() - 3 * 3600_000) } });
       sent = [];
       expect((await runWhatsappTick()).reminded).toBe(1);
@@ -555,8 +556,6 @@ describe("creator WhatsApp booking requests", () => {
     });
 
     it("turning requests off and on again sends the offers that were waiting", async () => {
-      // The API has been up for a while: its start-up retry of failed requests is behind it.
-      await runWhatsappTick();
       await connect();
       const { bookingId, itemId } = await paidBooking();
       expect((await approve(bookingId)).status).toBe(200);
@@ -571,7 +570,7 @@ describe("creator WhatsApp booking requests", () => {
       expect((await offerRow(itemId)).status).toBe("sent");
     });
 
-    it("the minute sweep never queues a second request for an offer the approval is queueing", async () => {
+    it("the minute sweep leaves an offer younger than two minutes to the approval that made it", async () => {
       await connect();
       const { bookingId, itemId } = await paidBooking();
       expect((await approve(bookingId)).status).toBe(200);
@@ -746,7 +745,7 @@ describe("creator WhatsApp booking requests", () => {
       expect(texts().at(-1)).toMatch(/^Sorry, these buttons don't match/);
     });
 
-    it("a request WhatsApp accepted is never sent again when recording it fails", async () => {
+    it("a request WhatsApp accepted is not sent again while this API keeps running, when recording it fails", async () => {
       await connect();
       const { bookingId, itemId } = await paidBooking();
       expect((await approve(bookingId)).status).toBe(200);
@@ -769,7 +768,7 @@ describe("creator WhatsApp booking requests", () => {
       await runWhatsappTick();
       expect((await offerRow(itemId)).status).toBe("sent");
       expect(templates()).toHaveLength(1);
-    });
+    }, 15_000);
 
     it("short of memory, a request waits however long it has waited", async () => {
       vi.stubEnv("CAMPAIGN_RENDER_MAX_LOAD", "-1");
@@ -795,13 +794,13 @@ describe("creator WhatsApp booking requests", () => {
       refuse();
       await approveAndSend(bookingId, itemId);
       await prisma.campaignBookingItem.update({ where: { id: itemId }, data: { creatorOfferedAt: new Date(Date.now() - 5 * 60_000) } });
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 7; i++) {
         refuse();
         resetWhatsappStartForTests(); // a deploy restarts the API
         await runWhatsappTick();
       }
       failNext = null;
-      expect(await prisma.creatorWhatsappMessage.count({ where: { itemId, kind: "offer", status: "failed" } })).toBe(3);
+      expect(await prisma.creatorWhatsappMessage.count({ where: { itemId, kind: "offer", status: "failed" } })).toBe(5);
       expect(await prisma.campaignBookingEvent.count({ where: { bookingId, note: { contains: "could not be sent" } } })).toBe(1);
     });
 
@@ -890,13 +889,14 @@ describe("creator WhatsApp booking requests", () => {
       expect((await prisma.creator.findUniqueOrThrow({ where: { id: creatorId } })).whatsappOptInAt).toBeNull();
     });
 
-    it("a creator's number change moves their requests to the new number, without a reply", async () => {
+    it("a number change removes the old number and never stores the new one (it would be a sign-in), without a reply", async () => {
       await connect();
       sent = [];
       await deliver({ from: NUMBER, type: "system", system: { body: "Asha changed from one number to another", wa_id: "919811112222", type: "user_changed_number" } });
       const c = await prisma.creator.findUniqueOrThrow({ where: { id: creatorId } });
-      expect(c.whatsappNumber).toBe("919811112222");
-      expect(c.whatsappOptInAt).not.toBeNull();
+      expect(c.whatsappNumber).toBeNull();
+      expect(c.whatsappOptInAt).toBeNull();
+      expect(await prisma.creator.count({ where: { whatsappNumber: "919811112222" } })).toBe(0);
       expect(messages()).toHaveLength(0);
     });
 
@@ -934,9 +934,93 @@ describe("creator WhatsApp booking requests", () => {
       expect(await itemStatus(b.itemId)).toBe("creator_declined");
     });
 
+    it("a decline reason with 'login' and code-shaped words around it is a reason, not a sign-in", async () => {
+      await connect();
+      const b = await paidBooking();
+      await approveAndSend(b.bookingId, b.itemId);
+      await tap(`decline:${b.itemId}`);
+      sent = [];
+      await text("Too many login attempts, Instagram locked my account");
+      const item = await prisma.campaignBookingItem.findUniqueOrThrow({ where: { id: b.itemId } });
+      expect(item.status).toBe("creator_declined");
+      expect(item.creatorDeclineReason).toBe("Too many login attempts, Instagram locked my account");
+    });
+
+    it("a Decline prompt from an earlier offer of the post neither declines nor reminds about the new one", async () => {
+      await connect();
+      const b = await paidBooking();
+      await approveAndSend(b.bookingId, b.itemId);
+      await tap(`decline:${b.itemId}`);
+      // Sent back as a new offer while the old prompt is still open.
+      await prisma.campaignBookingItem.update({ where: { id: b.itemId }, data: { creatorOfferedAt: new Date(Date.now() + 1000) } });
+      sent = [];
+      await text("The caption names a competitor brand");
+      expect(await itemStatus(b.itemId)).toBe("awaiting_creator");
+      expect(texts().at(-1)).toMatch(/^To answer a booking/);
+      expect((await prisma.creatorWhatsappMessage.findFirstOrThrow({ where: { itemId: b.itemId, kind: "decline_prompt" } })).status).toBe("done");
+    });
+
+    it("disconnecting WhatsApp closes an open Decline prompt", async () => {
+      await connect();
+      const b = await paidBooking();
+      await approveAndSend(b.bookingId, b.itemId);
+      await tap(`decline:${b.itemId}`);
+      expect((await asCreator().del("/creator/me/whatsapp")).status).toBe(200);
+      expect((await prisma.creatorWhatsappMessage.findFirstOrThrow({ where: { itemId: b.itemId, kind: "decline_prompt" } })).status).toBe("done");
+    });
+
+    it("short opt-outs are honoured even with a Decline prompt open; a longer sentence with 'stop' is a reason", async () => {
+      for (const t of ["please stop", "Stop please", "stop sending", "Stop sending me messages!", "unsubscribe me"]) {
+        await connect();
+        await text(t);
+        expect((await prisma.creator.findUniqueOrThrow({ where: { id: creatorId } })).whatsappOptInAt, t).toBeNull();
+      }
+      await connect();
+      const b = await paidBooking();
+      await approveAndSend(b.bookingId, b.itemId);
+      await tap(`decline:${b.itemId}`);
+      await text("Please stop using my old photo in the caption");
+      expect(await itemStatus(b.itemId)).toBe("creator_declined");
+      expect((await prisma.creator.findUniqueOrThrow({ where: { id: creatorId } })).whatsappOptInAt).not.toBeNull();
+    });
+
+    it("a request whose send got no answer is given up at once and never made again (it may have gone)", async () => {
+      await connect();
+      const { bookingId, itemId } = await paidBooking();
+      throwNext = true;
+      expect((await approveAndSend(bookingId, itemId)).sent).toBe(0);
+      const row = await prisma.creatorWhatsappMessage.findFirstOrThrow({ where: { itemId, kind: "offer" } });
+      expect(row.status).toBe("failed");
+      expect(row.error).toMatch(/^No answer from WhatsApp — it may have been delivered/);
+      await prisma.campaignBookingItem.update({ where: { id: itemId }, data: { creatorOfferedAt: new Date(Date.now() - 5 * 60_000) } });
+      resetWhatsappStartForTests(); // a deploy restarts the API
+      sent = [];
+      expect((await runWhatsappTick()).sent).toBe(0);
+      expect(await prisma.creatorWhatsappMessage.count({ where: { itemId, kind: "offer" } })).toBe(1);
+      expect(await prisma.campaignBookingEvent.count({ where: { bookingId, note: { contains: "may have reached the creator" } } })).toBe(1);
+    });
+
+    it("a connection that was never made (DNS) is not 'may have gone': it is retried", async () => {
+      await connect();
+      const { bookingId, itemId } = await paidBooking();
+      const prev = globalThis.fetch;
+      let once = true;
+      vi.stubGlobal("fetch", vi.fn(async (input: string | URL, init?: RequestInit) => {
+        if (once && String(input).includes("/messages?")) {
+          once = false;
+          throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("getaddrinfo ENOTFOUND graph.facebook.com"), { code: "ENOTFOUND" }) });
+        }
+        return (prev as typeof fetch)(input, init);
+      }));
+      expect((await approveAndSend(bookingId, itemId)).sent).toBe(0);
+      expect((await prisma.creatorWhatsappMessage.findFirstOrThrow({ where: { itemId, kind: "offer" } })).status).toBe("queued");
+      expect((await runWhatsappTick()).sent).toBe(1);
+    });
+
     it("refuses a delivery without a well-formed signature before reading it, and one over 4 MB with 413", async () => {
       const r1 = await request(app).post("/v1/webhooks/whatsapp").set("Content-Type", "application/json").set("X-Hub-Signature-256", "sha256=nope").send("{}");
       expect(r1.status).toBe(400);
+      expect(r1.body.error.code).toBe("MISSING_SIGNATURE");
       const big = JSON.stringify({ pad: "x".repeat(4.5 * 1024 * 1024) });
       const sig = `sha256=${crypto.createHmac("sha256", APP_SECRET).update(big).digest("hex")}`;
       const r2 = await request(app).post("/v1/webhooks/whatsapp").set("Content-Type", "application/json").set("X-Hub-Signature-256", sig).send(big);

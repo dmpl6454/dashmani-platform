@@ -182,9 +182,12 @@ describe("Continue with WhatsApp", () => {
   it("an unknown code is told it expired; ordinary chat from a stranger gets no reply", async () => {
     await text("LOGIN ZZZZZZZZ");
     expect(lastTo().text.body).toMatch(/expired/);
-    // Words around a code-shaped token still make it a sign-in attempt.
+    // With words around it, a dead code is not answered as a sign-in: "too many login attempts"
+    // has the same shape and is a creator's decline reason.
     sent = [];
     await text("Hi! LOGIN ZZZZZZZZ please");
+    expect(sent).toHaveLength(0);
+    await text("LOGIN ZZZZZZZZ.");
     expect(lastTo().text.body).toMatch(/expired/);
     sent = [];
     await text("hello", "919700000002");

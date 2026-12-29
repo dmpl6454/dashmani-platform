@@ -32,7 +32,8 @@ const rawBody = express.raw({ type: () => true, limit: "4mb" });
 // the log (a wrong WHATSAPP_APP_SECRET looks exactly like that).
 function signedBody(req: Request, res: Response, next: (err?: unknown) => void) {
   if (whatsappConfig.enabled() && !/^sha256=[0-9a-f]{64}$/i.test(req.header("x-hub-signature-256") ?? "")) {
-    return res.status(400).json({ success: false, error: { code: "BAD_SIGNATURE", message: "Signature mismatch" } });
+    // Its own code: a missing header is not a wrong secret (BAD_SIGNATURE, from the handler).
+    return res.status(400).json({ success: false, error: { code: "MISSING_SIGNATURE", message: "No well-formed X-Hub-Signature-256 header" } });
   }
   rawBody(req, res, (err?: unknown) => {
     if (!err) return next();

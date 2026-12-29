@@ -140,19 +140,25 @@ does not reach us (the check's sections 8 to 10 say where it goes).
 
 How requests behave (since 28 Dec 2026):
 
-- A request waits while the server's load is above 1.5, at most `WHATSAPP_BUSY_WAIT_MIN` minutes
-  (10), then goes anyway. Short of memory (under `WHATSAPP_PREVIEW_MIN_FREE_MB`, 150 MB free) it
-  waits however long: the server has 2 GB. The reason is kept on the request.
+- A request waits while the server's load is above 1.5 (`CAMPAIGN_RENDER_MAX_LOAD`), at most
+  `WHATSAPP_BUSY_WAIT_MIN` minutes (10), then goes anyway. Short of memory (under
+  `WHATSAPP_PREVIEW_MIN_FREE_MB`, 150 MB free) it waits however long: the server has 2 GB. Nothing
+  else holds it (the render worker's own 300 MB rule does not apply to the small preview). The
+  reason is kept on the request.
 - An open offer that never got a request (the creator connected WhatsApp after the offer, or
   WhatsApp was off then) gets one within about 3 minutes of the offer. A request that failed or
   was skipped is made again once after each API restart, and once when the creator connects
-  again; at most 3 failed requests per offer. So after fixing a template or a setting,
-  `pm2 restart api` sends the open offers.
+  again; at most 5 failed or skipped requests per offer. So after fixing a template or a setting,
+  `pm2 restart api` sends the open offers — fix the Meta side before deploying a new version, or
+  every deploy meanwhile uses up one of the 5. A request whose send got no answer at all from
+  WhatsApp (a timeout) may have reached the creator: it is never made again.
 - No request is sent with under 30 minutes left to answer, for a page our team switched off, or
   once the creator answered, turned requests off or changed number while the preview was made.
 - A tap on an older request of a post that was sent back gets "this request was replaced";
-  `STOP.` and `unsubscribe` work like `STOP`; when a creator changes their WhatsApp number,
-  requests follow them to the new one.
+  short opt-outs (`STOP.`, `please stop`, `stop sending me messages`, `unsubscribe me`) work like
+  `STOP`; when a creator changes their WhatsApp number, the old number is removed from their
+  account and they connect the new one in Settings (it is not moved automatically: the number is
+  also their "Continue with WhatsApp" sign-in, so only the creator may set it).
 
 ## Switch off
 

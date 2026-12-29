@@ -10,7 +10,7 @@ import { scrubSecrets } from "../../utils/token-crypto";
 import { mediaSubdirs } from "../campaign/config";
 import { logBookingEvent, resolveItemFiles, type Actor } from "../campaign/booking.service";
 import { ensureMediaDirs, origPath, renderPath } from "../campaign/media.service";
-import { boxTooBusy, renderTools } from "../campaign/render.service";
+import { loadTooHigh, renderTools } from "../campaign/render.service";
 import { creatorLink } from "./creator-email";
 import * as offers from "./creator-offers.service";
 import { normaliseWhatsappNumber, whatsappConfig, whatsappSummary } from "./creator-whatsapp-config";
@@ -54,11 +54,22 @@ const errText = (e: unknown) => scrubSecrets(e instanceof Error ? e.message : St
 
 // ── Cloud API client (overridable in tests) ─────────────────────────────────────────────────
 
-class WaError extends Error {
-  /** refused = Meta answered with an error; false = no answer (network, timeout): it may have gone. */
-  constructor(message: string, readonly permanent: boolean, readonly refused = false) {
+export class WaError extends Error {
+  /**
+   * refused = it surely did not go: Meta answered with an error, or the connection was never made
+   * (DNS, refused). false = no answer (a timeout, a dropped connection): it may have gone.
+   * status = the HTTP status Meta answered with, when it answered.
+   */
+  constructor(message: string, readonly permanent: boolean, readonly refused = false, readonly status?: number) {
     super(message);
   }
+}
+
+/** Errors that happen before a connection exists: nothing was sent. */
+const NEVER_CONNECTED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"]);
+function neverConnected(e: unknown): boolean {
+  for (let x: any = e, i = 0; x && i < 4; x = x.cause, i++) if (typeof x.code === "string" && NEVER_CONNECTED.has(x.code)) return true;
+  return false;
 }
 
 /**
@@ -81,7 +92,7 @@ async function graph(pathname: string, init: RequestInit, timeoutMs = 20_000): P
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
-    throw new WaError(`WhatsApp could not be reached: ${errText(e)}`, false);
+    throw new WaError(`WhatsApp could not be reached: ${errText(e)}`, false, neverConnected(e));
   }
   const body: any = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -90,7 +101,7 @@ async function graph(pathname: string, init: RequestInit, timeoutMs = 20_000): P
     // not on WhatsApp…) is not.
     const code = Number(body?.error?.code);
     const temporary = res.status >= 500 || res.status === 429 || TEMPORARY_META_CODES.has(code);
-    throw new WaError(`WhatsApp refused it (${body?.error?.code ?? res.status}): ${String(m).slice(0, 300)}`, !temporary, true);
+    throw new WaError(`WhatsApp refused it (${body?.error?.code ?? res.status}): ${String(m).slice(0, 300)}`, !temporary, true, res.status);
   }
   return body;
 }
@@ -181,6 +192,8 @@ export async function disconnectWhatsapp(creatorId: string, opts: { forget?: boo
     data: opts.forget ? { whatsappNumber: null, whatsappOptInAt: null } : { whatsappOptInAt: null },
   });
   await prisma.creatorWhatsappMessage.updateMany({ where: { creatorId, direction: "out", status: "queued" }, data: { status: "skipped", error: "WhatsApp was disconnected" } });
+  // An open Decline prompt must not turn a later message into a reason after a reconnect.
+  await prisma.creatorWhatsappMessage.updateMany({ where: { creatorId, kind: "decline_prompt", status: { in: PROMPT_OPEN } }, data: { status: "done" } });
   return whatsappSummary(c);
 }
 
@@ -222,15 +235,22 @@ export async function queueWhatsappOffers(offered: offers.OfferedItem[]) {
     if (wanted.length === 0) return 0;
     // One request per OFFER, not per item: a post the client fixed and sent back after a decline
     // (creator-resend.service) is a new offer with a later creator_offered_at and gets its own.
-    const items = await prisma.campaignBookingItem.findMany({ where: { id: { in: wanted.map((o) => o.itemId) } }, select: { id: true, creatorOfferedAt: true } });
-    const offeredAt = new Map(items.map((i) => [i.id, i.creatorOfferedAt]));
-    const already = await prisma.creatorWhatsappMessage.findMany({
-      where: { itemId: { in: wanted.map((o) => o.itemId) }, direction: "out", kind: "offer", status: { notIn: ["failed", "skipped"] } },
-      select: { itemId: true, createdAt: true },
+    // The read and the insert hold a lock per post, so the approval and the minute sweep can never
+    // both find "no request" and both queue one (a slow pool used to make that possible).
+    const ids = [...new Set(wanted.map((o) => o.itemId))].sort();
+    const rows = await prisma.$transaction(async (tx) => {
+      for (const id of ids) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`wa-offer:${id}`}))`;
+      const items = await tx.campaignBookingItem.findMany({ where: { id: { in: ids } }, select: { id: true, creatorOfferedAt: true } });
+      const offeredAt = new Map(items.map((i) => [i.id, i.creatorOfferedAt]));
+      const already = await tx.creatorWhatsappMessage.findMany({
+        where: { itemId: { in: ids }, direction: "out", kind: "offer", status: { notIn: ["failed", "skipped"] } },
+        select: { itemId: true, createdAt: true },
+      });
+      const have = new Set(already.filter((a) => { const at = a.itemId ? offeredAt.get(a.itemId) : null; return !at || a.createdAt >= at; }).map((a) => a.itemId));
+      const add = wanted.filter((o) => !have.has(o.itemId));
+      if (add.length) await tx.creatorWhatsappMessage.createMany({ data: add.map((o) => ({ creatorId: o.creatorId, itemId: o.itemId, direction: "out", kind: "offer", status: "queued" })) });
+      return add;
     });
-    const have = new Set(already.filter((a) => { const at = a.itemId ? offeredAt.get(a.itemId) : null; return !at || a.createdAt >= at; }).map((a) => a.itemId));
-    const rows = wanted.filter((o) => !have.has(o.itemId));
-    if (rows.length) await prisma.creatorWhatsappMessage.createMany({ data: rows.map((o) => ({ creatorId: o.creatorId, itemId: o.itemId, direction: "out", kind: "offer", status: "queued" })) });
     if (rows.length && whatsappConfig.sendOnQueue()) kickSend();
     return rows.length;
   } catch (e) {
@@ -239,8 +259,13 @@ export async function queueWhatsappOffers(offered: offers.OfferedItem[]) {
   }
 }
 
-/** A refusal that never goes away must not be retried at every restart: at most this many failed requests per offer. */
-const MAX_FAILED_PER_OFFER = 3;
+/**
+ * A refusal that never goes away must not be retried at every restart: at most this many failed
+ * or skipped requests per offer (a request that only waited is still queued and does not count).
+ */
+const MAX_DEAD_PER_OFFER = 5;
+/** A request whose send got no answer may have reached the creator: it is never made again. */
+const NO_ANSWER = "No answer from WhatsApp — it may have been delivered";
 /** A request with less time than this left to answer is not sent (the email and the portal have it). */
 const MIN_TIME_LEFT_MS = 30 * 60_000;
 
@@ -254,7 +279,8 @@ const MIN_TIME_LEFT_MS = 30 * 60_000;
  * A request made for the offer counts as made, except a failed or skipped one made before
  * `retryBefore` (when the API started, or when the creator connected): that one is made again,
  * once — the new request is after `retryBefore`, so running this again changes nothing. At most
- * MAX_FAILED_PER_OFFER failed requests per offer. Same eligibility and one-request-per-offer rule
+ * MAX_DEAD_PER_OFFER failed or skipped requests per offer, and never one whose send got no answer
+ * (it may have gone). Same eligibility and one-request-per-offer rule
  * as queueWhatsappOffers. Never throws: returns null when the database could not be read.
  */
 export async function queueOpenOffers(opts: { creatorId?: string; retryBefore?: Date; minAgeMs?: number } = {}): Promise<number | null> {
@@ -283,28 +309,31 @@ export async function queueOpenOffers(opts: { creatorId?: string; retryBefore?: 
       take: 200,
       select: { id: true, creatorId: true, accountName: true, creatorOfferedAt: true },
     });
+    let remade = 0;
     let candidates = open.flatMap((i) => (i.creatorId ? [{ itemId: i.id, creatorId: i.creatorId, accountName: i.accountName, offeredAt: i.creatorOfferedAt }] : []));
     if (candidates.length) {
       const rows = await prisma.creatorWhatsappMessage.findMany({
         where: { itemId: { in: candidates.map((c) => c.itemId) }, direction: "out", kind: "offer" },
-        select: { itemId: true, createdAt: true, status: true },
+        select: { itemId: true, createdAt: true, status: true, error: true },
       });
       const offeredAt = new Map(candidates.map((c) => [c.itemId, c.offeredAt]));
       const made = new Set<string>();
-      const failed = new Map<string, number>();
+      const dead = new Map<string, number>();
       for (const r of rows) {
         if (!r.itemId) continue;
         const at = offeredAt.get(r.itemId);
         if (at && r.createdAt < at) continue; // a request for an earlier offer of this post
-        if (r.status === "failed") failed.set(r.itemId, (failed.get(r.itemId) ?? 0) + 1);
-        const dead = r.status === "failed" || r.status === "skipped";
-        if (!dead || !opts.retryBefore || r.createdAt >= opts.retryBefore) made.add(r.itemId);
+        const gone = r.status === "failed" || r.status === "skipped";
+        if (gone) dead.set(r.itemId, (dead.get(r.itemId) ?? 0) + 1);
+        if (r.status === "failed" && r.error?.startsWith(NO_ANSWER)) made.add(r.itemId);
+        else if (!gone || !opts.retryBefore || r.createdAt >= opts.retryBefore) made.add(r.itemId);
       }
-      candidates = candidates.filter((c) => !made.has(c.itemId) && (failed.get(c.itemId) ?? 0) < MAX_FAILED_PER_OFFER);
+      candidates = candidates.filter((c) => !made.has(c.itemId) && (dead.get(c.itemId) ?? 0) < MAX_DEAD_PER_OFFER);
+      remade = candidates.filter((c) => dead.has(c.itemId)).length;
     }
     if (candidates.length === 0) return 0;
     const n = await queueWhatsappOffers(candidates.map(({ itemId, creatorId, accountName }) => ({ itemId, creatorId, accountName })));
-    if (n) console.log(`[creator-whatsapp] queued ${n} request(s) for offers that were still waiting${opts.retryBefore ? " (incl. earlier failures)" : ""}`);
+    if (n) console.log(`[creator-whatsapp] queued ${n} request(s) for offers that were still waiting${remade ? ` (${remade} made again after an earlier failure)` : ""}`);
     return n;
   } catch (e) {
     console.warn(`[creator-whatsapp] re-queueing open offers failed: ${errText(e)}`);
@@ -363,13 +392,22 @@ async function firstFileOf(bookingId: string, itemId: string): Promise<{ file: s
 /** Each outcome carries the reason stored on the row, so "why didn't it go?" has an answer. */
 type SendOutcome = { sent: true } | { wait: string } | { skipped: string };
 
-/** The note on a request held back while the box is busy (the render worker's own rule). */
-function busyNote(shortOfMemory: boolean): string {
+/** Free memory is below what the preview needs (WHATSAPP_PREVIEW_MIN_FREE_MB). */
+const shortOfMemory = () => os.freemem() < whatsappConfig.previewMinFreeMb() * 1048576;
+/**
+ * The preview's own busy rule: the render worker's LOAD limit, or memory below the preview's
+ * floor. Not boxTooBusy's fixed 300 MB, which is for the render worker's 1080p encodes: the small
+ * preview needs about 100 MB, and that rule held requests 10 minutes at a low load.
+ */
+const previewBusy = () => loadTooHigh() || shortOfMemory();
+
+/** The note on a request held back while the box is busy. */
+function busyNote(lowMemory: boolean): string {
   const load = os.loadavg()[0].toFixed(1);
   const freeMb = Math.round(os.freemem() / 1048576);
-  return shortOfMemory
+  return lowMemory
     ? `Waiting: the server is short of memory (${freeMb} MB free); it goes once ${whatsappConfig.previewMinFreeMb()} MB are free`
-    : `Waiting: the server is busy (load ${load}, ${freeMb} MB free); it goes at a quieter minute, or after ${whatsappConfig.busyWaitMinutes()} min anyway`;
+    : `Waiting: the server is busy (load ${load}); it goes at a quieter minute, or after ${whatsappConfig.busyWaitMinutes()} min anyway`;
 }
 
 /**
@@ -437,10 +475,8 @@ async function sendOffer(msg: { id: string; creatorId: string; itemId: string | 
   // while: the creator's answer-by clock is running, and an unbounded wait used to hold requests
   // until the creator had answered by email, and then drop them without a trace. Only a high LOAD
   // is waited out that way: short of memory it waits however long (the box has 2 GB).
-  if (boxTooBusy()) {
-    const shortOfMemory = os.freemem() < whatsappConfig.previewMinFreeMb() * 1048576;
-    if (shortOfMemory || Date.now() - msg.createdAt.getTime() < whatsappConfig.busyWaitMinutes() * 60_000) return { wait: busyNote(shortOfMemory) };
-  }
+  const lowMemory = shortOfMemory();
+  if (lowMemory || (loadTooHigh() && Date.now() - msg.createdAt.getTime() < whatsappConfig.busyWaitMinutes() * 60_000)) return { wait: busyNote(lowMemory) };
 
   await ensureMediaDirs();
   const out = path.join(mediaSubdirs.tmp(), `wa-${msg.id}.${first.kind === "video" ? "mp4" : "jpg"}`);
@@ -485,7 +521,11 @@ async function sendOffer(msg: { id: string; creatorId: string; itemId: string | 
   if (!current || current.status !== "approved" || !current.whatsappOptInAt || !current.whatsappNumber || current.whatsappNumber !== creator.whatsappNumber) {
     return { skipped: "The creator turned WhatsApp requests off or changed their number while the preview was made" };
   }
-  const wamid = await wa.sendJson({
+  if (item.targetType === "creator_asset") {
+    const page = await prisma.creatorAsset.findUnique({ where: { id: item.targetId }, select: { creatorId: true, enabled: true } });
+    if (!page || page.creatorId !== msg.creatorId || !page.enabled) return { skipped: "The page was switched off or unlinked while the preview was made" };
+  }
+  const wamid = await sendRequest({
     to: current.whatsappNumber,
     type: "template",
     template: {
@@ -508,6 +548,20 @@ async function sendOffer(msg: { id: string; creatorId: string; itemId: string | 
     console.warn(`[creator-whatsapp] sent, but the history line failed: ${errText(e)}`);
   }
   return { sent: true };
+}
+
+/**
+ * The /messages call of a request. With no answer at all (a timeout, a dropped connection) it may
+ * have reached the creator: it is given up at once and never made again, so a creator does not
+ * get the same request several times. A refusal is handled as before.
+ */
+async function sendRequest(payload: Record<string, unknown>): Promise<string | null> {
+  try {
+    return await wa.sendJson(payload);
+  } catch (e) {
+    if (e instanceof WaError && !e.refused) throw new WaError(`${NO_ANSWER}, so it is not sent again (${e.message})`, true, false);
+    throw e;
+  }
 }
 
 /** Send queued requests: ≤ batch per run, each claimed with a conditional write. */
@@ -539,7 +593,7 @@ async function sendQueued(): Promise<number> {
       if ("sent" in r) {
         sent++;
         // Sent on a busy box (after its wait ran out): one such preview per pass, not three.
-        if (boxTooBusy()) break;
+        if (previewBusy()) break;
       } else if ("wait" in r) {
         // The reason stays on the row (the server check script and the database show it).
         await prisma.creatorWhatsappMessage.update({ where: { id: m.id }, data: { status: "queued", error: r.wait } });
@@ -556,12 +610,22 @@ async function sendQueued(): Promise<number> {
           // One history line per reason: a retry after a restart that fails the same way adds none.
           const same = await prisma.creatorWhatsappMessage.count({ where: { itemId: m.itemId, direction: "out", kind: "offer", status: "failed", error: why, id: { not: m.id } } });
           const item = same ? null : await prisma.campaignBookingItem.findUnique({ where: { id: m.itemId }, select: { bookingId: true, accountName: true } });
-          if (item) await logBookingEvent(item.bookingId, SYSTEM, `The WhatsApp request for ${item.accountName} could not be sent (${why.slice(0, 160)}) — the creator still has the email and the portal`);
+          if (item) {
+            await logBookingEvent(
+              item.bookingId,
+              SYSTEM,
+              why.startsWith(NO_ANSWER)
+                ? `The WhatsApp request for ${item.accountName} got no answer from WhatsApp — it may have reached the creator, so it is not sent again; the creator also has the email and the portal`
+                : `The WhatsApp request for ${item.accountName} could not be sent (${why.slice(0, 160)}) — the creator still has the email and the portal`,
+            );
+          }
         } catch (err) {
           console.warn(`[creator-whatsapp] the history line for a failed request failed: ${errText(err)}`);
         }
       }
       console.warn(`[creator-whatsapp] send failed (${final ? "gave up" : "will retry"}): ${why}`);
+      // A failure can come after the preview was made: on a busy box, one per pass.
+      if (previewBusy()) break;
     }
   }
   return sent;
@@ -569,6 +633,16 @@ async function sendQueued(): Promise<number> {
 
 /** Statuses of a decline prompt still waiting for the creator's reason. */
 const PROMPT_OPEN = ["awaiting_reason", "reminded"];
+
+/**
+ * A prompt from an EARLIER offer of the post (declined, fixed by the brand and sent back): it
+ * belongs to the old offer, so it must neither remind about nor decline the new one.
+ */
+async function promptIsStale(p: { itemId: string | null; createdAt: Date }): Promise<boolean> {
+  if (!p.itemId) return true;
+  const it = await prisma.campaignBookingItem.findUnique({ where: { id: p.itemId }, select: { creatorOfferedAt: true } });
+  return !!it?.creatorOfferedAt && p.createdAt < it.creatorOfferedAt;
+}
 
 /**
  * A creator tapped Decline and has not sent the reason yet (2026-12-01, owner: a decline always
@@ -584,13 +658,13 @@ async function settleDeclinePrompts(): Promise<number> {
     where: { direction: "out", kind: "decline_prompt", status: { in: PROMPT_OPEN }, createdAt: { lte: cutoff } },
     orderBy: { createdAt: "asc" },
     take: 20,
-    select: { id: true, creatorId: true, itemId: true, status: true },
+    select: { id: true, creatorId: true, itemId: true, status: true, createdAt: true },
   });
   let n = 0;
   for (const p of due) {
     let open = false;
     try {
-      open = !!p.itemId && (await offers.getOffer(p.creatorId, p.itemId)).canDecline;
+      open = !!p.itemId && (await offers.getOffer(p.creatorId, p.itemId)).canDecline && !(await promptIsStale(p));
     } catch {
       open = false;
     }
@@ -753,10 +827,14 @@ async function onDeclineTap(creatorId: string, from: string, itemId: string) {
   );
 }
 
+const OPT_OUT_RE = /^\W*(please\s+)?(stop|unsubscribe)(\s+(it|this|that|please|now|sending|messaging|texting|messages?|me|them|these|all|everything|whatsapp))*\W*$/i;
+
 async function onText(creatorId: string, from: string, text: string) {
   const t = text.trim();
-  // WhatsApp's policy: an opt-out is honoured however it is written ("Stop.", "STOP!", "unsubscribe").
-  if (/^(stop|unsubscribe)[\s.!]*$/i.test(t)) {
+  // WhatsApp's policy: an opt-out is honoured however it is written ("Stop.", "please stop",
+  // "stop sending me messages", "unsubscribe me"). Checked before an open Decline prompt, so a
+  // short opt-out never becomes a reason; a longer sentence with "stop" in it stays text.
+  if (OPT_OUT_RE.test(t)) {
     await disconnectWhatsapp(creatorId);
     return void (await reply(creatorId, from, "Stopped. You will not get booking requests on WhatsApp. They still arrive by email and in the portal; turn WhatsApp back on in Settings."));
   }
@@ -764,9 +842,12 @@ async function onText(creatorId: string, from: string, text: string) {
   const prompt = await prisma.creatorWhatsappMessage.findFirst({
     where: { creatorId, direction: "out", kind: "decline_prompt", status: { in: PROMPT_OPEN } },
     orderBy: { createdAt: "desc" },
-    select: { id: true, itemId: true },
+    select: { id: true, itemId: true, createdAt: true },
   });
-  if (!prompt?.itemId) {
+  if (prompt && (await promptIsStale(prompt))) {
+    await prisma.creatorWhatsappMessage.updateMany({ where: { id: prompt.id, status: { in: PROMPT_OPEN } }, data: { status: "done" } });
+  }
+  if (!prompt?.itemId || (await promptIsStale(prompt))) {
     return void (await reply(creatorId, from, `To answer a booking, tap Approve or Decline on the request, or open ${creatorLink("/offers")}. Questions: creators@digitalsukoon.com`));
   }
   const reason = t.replace(/\s+/g, " ").slice(0, 500);
@@ -792,17 +873,18 @@ function rememberStaleReply(wamid: string) {
 }
 
 /**
- * Meta tells us (in a signed delivery) that a WhatsApp user moved to a new number. Requests follow
- * them; the old number, which a carrier may give to someone else, gets nothing more. No reply.
+ * Meta tells us (in a signed delivery) that a WhatsApp user moved to a new number. The old number,
+ * which a carrier may give to someone else, gets nothing more: it is removed from the account.
+ * ⚠️ The new number is NOT stored. whatsapp_number is also the "Continue with WhatsApp" sign-in
+ * identity, and the only proof here is the webhook signature: anyone holding the app secret could
+ * otherwise put their own number on a creator's account and sign in as them. The creator
+ * reconnects in Settings (the LINK code proves the new number through their own session). No reply.
  */
-async function moveWhatsappNumber(oldNumber: string, newNumber: string) {
+async function dropChangedNumber(oldNumber: string) {
   const c = await prisma.creator.findUnique({ where: { whatsappNumber: oldNumber }, select: { id: true } });
   if (!c) return;
-  await prisma.$transaction([
-    prisma.creator.updateMany({ where: { whatsappNumber: newNumber, id: { not: c.id } }, data: { whatsappNumber: null, whatsappOptInAt: null } }),
-    prisma.creator.update({ where: { id: c.id }, data: { whatsappNumber: newNumber } }),
-  ]);
-  console.log("[creator-whatsapp] a creator changed their WhatsApp number: requests now go to the new one");
+  await disconnectWhatsapp(c.id, { forget: true });
+  console.log(`[creator-whatsapp] creator ${c.id} changed their WhatsApp number: the old one was removed; they reconnect in Settings`);
 }
 
 async function onMessage(m: any) {
@@ -811,7 +893,7 @@ async function onMessage(m: any) {
   if (m?.type === "system" && m.system?.type === "user_changed_number") {
     const raw = typeof m.system.wa_id === "string" ? m.system.wa_id : typeof m.system.new_wa_id === "string" ? m.system.new_wa_id : null;
     const to = normaliseWhatsappNumber(raw);
-    if (from && to && to !== from) await moveWhatsappNumber(from, to);
+    if (from && to && to !== from) await dropChangedNumber(from);
     return;
   }
   if (!from && typeof m?.from_user_id === "string") {
@@ -922,7 +1004,11 @@ async function onStatus(s: any) {
   if (row.kind !== "offer") return;
   if (status === "failed") {
     const res = await prisma.creatorWhatsappMessage.updateMany({ where: { id: row.id, status: { not: "failed" } }, data: { status: "failed", error: why } });
-    if (res.count === 1 && row.itemId) {
+    // One History line per reason, as for a send that failed at once.
+    const same = res.count === 1 && row.itemId
+      ? await prisma.creatorWhatsappMessage.count({ where: { itemId: row.itemId, direction: "out", kind: "offer", status: "failed", error: why, id: { not: row.id } } })
+      : 0;
+    if (res.count === 1 && row.itemId && !same) {
       const item = await prisma.campaignBookingItem.findUnique({ where: { id: row.itemId }, select: { bookingId: true, accountName: true } });
       if (item) await logBookingEvent(item.bookingId, SYSTEM, `WhatsApp could not deliver the request for ${item.accountName} (${why}) — the creator still has the email and the portal`);
     }

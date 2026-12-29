@@ -80,8 +80,10 @@ done
 [ "$(envget CAMPAIGN_CRONS_ENABLED)" = "0" ] && problem "CAMPAIGN_CRONS_ENABLED=0: the minute job that sends and retries WhatsApp requests never runs."
 
 PID=$(pm2 pid api 2>/dev/null | tail -1 | tr -cd '0-9')
+UPMIN=""
 if [ -n "$PID" ] && [ "$PID" != "0" ]; then
   started=$(date -d "$(ps -o lstart= -p "$PID")" +%s 2>/dev/null || echo 0)
+  [ "${started:-0}" -gt 0 ] && UPMIN=$(( ($(date +%s) - started) / 60 ))
   changed=$(stat -c %Y "$ENV_FILE")
   note "API process $PID started $(date -u -d "@$started" '+%Y-%m-%d %H:%M UTC'); .env last changed $(date -u -d "@$changed" '+%Y-%m-%d %H:%M UTC')"
   [ "$changed" -gt "$started" ] && problem "apps/api/.env was changed AFTER the API last started, so the running API still has the old values. Run: pm2 restart api"
@@ -90,13 +92,19 @@ else
 fi
 
 # ── 2. The box ──────────────────────────────────────────────────────────────────────────────
-head1 "2. The server's load (a request waits while load > 1.5 or free memory < 300 MB)"
+head1 "2. The server's load (a busy server holds a request's preview for a while)"
 MAXLOAD=$(envget CAMPAIGN_RENDER_MAX_LOAD); MAXLOAD=${MAXLOAD:-1.5}
+BUSYMIN=$(envget WHATSAPP_BUSY_WAIT_MIN); BUSYMIN=${BUSYMIN:-10}
+MINFREE=$(envget WHATSAPP_PREVIEW_MIN_FREE_MB); MINFREE=${MINFREE:-150}
+note "the API counts the server as busy above load $MAXLOAD or under 300 MB free memory. With the 28 Dec 2026 fix a"
+note "request then waits at most $BUSYMIN min (WHATSAPP_BUSY_WAIT_MIN), and longer only while free memory is under"
+note "$MINFREE MB (WHATSAPP_PREVIEW_MIN_FREE_MB), with a 'Waiting:' note on the request. Before that fix it waited with"
+note "no limit and left no note."
 NODEVIEW=$(node -e 'const os=require("os");process.stdout.write(os.loadavg()[0].toFixed(2)+" "+Math.round(os.freemem()/1048576))' 2>/dev/null || echo "? ?")
 set -- $NODEVIEW
 note "right now: load $1, free memory $2 MB (what the API sees)"
 if [ "$1" != "?" ] && awk -v l="$1" -v m="$2" -v x="$MAXLOAD" 'BEGIN{exit !(l>x || m<300)}'; then
-  note "→ the sender would WAIT if it ran this minute"
+  note "→ busy now: a request that is waiting would keep waiting this minute"
 fi
 if command -v sar >/dev/null 2>&1; then
   for day in 0 1; do
@@ -154,15 +162,22 @@ else
       where m.direction='out' and m.kind='offer' order by m.created_at desc limit 15"
   wn=$(q "select count(*) from creator_whatsapp_messages where direction='out' and kind='offer' and status in ('queued','sending')")
   if [ "${wn:-0}" != "0" ]; then
-    oldest=$(q "select round(extract(epoch from ($NOW - created_at))/60)::int || ' | ' || attempts || ' | ' || status || ' | ' || coalesce(left(error, 160), '')
-                from creator_whatsapp_messages where direction='out' and kind='offer' and status in ('queued','sending') order by created_at limit 1")
+    # Age: a 'sending' row from when it was claimed (updated_at), a queued one from when it was
+    # made. Rows queued together share created_at: the one with a note comes first.
+    oldest=$(q "select round(extract(epoch from ($NOW - case when status='sending' then updated_at else created_at end))/60)::int || ' | ' || attempts || ' | ' || status || ' | ' || coalesce(left(error, 160), '')
+                from creator_whatsapp_messages where direction='out' and kind='offer' and status in ('queued','sending')
+                order by created_at, (error is null), id limit 1")
+    moved=$(q "select count(*) from creator_whatsapp_messages where direction='out' and kind='offer'
+               and status not in ('queued','sending') and updated_at > $NOW - interval '5 minutes'")
     omin=$(printf '%s' "$oldest" | cut -d'|' -f1 | tr -d ' '); otries=$(printf '%s' "$oldest" | cut -d'|' -f2 | tr -d ' ')
     ostatus=$(printf '%s' "$oldest" | cut -d'|' -f3 | tr -d ' '); oerr=$(printf '%s' "$oldest" | cut -d'|' -f4- | sed 's/^ //')
     if [ "${omin:-0}" -lt 3 ]; then note "$wn request(s) about to be sent (the oldest is ${omin} min old)."
+    elif [ -n "$UPMIN" ] && [ "$UPMIN" -lt 7 ]; then note "$wn request(s) waiting; the API started $UPMIN min ago and its first WhatsApp pass runs 5 min after a start. Run the check again in a few minutes."
     elif printf '%s' "$oerr" | grep -q '^Waiting:'; then problem "$wn request(s) still waiting; the oldest, ${omin} min old, says: $oerr"
     elif [ "${otries:-0}" != "0" ]; then problem "$wn request(s) still waiting; the oldest, ${omin} min old, is being retried after: ${oerr:-an error}"
-    elif [ "$ostatus" = "sending" ]; then problem "$wn request(s) still waiting; the oldest has been 'sending' for ${omin} min (the API stopped while sending it, or is stuck); it is retried after 10 minutes."
-    else problem "$wn request(s) still waiting, the oldest ${omin} min old, with no note: the minute job is not sending. Check CAMPAIGN_CRONS_ENABLED (section 1), the 503 in section 9 and 'tick failed' in section 7."; fi
+    elif [ "$ostatus" = "sending" ]; then problem "$wn request(s) still waiting; the oldest has been 'sending' for ${omin} min since it was picked up (the API stopped while sending it, or is stuck); it is retried after 10 minutes."
+    elif [ "${moved:-0}" != "0" ]; then note "$wn request(s) waiting, the oldest ${omin} min old: they are being worked through ($moved left the queue in the last 5 min; a few go each minute)."
+    else problem "$wn request(s) still waiting, the oldest ${omin} min old, with no note, and none left the queue in the last 5 min. Before the 28 Dec 2026 fix a busy server held requests this way without a note (see section 2: was the load high?). Otherwise the minute job is not running: check CAMPAIGN_CRONS_ENABLED (section 1), the API's answers in section 9 and 'tick failed' in section 7."; fi
   fi
   fails=$(q "select count(*) from creator_whatsapp_messages where direction='out' and kind='offer' and status='failed' and created_at > $NOW - interval '30 days'")
   if [ "${fails:-0}" != "0" ]; then
@@ -192,8 +207,8 @@ else
              count(*) filter (where used_at is null and expires_at > $NOW) as still_valid
       from creator_tokens where purpose='whatsapp_link' and created_at > $NOW - interval '30 days'"
   linked=$(q "select count(*) from creators where whatsapp_opt_in_at > $NOW - interval '30 days'")
-  issued=$(q "select count(*) from creator_tokens where purpose='whatsapp_link' and created_at > $NOW - interval '30 days'")
-  [ "${issued:-0}" -ge 3 ] && [ "${linked:-0}" = "0" ] && problem "$issued connect code(s) were made in Settings in the last 30 days, but no creator connected: the codes are not reaching us (wrong WHATSAPP_DISPLAY_NUMBER, or Meta does not deliver the webhook; see sections 8–10)."
+  tried=$(q "select count(distinct creator_id) from creator_tokens where purpose='whatsapp_link' and created_at > $NOW - interval '30 days'")
+  [ "${tried:-0}" -ge 2 ] && [ "${linked:-0}" = "0" ] && problem "$tried creator(s) made connect codes in Settings in the last 30 days, but none connected. Either the codes are not reaching us (wrong WHATSAPP_DISPLAY_NUMBER, or Meta does not deliver the webhook; see sections 8–10), or they were sent after they expired (30 min), or never sent."
 
   head1 "6. Posts offered to creators in the last 30 days, and the WhatsApp request for each"
   qt "select $(IST i.creator_offered_at) as offered, i.status as post_now,
@@ -211,12 +226,32 @@ else
               and c.whatsapp_number is not null and c.whatsapp_opt_in_at is not null and c.whatsapp_opt_in_at < i.creator_offered_at
               and not exists (select 1 from creator_whatsapp_messages w where w.item_id=i.id and w.direction='out' and w.kind='offer')")
   [ "${none:-0}" != "0" ] && problem "$none post(s) were offered to a creator who had WhatsApp on, but no WhatsApp request was ever queued for them."
-  open=$(q "select count(*) from campaign_booking_items i join creators c on c.id=i.creator_id
-            where i.status='awaiting_creator' and (i.creator_respond_by is null or i.creator_respond_by > $NOW)
-              and c.status='approved' and c.whatsapp_number is not null and c.whatsapp_opt_in_at is not null
-              and not exists (select 1 from creator_whatsapp_messages w where w.item_id=i.id and w.direction='out' and w.kind='offer'
-                              and w.status not in ('failed','skipped') and w.created_at >= coalesce(i.creator_offered_at, w.created_at))")
-  [ "${open:-0}" != "0" ] && problem "$open open offer(s) to creators who have WhatsApp on have no live WhatsApp request (never made, or it failed). Before the 28 Dec 2026 fix a request was made only at the moment of the offer, so these were never sent again; with it, the API's next restart sends them."
+  # The same filters as the API's own sweep (queueOpenOffers): an approved creator with requests
+  # on, a live campaign, offered more than 2 min ago, more than 30 min left to answer. Requests for
+  # an earlier offer of the same post do not count.
+  open=$(q "with o as (
+              select i.id,
+                     count(w.id) as reqs,
+                     count(w.id) filter (where w.status not in ('failed','skipped')) as live,
+                     count(w.id) filter (where w.status='failed') as failed
+              from campaign_booking_items i
+              join creators c on c.id=i.creator_id
+              join campaign_bookings b on b.id=i.booking_id
+              left join creator_whatsapp_messages w on w.item_id=i.id and w.direction='out' and w.kind='offer'
+                   and w.created_at >= coalesce(i.creator_offered_at, w.created_at)
+              where i.status='awaiting_creator' and i.target_type='creator_asset' and b.status in ('approved','publishing')
+                and (i.creator_respond_by is null or i.creator_respond_by > $NOW + interval '30 minutes')
+                and i.creator_offered_at < $NOW - interval '2 minutes'
+                and c.status='approved' and c.whatsapp_number is not null and c.whatsapp_opt_in_at is not null
+              group by i.id)
+            select count(*) filter (where reqs=0) || ' | ' ||
+                   count(*) filter (where reqs>0 and live=0 and failed<3) || ' | ' ||
+                   count(*) filter (where reqs>0 and live=0 and failed>=3)
+            from o")
+  never=$(printf '%s' "$open" | cut -d'|' -f1 | tr -d ' '); retry=$(printf '%s' "$open" | cut -d'|' -f2 | tr -d ' '); capped=$(printf '%s' "$open" | cut -d'|' -f3 | tr -d ' ')
+  [ "${never:-0}" != "0" ] && problem "$never open offer(s) to creators who have WhatsApp on never had a WhatsApp request. Before the 28 Dec 2026 fix a request was made only at the moment of the offer; with it, the API asks for these by itself within a few minutes (no restart needed)."
+  [ "${retry:-0}" != "0" ] && problem "$retry open offer(s) have only failed or skipped WhatsApp requests. With the 28 Dec 2026 fix each restart of the API makes one new request for them (at most 3 failures per offer). Fix the cause shown in section 4 FIRST: a restart before that only uses up a try."
+  [ "${capped:-0}" != "0" ] && note "$capped open offer(s) reached the limit of 3 failed WhatsApp requests: they are not sent again (the creator has the email and the portal)."
   note "campaign history lines about WhatsApp (last 30 days):"
   qt "select $(IST created_at) as at, left(note, 170) as note from campaign_booking_events
       where actor_type = 'system' and note ilike '%whatsapp%' and created_at > $NOW - interval '30 days' order by created_at desc limit 12"
@@ -238,9 +273,11 @@ head1 "8. Webhook calls from Meta that reached the server (nginx, all kept logs)
 NG=$(ls -1 "$NGINX_DIR"/*access*.log* 2>/dev/null)
 if [ -n "$NG" ]; then
   # This check's own test call (marked source=whatsapp-check) is left out: it is not Meta's.
+  # The whole read runs at the lowest priority: a load above 1.5 holds the WhatsApp sender too.
+  IONICE=""; command -v ionice >/dev/null 2>&1 && IONICE="ionice -c3"
   # shellcheck disable=SC2086
-  hits=$(for f in $NG; do case "$f" in *.gz) zcat -f "$f";; *) cat "$f";; esac; done 2>/dev/null \
-         | nice -n 19 grep -F '"POST /v1/webhooks/whatsapp' | grep -vF 'source=whatsapp-check')
+  hits=$(nice -n 19 $IONICE sh -c 'for f in "$@"; do case "$f" in *.gz) zcat -f "$f";; *) cat "$f";; esac; done' sh $NG 2>/dev/null \
+         | grep -F '"POST /v1/webhooks/whatsapp' | grep -vF 'source=whatsapp-check')
   nfiles=$(printf '%s\n' $NG | wc -l)
   # nginx's time (27/Dec/2026:10:00:00) does not sort; turn it into 2026-12-27 10:00:00 first.
   dated=$(printf '%s\n' "$hits" | awk 'BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", m, " "); for (i = 1; i <= 12; i++) mon[m[i]] = sprintf("%02d", i) }
@@ -260,18 +297,28 @@ if [ -n "$NG" ]; then
     big=$(printf '%s\n' "$hits" | awk '$9==413' | wc -l)
     [ "$big" -gt 0 ] && problem "$big webhook call(s) were refused as too large (413): Meta then sends them again for days, and the messages in them are lost."
     err=$(printf '%s\n' "$hits" | awk '$9 ~ /^5/ && $9 != 503' | wc -l)
-    [ "$err" -gt 0 ] && problem "$err webhook call(s) failed with a 5xx error (the API was restarting or failing): Meta retries those, but long runs of them lose messages."
+    lasterr=$(printf '%s\n' "$dated" | awk '$4 ~ /^5/ && $4 != "503"' | tail -1 | cut -c1-23)
+    ok_after=$(printf '%s\n' "$dated" | awk -v t="$lasterr" 'substr($0, 1, 23) > t && $4 == "200"' | wc -l)
+    if [ "$err" -gt 0 ]; then
+      # A deploy restarts the API, and Meta retries what it missed: a few 5xx are routine.
+      if [ "$err" -ge 10 ] || [ "$ok_after" = "0" ]; then problem "$err webhook call(s) failed with a 5xx error (the API was restarting or failing), the latest at $lasterr$( [ "$ok_after" = "0" ] && printf ', and none was accepted after it'): Meta retries those, but long runs of them lose messages."
+      else note "$err webhook call(s) got a 5xx (the API restarting, e.g. a deploy), the latest at $lasterr; Meta retried them and $ok_after call(s) were accepted after it."; fi
+    fi
     [ "$ok200" = "0" ] && problem "None of Meta's webhook calls was accepted (no HTTP 200): nothing creators send on WhatsApp has reached the booking flow."
   fi
-  limit=$(nginx -T 2>/dev/null | grep -E '^[[:space:]]*client_max_body_size' | awk '{print $2}' | tr -d ';' | sort -u | tr '\n' ' ')
-  [ -n "$limit" ] || limit="none set, so the default of 1m applies"
-  note "nginx body size limit: $limit (Meta sends at most 3 MB in one call)"
+  if NGT=$(nginx -T 2>/dev/null) && [ -n "$NGT" ]; then
+    limit=$(printf '%s\n' "$NGT" | grep -E '^[[:space:]]*client_max_body_size' | awk '{print $2}' | tr -d ';' | sort -u | tr '\n' ' ')
+    [ -n "$limit" ] || limit="none set, so the default of 1m applies"
+    note "nginx body size limits (all sites): $limit (Meta sends at most 3 MB in one call)"
+  else
+    note "nginx body size limit: could not read nginx's configuration (nginx -T failed); section 8's 413 count shows whether it matters"
+  fi
 else
   note "(no nginx access logs found)"
 fi
 
 # ── 9–10. Our webhook and Meta (Node: same .env parser as the API) ──────────────────────────
-APP_DIR="$APP_DIR" ENV_FILE="$ENV_FILE" PROBLEMS_FILE="$PROBLEMS" node - <<'NODE'
+APP_DIR="$APP_DIR" ENV_FILE="$ENV_FILE" PROBLEMS_FILE="$PROBLEMS" WA_CHECK_META_200="${ok200:-0}" node - <<'NODE'
 const fs = require("fs"), path = require("path"), crypto = require("crypto");
 const PROBLEMS = process.env.PROBLEMS_FILE;
 const head = (s) => console.log(`\n==> ${s}`);
@@ -297,9 +344,11 @@ const LOCAL = process.env.WA_CHECK_LOCAL_API || `http://127.0.0.1:${env.PORT || 
 const scrub = (s) => { let t = String(s ?? ""); for (const x of [T, S, VT]) if (x) t = t.split(x).join("<hidden>"); return t.slice(0, 300); };
 const last4 = (s) => (s ? `…${String(s).replace(/\D/g, "").slice(-4)}` : "?");
 const OUR_HOOK = "https://api.digitalsukoon.com/v1/webhooks/whatsapp";
-const bare = (u) => { try { const x = new URL(u); return `${x.origin}${x.pathname}`.replace(/\/$/, ""); } catch { return u ? "(not a URL)" : ""; } };
-// Another party's webhook URL can carry its own secret in the path: print only its host.
-const shown = (u) => { const b = bare(u); if (!b || b === OUR_HOOK || b === "(not a URL)") return b; try { return `${new URL(u).host} (another address)`; } catch { return "(not a URL)"; } };
+const bare = (u) => { try { const x = new URL(u); return `${x.origin}${x.pathname.toLowerCase()}`.replace(/\/$/, ""); } catch { return u ? "(not a URL)" : ""; } };
+// Another party's webhook URL can carry its own secret in the path: print only its host. Our own
+// host is printed with its path (ours carries no secret), so a wrong path there can be seen.
+const OUR_HOST = new URL(OUR_HOOK).host;
+const shown = (u) => { const b = bare(u); if (!b || b === OUR_HOOK || b === "(not a URL)") return b; try { const x = new URL(u); return x.host === OUR_HOST ? `${x.origin}${x.pathname}` : `${x.host} (another address)`; } catch { return "(not a URL)"; } };
 // The same rule as buttonContradicts in creator-whatsapp.service.ts: a label contradicts its
 // action only when it has the other action's words and none of its own.
 const APPROVE_WORDS = /\b(approve|approved|accept|accepted|yes|ok|okay|sure)\b/i;
@@ -330,6 +379,7 @@ async function g(p, params = {}, opts = {}) {
 
 (async () => {
   head("9. Our API's webhook (asked on 127.0.0.1; nothing is handled)");
+  let localOk = null; // true: our API accepted the signed delivery on 127.0.0.1; false: it did not answer or refused
   try {
     const ch = `check-${crypto.randomBytes(6).toString("hex")}`;
     const r = await fetch(`${LOCAL}/v1/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(VT)}&hub.challenge=${ch}`, { signal: AbortSignal.timeout(10000) });
@@ -340,11 +390,13 @@ async function g(p, params = {}, opts = {}) {
     const sig = `sha256=${crypto.createHmac("sha256", S).update(body).digest("hex")}`;
     const p = await fetch(`${LOCAL}/v1/webhooks/whatsapp`, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": sig }, body, signal: AbortSignal.timeout(10000) });
     const pj = await p.json().catch(() => ({}));
-    if (p.status === 200 && pj?.data?.handled === 0) ok("accepts a delivery signed with WHATSAPP_APP_SECRET");
+    localOk = p.status === 200 && pj?.data?.handled === 0;
+    if (localOk) ok("accepts a delivery signed with WHATSAPP_APP_SECRET");
     else if (p.status === 503) problem("the running API has WhatsApp switched OFF (it answers 503). Check section 1, then: pm2 restart api");
     else if (p.status === 400) problem("the running API refused a delivery signed with the .env secret: it holds a different WHATSAPP_APP_SECRET. Run: pm2 restart api");
     else problem(`unexpected answer to a signed test delivery: HTTP ${p.status}`);
   } catch (e) {
+    localOk = false;
     problem(`could not reach our API on ${LOCAL}: ${scrub(e.message)}`);
   }
   try {
@@ -354,11 +406,19 @@ async function g(p, params = {}, opts = {}) {
     const body = JSON.stringify({ object: "whatsapp_business_account", entry: [] });
     const sig = `sha256=${crypto.createHmac("sha256", S).update(body).digest("hex")}`;
     const r = await fetch(pub, { method: "POST", headers: { "content-type": "application/json", "user-agent": "dashmani-whatsapp-check", "x-hub-signature-256": sig }, body, signal: AbortSignal.timeout(15000) });
-    const j = await r.json().catch(() => null);
+    const text = await r.text().catch(() => "");
+    let j = null; try { j = JSON.parse(text); } catch {}
+    const code = j?.error?.code;
     if (r.status === 200 && j?.data?.handled === 0) ok("the public address passes signed webhook calls through Cloudflare and nginx to our API");
-    else if (j?.error?.code === "WHATSAPP_OFF") problem("the public address reaches our API, but WhatsApp is switched OFF in it (503). Check section 1, then: pm2 restart api");
-    else if (j?.error?.code === "BAD_SIGNATURE") problem("the public address reaches an API that refused a delivery signed with the .env secret: the running API holds another WHATSAPP_APP_SECRET. Run: pm2 restart api");
-    else problem(`the public webhook address did not reach our API (HTTP ${r.status}${j ? "" : ", not our JSON"}): Cloudflare or nginx may be blocking Meta's calls.`);
+    else if (code === "WHATSAPP_OFF") problem("the public address reaches our API, but WhatsApp is switched OFF in it (503). Check section 1, then: pm2 restart api");
+    else if (code === "MISSING_SIGNATURE") problem("the public address reaches our API, but our signed delivery arrived WITHOUT its signature header: something on the way (Cloudflare, nginx or a proxy) drops the X-Hub-Signature-256 header, so every real call from Meta is refused too.");
+    else if (code === "BAD_SIGNATURE" && localOk) problem("the public address reaches an API that refused our signed delivery, while the API on 127.0.0.1 accepted the same one: the body or the signature header changes on the way, or nginx sends the address to another API. A restart will not fix it; check nginx's proxy_pass for api.digitalsukoon.com.");
+    else if (code === "BAD_SIGNATURE") problem("the public address reaches an API that refused a delivery signed with the .env secret: the running API holds another WHATSAPP_APP_SECRET. Run: pm2 restart api");
+    else if (localOk === false && (r.status === 502 || r.status === 504 || r.status === 503)) problem(`the public webhook address answered HTTP ${r.status}: our API is not answering behind nginx (see the line above). Meta's calls fail the same way while this lasts.`);
+    else {
+      const glimpse = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+      problem(`this check's own call to the public webhook address did not reach our API (HTTP ${r.status}${j ? "" : ", not our JSON"}${glimpse ? `: "${scrub(glimpse)}"` : ""}). Cloudflare may refuse a call from this server that it lets through from Meta: compare with section 8, where HTTP 200 lines are Meta's own calls that got through.`);
+    }
   } catch (e) {
     problem(`could not call the public webhook address: ${scrub(e.message)}`);
   }
@@ -368,13 +428,15 @@ async function g(p, params = {}, opts = {}) {
 
   let me = await g("me", { fields: "id,name" });
   if (!me.ok && /appsecret_proof/i.test(me.err || "")) {
-    problem(`Meta refuses our calls: ${me.err}. WHATSAPP_APP_SECRET is not the secret of the Meta app the token was made for, so EVERY request fails to send and Meta's webhook signatures cannot match either. Put that app's secret (App settings → Basic) in WHATSAPP_APP_SECRET, then pm2 restart api.`);
+    const meta200 = Number(process.env.WA_CHECK_META_200 || 0);
+    if (meta200 > 0) problem(`Meta refuses our calls: ${me.err}. The access token and WHATSAPP_APP_SECRET belong to different Meta apps, so every request fails to send. Meta's webhook calls are accepted (section 8), so the secret matches the app that sends the webhook: the TOKEN is the odd one out. Make a new system-user token for THAT app (Business Settings → System users → Generate token, choosing that app), put it in WHATSAPP_ACCESS_TOKEN, then pm2 restart api. Do not change WHATSAPP_APP_SECRET: that would make every webhook call fail.`);
+    else problem(`Meta refuses our calls: ${me.err}. The access token and WHATSAPP_APP_SECRET belong to different Meta apps, so every request fails to send. Use the token and the secret of the SAME app: either put the secret of the token's app (App settings → Basic) in WHATSAPP_APP_SECRET, or make a new token for the app whose secret is there. The app that sends the webhook (section 10, "app webhook") is the one to keep. Then pm2 restart api.`);
     PROOF = false;
     me = await g("me", { fields: "id,name" });
     // With "Require app secret" on (the API relies on it), Meta refuses every call without the
     // proof too: nothing else can be checked, and the token is not to blame.
     if (!me.ok && /require.*appsecret_proof|appsecret_proof.*require/i.test(me.err || "")) {
-      return note("the app requires appsecret_proof, so nothing else can be checked until WHATSAPP_APP_SECRET is that app's secret. Run this check again after fixing it.");
+      return note("the app requires appsecret_proof, so nothing else can be checked until the token and WHATSAPP_APP_SECRET belong to the same app. Run this check again after fixing it.");
     }
   }
   if (!me.ok && me.status === 0) return problem(`the server could not reach Meta (graph.facebook.com): ${me.err}. Requests cannot be sent while this lasts; check the server's internet access and DNS.`);
@@ -398,18 +460,27 @@ async function g(p, params = {}, opts = {}) {
     problem(`could not inspect the token with the app id and WHATSAPP_APP_SECRET (${dbg.err}). If Meta says the secret is wrong, WHATSAPP_APP_SECRET is not the secret of the app "${app.body.name}".`);
   }
 
-  let pn = await g(PN, { fields: "id,display_phone_number,verified_name,name_status,quality_rating,messaging_limit_tier,status,code_verification_status,platform_type,throughput,account_mode,health_status" });
+  let pn = await g(PN, { fields: "id,display_phone_number,verified_name,name_status,quality_rating,messaging_limit_tier,status,code_verification_status,platform_type,is_on_biz_app,throughput,account_mode,health_status" });
   // Fields come and go between Graph versions; a field Meta no longer knows fails the whole call.
+  if (!pn.ok) pn = await g(PN, { fields: "id,display_phone_number,verified_name,name_status,quality_rating,status,platform_type,is_on_biz_app" });
   if (!pn.ok) pn = await g(PN, { fields: "id,display_phone_number,verified_name,name_status,quality_rating,status,platform_type" });
   if (!pn.ok) pn = await g(PN, { fields: "id,display_phone_number,verified_name" });
   if (!pn.ok) problem(`Meta would not describe WHATSAPP_PHONE_NUMBER_ID: ${pn.err}. Is it the phone number ID from WhatsApp → API Setup, and does the token's system user have this WhatsApp account?`);
   else {
     const b = pn.body;
-    note(`number ${last4(b.display_phone_number)} "${b.verified_name ?? "?"}": status ${b.status ?? "?"}, name ${b.name_status ?? "?"}, quality ${b.quality_rating ?? "?"}, limit ${b.messaging_limit_tier ?? "?"}, ${b.platform_type ?? "?"}${b.account_mode ? `, ${b.account_mode}` : ""}${b.throughput?.level ? `, throughput ${b.throughput.level}` : ""}`);
+    note(`number ${last4(b.display_phone_number)} "${b.verified_name ?? "?"}": status ${b.status ?? "?"}, name ${b.name_status ?? "?"}, quality ${b.quality_rating ?? "?"}, limit ${b.messaging_limit_tier ?? "?"}, ${b.platform_type ?? "?"}${b.account_mode ? `, ${b.account_mode}` : ""}${b.throughput?.level ? `, throughput ${b.throughput.level}` : ""}${b.is_on_biz_app === true ? ", also on the WhatsApp Business app" : b.is_on_biz_app === false ? ", not on the WhatsApp Business app" : ""}`);
     const shown = String(env.WHATSAPP_DISPLAY_NUMBER || "").replace(/\D/g, ""), real = String(b.display_phone_number || "").replace(/\D/g, "");
     if (shown && real && shown !== real) problem(`WHATSAPP_DISPLAY_NUMBER (ends ${shown.slice(-4)}) is not the number we send from (ends ${real.slice(-4)}): creators who tap Connect WhatsApp or Continue with WhatsApp send their code to the wrong WhatsApp, so nobody can connect. Set it to the sending number's digits and pm2 restart api.`);
-    if (b.platform_type && b.platform_type !== "CLOUD_API") problem(`the number is on ${b.platform_type}, not the Cloud API: it must be registered for the Cloud API.`);
-    if (b.status && !["CONNECTED"].includes(b.status)) problem(`the number's status is ${b.status} (it must be CONNECTED to send).`);
+    const offApi = (b.status && b.status !== "CONNECTED") || (b.platform_type && b.platform_type !== "CLOUD_API");
+    if (offApi && b.is_on_biz_app === true) {
+      problem(`the number is not connected to the Cloud API (status ${b.status ?? "?"}, ${b.platform_type ?? "?"}), so nothing can be sent. It is shared with the WhatsApp Business app on a phone (Meta calls this "coexistence"), and the API side of that link was cut. That happens when the Business app is reinstalled, moved to a new phone or verified again, or when someone taps Disconnect under Settings → Account → Business Platform in the app. Reconnect it the way it was first connected (the "Connect to Business Platform" flow from the Business app). Do NOT use the plain register command with the PIN: it takes the number off the phone.`);
+    } else if (offApi && b.is_on_biz_app === false) {
+      problem(`the number is not connected to the Cloud API (status ${b.status ?? "?"}, ${b.platform_type ?? "?"}), so nothing can be sent. It must be registered for the Cloud API: one POST to /<phone number id>/register with the number's 6-digit two-step PIN (ask Claude for the command). If the number is in use in the WhatsApp app on a phone, registering takes it off that phone.`);
+    } else if (offApi) {
+      if (b.platform_type && b.platform_type !== "CLOUD_API") problem(`the number is on ${b.platform_type}, not the Cloud API: it must be connected to the Cloud API before anything can be sent.`);
+      if (b.status && b.status !== "CONNECTED") problem(`the number's status is ${b.status} (it must be CONNECTED to send).`);
+      note("(Meta did not say whether the number is also on the WhatsApp Business app: ask Claude before registering it, which would take it off a phone.)");
+    }
     if (b.quality_rating && /RED|YELLOW/i.test(b.quality_rating)) problem(`the number's quality rating is ${b.quality_rating}: Meta limits or pauses its templates when people block or report it.`);
     if (b.name_status && !/APPROVED|AVAILABLE_WITHOUT_REVIEW/i.test(b.name_status)) problem(`the display name status is ${b.name_status}: Meta may hold messages until the name is approved.`);
     if (b.account_mode && b.account_mode !== "LIVE") problem(`the number is in ${b.account_mode} mode, not LIVE.`);
@@ -440,11 +511,11 @@ async function g(p, params = {}, opts = {}) {
 
   // Templates
   const all = [];
-  let after = null;
+  let after = null, listed = true;
   for (let page = 0; page < 10; page++) {
     let t = await g(`${waba}/message_templates`, { fields: "name,status,language,category,components,rejected_reason,quality_score", limit: "100", ...(after ? { after } : {}) });
     if (!t.ok) t = await g(`${waba}/message_templates`, { fields: "name,status,language,category,components", limit: "100", ...(after ? { after } : {}) });
-    if (!t.ok) { problem(`could not list the message templates: ${t.err}`); break; }
+    if (!t.ok) { listed = false; problem(`could not list the message templates (${t.err}), so they could not be checked. Run the check again.`); break; }
     all.push(...(t.body.data || []));
     after = t.body.paging?.cursors?.after;
     if (!t.body.paging?.next || !after) break;
@@ -454,7 +525,7 @@ async function g(p, params = {}, opts = {}) {
     { name: TI, header: "IMAGE", vars: 7, buttons: 2 },
     { name: "posting_work_alert", header: null, vars: 3, buttons: 0, optional: true },
   ];
-  for (const x of want) {
+  for (const x of listed ? want : []) {
     const found = all.filter((t) => t.name === x.name);
     if (x.optional) { if (found.length) note(`template ${x.name} (employee alerts): ${found.map((t) => `${t.language} ${t.status} ${t.category}`).join(", ")}`); continue; }
     if (found.length === 0) { if (!x.optional) problem(`template "${x.name}" does not exist in this WhatsApp account: every ${x.header === "VIDEO" ? "video" : "image"} request fails. Create it (docs/creator-whatsapp-setup.md, step 3).`); continue; }
@@ -487,7 +558,7 @@ async function g(p, params = {}, opts = {}) {
       note(`  this WhatsApp account sends its messages to an override: ${shown(row.override_callback_uri)}`);
       if (bare(row.override_callback_uri) !== OUR_HOOK) problem(`this WhatsApp account has an override callback (${shown(row.override_callback_uri)}), so creators' taps and texts go there, not to us. Re-subscribing the app without a body removes it (ask Claude for the command).`);
     }
-    if (apps.length === 0) problem("NO app is subscribed to this WhatsApp account's webhooks, so Meta sends us no messages: Approve/Decline taps, LINK codes and 'Continue with WhatsApp' all do nothing. (The fix is one POST to /<account id>/subscribed_apps with the system-user token; ask Claude for the exact command.)");
+    if (apps.length === 0) problem(`NO app is subscribed to this WhatsApp account's webhooks, so Meta sends us no messages: Approve/Decline taps, LINK codes and 'Continue with WhatsApp' all do nothing. The fix is one call: POST /${waba}/subscribed_apps with the system-user token from WHATSAPP_ACCESS_TOKEN (and its appsecret_proof); it subscribes the token's app${appId ? ` (${appId})` : ""}. Ask Claude for the exact command. If the number is not connected (above), reconnect it first.`);
     else if (appId && !apps.some((a) => String(a.id) === appId)) problem(`the token's app (${appId}) is not among the apps subscribed to this WhatsApp account's webhooks, so taps go to another app.`);
   }
   const wc = await g(PN, { fields: "webhook_configuration" });

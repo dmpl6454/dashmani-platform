@@ -131,11 +131,14 @@ function pickFont(): string | null {
   return null;
 }
 
+/** The 1-minute load is above the render worker's limit (CAMPAIGN_RENDER_MAX_LOAD, 1.5). */
+export function loadTooHigh(): boolean {
+  return os.loadavg()[0] > Number(process.env.CAMPAIGN_RENDER_MAX_LOAD || 1.5);
+}
+
 /** The box is busy — leave the render for a later tick. */
 export function boxTooBusy(): boolean {
-  const load = os.loadavg()[0];
-  const free = os.freemem();
-  return load > Number(process.env.CAMPAIGN_RENDER_MAX_LOAD || 1.5) || free < 300 * 1024 * 1024;
+  return loadTooHigh() || os.freemem() < 300 * 1024 * 1024;
 }
 
 /**

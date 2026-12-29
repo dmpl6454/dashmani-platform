@@ -278,7 +278,11 @@ export async function sendPostingAlerts(
         lastSent.set(d.userId, nowMs); // a second silent channel in this run is bell-only too
       } catch (e) {
         res.failed++;
-        const permanent = (e as { permanent?: boolean })?.permanent === true;
+        // A refusal Meta answered with a 4xx (other than 429) is not retried here, even one of the
+        // codes the booking requests treat as temporary: an alert is resent at every writing tick,
+        // with no attempt count, so those codes would make it retry all day.
+        const w = e as { permanent?: boolean; refused?: boolean; status?: number };
+        const permanent = w?.permanent === true || (w?.refused === true && typeof w.status === "number" && w.status < 500 && w.status !== 429);
         console.warn(`[posting-alert] WhatsApp to user ${d.userId} failed (${permanent ? "not retried" : "will retry"}): ${errText(e)}`);
         if (permanent) {
           await prisma.notification.update({ where: { id }, data: { metadata: { kind: "posting_alert", channelKey: d.channelKey, silentSince: new Date(d.silentSince).toISOString(), whatsapp: "failed" } } }).catch(() => {});

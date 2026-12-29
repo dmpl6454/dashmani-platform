@@ -95,7 +95,7 @@ app.use(rateLimit({
   keyGenerator: rateLimitKey,
   // The creator Meta OAuth callback has its own per-IP ceiling below, which answers with a
   // REDIRECT; this JSON 429 must never reach a creator coming back from Facebook.
-  skip: (req) => isHealthProbe(req) || isPipelinePath(req) || req.path === CREATOR_META_CALLBACK_PATH || req.path === "/v1/webhooks/whatsapp",
+  skip: (req) => isHealthProbe(req) || isPipelinePath(req) || req.path === CREATOR_META_CALLBACK_PATH || /^\/v1\/webhooks\/whatsapp\/?$/i.test(req.path),
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, error: { code: "RATE_LIMIT", message: "Too many requests, please try again later" } },

@@ -245,6 +245,12 @@ export async function approve(id: string, staffId: string | null) {
     // Anything the plan didn't see (it can't miss any, but never leave an item pending).
     await tx.campaignBookingItem.updateMany({ where: { bookingId: id, status: "pending" }, data: { status: "manual_pending" } });
   });
+  // The creators first, before the History lines below: those are plain inserts that can be slow
+  // or fail, and the offer email and the WhatsApp request must not wait for them (the WhatsApp
+  // sweep leaves an offer younger than 2 minutes to this call).
+  void notifyCreatorsOfOffers(offered);
+  // The same offers on WhatsApp for creators who connected it: queued here, sent by the worker.
+  void queueWhatsappOffers(offered);
   for (const p of plan.filter((x) => !x.auto)) {
     await logBookingEvent(id, by, `Post by hand on ${p.accountName}: ${p.reason}`);
   }
@@ -257,9 +263,6 @@ export async function approve(id: string, staffId: string | null) {
       `${creatorToStaff.map((c) => `${c.accountName}: ${c.reason}`).join("; ")}. Post it another way, or refund it.`,
     );
   }
-  void notifyCreatorsOfOffers(offered);
-  // The same offers on WhatsApp for creators who connected it: queued here, sent by the worker.
-  void queueWhatsappOffers(offered);
   void sendStatusEmail(id, "approved").catch((e) => console.error("[campaign] approved email failed", e));
   return getBookingForStaff(id);
 }

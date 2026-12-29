@@ -232,6 +232,27 @@ describe("posting alert — through the posting-watch tick", () => {
     expect(failed.map((r) => r.userId)).toEqual([asha.id]);
   });
 
+  it("a 4xx refusal through the real WhatsApp client is not retried, even a code booking requests retry", async () => {
+    process.env.POSTING_ALERT_WHATSAPP_EVERY_DAYS = "0";
+    const real = (await vi.importActual<typeof import("../src/services/creator/creator-whatsapp.service")>("../src/services/creator/creator-whatsapp.service")).wa.sendJson;
+    mockedSend.mockImplementation(real);
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      calls.push(String(input));
+      return new Response(JSON.stringify({ error: { code: 131000, message: "Something went wrong" } }), { status: 400, headers: { "content-type": "application/json" } });
+    }));
+    try {
+      await tick(ist("11:46"));
+      await tick(ist("12:01"));
+      await tick(ist("12:16"));
+      expect(calls.filter((u) => u.includes("/messages"))).toHaveLength(1);
+      const failed = (await alerts()).filter((r) => (r.metadata as any).whatsapp === "failed");
+      expect(failed.map((r) => r.userId)).toEqual([asha.id]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("switched off (the default): no early check, no message — the watch behaves as before", async () => {
     delete process.env.POSTING_ALERT_ENABLED;
     await tick(ist("10:30")); // learns the newest post

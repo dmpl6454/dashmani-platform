@@ -150,6 +150,10 @@ type Send = (to: string, payload: Record<string, unknown>) => Promise<unknown>;
 const textMsg = (body: string) => ({ type: "text", text: { preview_url: false, body } });
 
 const LOGIN_RE = new RegExp(`\\b${LOGIN_PREFIX}[\\s:-]*([A-Za-z0-9]{8})\\b`, "i");
+/** A token that could be one of our codes (no 0/O, 1/I/L): "password", "required", "problems" are not. */
+const CODE_SHAPE = new RegExp(`^[${CODE_ALPHABET}]{8}$`);
+/** A message that is nothing but "LOGIN <code>" (a full stop or "!" after it at most). */
+const LOGIN_ONLY_RE = new RegExp(`^${LOGIN_PREFIX}[\\s:-]*[A-Za-z0-9]{8}[\\s.!]*$`, "i");
 
 /**
  * A "LOGIN <code>" text or a Yes / No tap on our confirmation. Returns true when the message was
@@ -199,6 +203,11 @@ export async function handleSignInMessage(
   const code = hit[1].toUpperCase();
   const p = byCode.get(code);
   if (!p || p.expiresAt <= Date.now()) {
+    // No such sign-in: only a message that is just "LOGIN <code>" is answered as a dead code.
+    // "Login" with other words around it ("too many login attempts", a decline reason) is not a
+    // sign-in and goes on to the booking flow: words like ATTEMPTS or REQUESTS have the shape of a
+    // code, so the shape alone used to swallow such reasons.
+    if (!CODE_SHAPE.test(code) || !LOGIN_ONLY_RE.test((m.text ?? "").trim())) return false;
     if (!strayIds.has(m.wamid)) {
       remember(m.wamid);
       await safeSend(textMsg("That sign-in code has expired or was already used. Go back to creators.digitalsukoon.com and tap Continue with WhatsApp again."));

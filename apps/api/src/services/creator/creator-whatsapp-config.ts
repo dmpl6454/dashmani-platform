@@ -28,11 +28,24 @@ export const whatsappConfig = {
   imageTemplate: () => process.env.WHATSAPP_OFFER_TEMPLATE_IMAGE || "creator_booking_image",
   templateLang: () => process.env.WHATSAPP_TEMPLATE_LANG || "en",
   /**
+   * The booking-request templates' language. Defaults to WHATSAPP_TEMPLATE_LANG, which the employee
+   * posting alerts also use: set this when the two were created in different English variants
+   * (en vs en_US), or one of the two features fails with error 132001.
+   */
+  offerTemplateLang: () => process.env.WHATSAPP_OFFER_TEMPLATE_LANG || process.env.WHATSAPP_TEMPLATE_LANG || "en",
+  /**
    * Send a request the moment it is queued instead of at the next minute's tick (2026-12-01: a
    * creator accepted in the portal 14 s after the offer and the WhatsApp request was skipped).
    * The minute tick still retries anything this misses. "0" turns it off (tests drive the tick).
    */
   sendOnQueue: () => process.env.WHATSAPP_SEND_ON_QUEUE !== "0",
+  /**
+   * How long a request may wait for a quiet minute (load and free memory, the render worker's
+   * rule) before its preview is made anyway. 0 = never wait.
+   */
+  busyWaitMinutes: () => envNum("WHATSAPP_BUSY_WAIT_MIN", 10, 0),
+  /** Below this much free memory the preview waits however long (a 2 GB box: never risk the OOM killer). */
+  previewMinFreeMb: () => envNum("WHATSAPP_PREVIEW_MIN_FREE_MB", 150, 0),
   /** Offers sent per worker tick (the tick runs every minute; each may run one small ffmpeg job). */
   batch: () => envNum("WHATSAPP_SEND_BATCH", 3, 1),
   /** How long a creator has to send the reason after tapping Decline before it is saved without one. */

@@ -9,7 +9,7 @@ import { Icon } from "@/components/portal-icons";
 import { CAMPAIGN_TYPE_LABELS, FORMAT_LABELS, formatLabelFor, postingWhen, type CampaignFormat } from "@dashmani/shared/src/validators/campaign";
 import { todayIST } from "@dashmani/shared/src/utils/date";
 import { useAuth } from "@/lib/auth";
-import { compact, mutateJson, previewUrl, renderFailed, renderPending, renderPendingCounts, rupees, useCampaign, useResults, PLATFORM_LABEL, type Campaign, type CampaignListRow } from "@/lib/campaign";
+import { compact, contentReady, isSongOnly, mutateJson, previewUrl, renderFailed, renderPending, renderPendingCounts, rupees, useCampaign, useResults, PLATFORM_LABEL, type Campaign, type CampaignListRow } from "@/lib/campaign";
 import { AccountsStep, CreativeStep, InfoForm } from "../_steps";
 import { ItemTextRow } from "../_item-text";
 import { CreatorDeclined } from "../_declined";
@@ -24,7 +24,7 @@ const PRE_PAY = ["draft", "awaiting_payment"];
 const SETTLING = ["paid_pending_review", "approved", "publishing", "completed", "partially_published"];
 
 function firstIncomplete(c: Campaign): Step {
-  if (!c.format || c.media.length === 0) return "creative";
+  if (!contentReady(c)) return "creative";
   if (c.items.length === 0) return "accounts";
   return "pay";
 }
@@ -33,8 +33,8 @@ function reachedOf(c: Campaign): Record<Step, boolean> {
   return {
     info: true,
     creative: true,
-    accounts: Boolean(c.format && c.media.length),
-    pay: Boolean(c.format && c.media.length && c.items.length),
+    accounts: contentReady(c),
+    pay: contentReady(c) && c.items.length > 0,
   };
 }
 
@@ -417,8 +417,8 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
   return (
     <div className="grid grid-cols-1 gap-4">
       <Card
-        title="Preview"
-        sub={defaultPending ? "Your files are shown without the printed text until the preview is ready." : c.superText ? "This is what will be posted, with your printed text in place." : "This is what will be posted."}
+        title={isSongOnly(c) ? "Your campaign" : "Preview"}
+        sub={isSongOnly(c) ? "We make the reel with our own footage and your song." : defaultPending ? "Your files are shown without the printed text until the preview is ready." : c.superText ? "This is what will be posted, with your printed text in place." : "This is what will be posted."}
         right={<Button size="sm" variant="ghost" onClick={() => onEdit("creative")} aria-label="Edit content">Edit</Button>}
       >
         <RenderWait campaign={c} action={offline ? "submit it for review" : "pay"} />
@@ -449,7 +449,7 @@ function PayStep({ campaign: c, onChanged, onEdit, busy, setBusy, confirming, se
         </dl>
       </Card>
 
-      <Card title="Accounts" sub={nCustom ? "Accounts without their own text post the campaign's caption and printed text." : "Every account posts the campaign's caption and printed text."} right={<Button size="sm" variant="ghost" onClick={() => onEdit("accounts")} aria-label="Edit accounts">Edit</Button>}>
+      <Card title="Accounts" sub={isSongOnly(c) ? undefined : nCustom ? "Accounts without their own text post the campaign's caption and printed text." : "Every account posts the campaign's caption and printed text."} right={<Button size="sm" variant="ghost" onClick={() => onEdit("accounts")} aria-label="Edit accounts">Edit</Button>}>
         <ul className="divide-y divide-ink/5">
           {c.items.map((i) => (
             <li key={i.id} className="py-2.5 flex items-center gap-3 text-[13px]">
@@ -660,7 +660,7 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
   return (
     <div className="grid grid-cols-1 gap-4">
       {c.status === "changes_requested" ? (
-        <Card title="A change is needed" sub={paidOnline ? "Your payment is safe. Update your video, image or text and send it back for review." : "Update your video, image or text and send it back for review."}>
+        <Card title="A change is needed" sub={`${paidOnline ? "Your payment is safe. " : ""}Update your ${isSongOnly(c) ? "song details or caption" : "video, image or text"} and send it back for review.`}>
           <p className="text-[12.5px] text-ink-2 mb-3">
             Dates, accounts, the format and the song are fixed once a campaign is submitted. If the change you were asked for needs one of them, reply to the review email or{" "}
             <a href={whatsappSupportUrl(`a change to my campaign "${c.name}"`)} target="_blank" rel="noopener noreferrer" className="underline font-semibold">WhatsApp {SUPPORT_WHATSAPP_DISPLAY}</a>.
@@ -733,7 +733,7 @@ function AfterPayment({ campaign: c, onChanged, focusRef }: { campaign: Campaign
           {/* The saved campaign goes straight into the cache, so the step never treats the file
               it just saved as "not saved yet" (which would let a × or a Replace delete it). */}
           <CreativeStep campaign={c} submitLabel="Save changes" onSaved={(n) => onChanged(n)} />
-          <Card title="Text per account" sub="Give any account its own caption or printed text.">
+          <Card title="Text per account" sub={isSongOnly(c) ? "Give any account its own caption." : "Give any account its own caption or printed text."}>
             <ul className="divide-y divide-ink/5">
               {c.items.map((i) => (
                 <ItemTextRow key={i.id} campaign={c} item={i} editable onSaved={() => onChanged()} />

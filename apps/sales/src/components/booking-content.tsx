@@ -33,7 +33,7 @@ export function BookingContent({ b }: { b: BookingDetail }) {
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-4">
         <div>
           {b.media.length === 0 ? (
-            <p className="text-ink-3">No media uploaded{b.status === "draft" ? " yet" : ""}.</p>
+            <p className="text-ink-3">{b.campaignType === "audio" ? "Song only: our team uses our own footage" : `No media uploaded${b.status === "draft" ? " yet" : ""}`}.</p>
           ) : (
             <div className="grid grid-cols-2 gap-2">
               {[...creatives, ...(cover ? [cover] : [])].map((m) => {

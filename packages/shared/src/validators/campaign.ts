@@ -52,34 +52,64 @@ export const BOOKABLE_FORMATS: readonly CampaignFormat[] = ["reel", "post", "car
 /**
  * brand = a product / brand promotion (Brand price); entertainment = film, OTT, music or show
  * promotion; event = a launch, screening, appearance or other event (Event price, owner sheet
- * 2026-11-18).
+ * 2026-11-18); audio = the client gives only a song and we put it on OUR footage (owner,
+ * 2026-12-31): no upload, reels only, our own pages only, charged the page's audio price alone.
  */
-export const CAMPAIGN_TYPES = ["brand", "entertainment", "event"] as const;
+export const CAMPAIGN_TYPES = ["brand", "entertainment", "event", "audio"] as const;
 export type CampaignType = (typeof CAMPAIGN_TYPES)[number];
 export const CAMPAIGN_TYPE_LABELS: Record<CampaignType, string> = {
   brand: "Brand promotion",
   entertainment: "Entertainment (film, OTT, music)",
   event: "Event (launch, screening, appearance)",
+  audio: "Song only (on our footage)",
 };
 /** Short labels for lists ("Brand", "Entertainment", "Event"). */
 export const CAMPAIGN_TYPE_SHORT: Record<CampaignType, string> = {
   brand: "Brand",
   entertainment: "Entertainment",
   event: "Event",
+  audio: "Song only",
 };
 
 /**
  * The base price of one rate card for a campaign type: Brand → pricePaise, Entertainment →
- * entertainmentPricePaise, Event → eventPricePaise. null = the card does not offer that type.
+ * entertainmentPricePaise, Event → eventPricePaise, Song only → audioAddonPaise (stored on reel
+ * cards only). null = the card does not offer that type.
  * The ONE rule, shared by the API (priceFor), the client portal and the sales portal.
  */
 export function basePriceForType(
-  card: { pricePaise: number; entertainmentPricePaise?: number | null; eventPricePaise?: number | null },
+  card: { pricePaise: number; entertainmentPricePaise?: number | null; eventPricePaise?: number | null; audioAddonPaise?: number | null },
   campaignType: string,
 ): number | null {
   if (campaignType === "entertainment") return card.entertainmentPricePaise ?? null;
   if (campaignType === "event") return card.eventPricePaise ?? null;
+  if (campaignType === "audio") return card.audioAddonPaise ?? null;
   return card.pricePaise;
+}
+
+/**
+ * What one account costs for a booking, before GST. Shared by the API (priceFor, which decides)
+ * and the client portal (which only shows it). null = the account doesn't offer this.
+ * Song charge (owner, 2026-12-31): on OUR pages the audio price is charged only for a "song only"
+ * campaign (our footage); a client's own video with a song costs the normal price. A creator's
+ * page still adds its song charge, which is paid to the creator, and takes no "song only" booking.
+ */
+export function campaignPrice(
+  card: Parameters<typeof basePriceForType>[0],
+  booking: { campaignType: string; audioIntegration: boolean; format: string | null },
+  creatorPage: boolean,
+): { base: number; addon: number; total: number } | null {
+  const songOnly = booking.campaignType === "audio";
+  if (songOnly && creatorPage) return null;
+  const base = basePriceForType(card, booking.campaignType);
+  if (base == null) return null;
+  let addon = 0;
+  if (!songOnly && booking.audioIntegration && booking.format === "reel") {
+    // No audio price = the page doesn't do songs at all.
+    if (card.audioAddonPaise == null) return null;
+    if (creatorPage) addon = card.audioAddonPaise;
+  }
+  return { base, addon, total: base + addon };
 }
 
 export const FORMAT_LABELS: Record<CampaignFormat, string> = {
@@ -326,7 +356,7 @@ export type CampaignInfoInput = z.infer<typeof campaignInfoSchema>;
 export const campaignCreativeSchema = z
   .object({
     format: z.enum(CAMPAIGN_FORMATS),
-    mediaIds: z.array(z.string().uuid()).min(1, "Upload your video or image").max(CAMPAIGN_LIMITS.carouselMax),
+    mediaIds: z.array(z.string().uuid()).max(CAMPAIGN_LIMITS.carouselMax),
     caption: safeString.pipe(z.string().max(CAMPAIGN_LIMITS.captionMax)).optional().default(""),
     hashtags: z
       .array(
@@ -347,7 +377,7 @@ export const campaignCreativeSchema = z
       .optional()
       .nullable(),
     superTextStyle: z.enum(SUPER_TEXT_STYLES).optional().nullable(),
-    /** Reel only: integrate the client's song audio (an extra per-account price). */
+    /** Reel only: integrate the client's song audio (see campaignPrice for what it costs). */
     audioIntegration: z.boolean().optional().default(false),
     audioTrack: safeString.pipe(z.string().max(300)).optional().nullable(),
     /** Optional cover image (JPG / PNG upload) for a video. null = the platform picks a frame. */
@@ -371,6 +401,11 @@ export const campaignCreativeSchema = z
     if (v.format === "carousel") {
       if (v.mediaIds.length < CAMPAIGN_LIMITS.carouselMin) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["mediaIds"], message: "A carousel needs at least 2 images or videos" });
+      }
+    } else if (v.mediaIds.length === 0) {
+      // Only a "song only" campaign has no file; updateCreative checks the type.
+      if (!(v.format === "reel" && v.audioIntegration)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["mediaIds"], message: "Upload your video or image" });
       }
     } else if (v.mediaIds.length !== 1) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["mediaIds"], message: "Upload exactly one file for this format" });

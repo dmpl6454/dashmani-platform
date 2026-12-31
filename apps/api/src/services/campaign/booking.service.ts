@@ -349,13 +349,29 @@ async function resetCheckoutIfNeeded(tx: Tx, bookingId: string, status: string, 
   });
 }
 
+/** Files no longer part of the booking stay with the client and are purged by retention if never reused. */
+async function detachMedia(tx: Tx, bookingId: string, keepIds: string[]) {
+  await tx.campaignMedia.updateMany({
+    where: { bookingId, id: { notIn: keepIds } },
+    data: { bookingId: null, role: "creative", renderStatus: "none", renderKey: null },
+  });
+}
+
 export async function updateInfo(clientId: string, id: string, info: CampaignInfoInput) {
   const b = await requireEditable(clientId, id, ["draft", "awaiting_payment"]);
   await prisma.$transaction(async (tx) => {
     await lockBooking(tx, id);
+    const prev = await tx.campaignBooking.findUniqueOrThrow({ where: { id }, select: { campaignType: true, audioIntegration: true } });
+    // Switching to "song only": the client's files go (we use our own footage), a song stays.
+    const toSongOnly = info.campaignType === "audio" && prev.campaignType !== "audio";
+    if (toSongOnly) {
+      await detachMedia(tx, id, []);
+      await tx.campaignBookingItem.updateMany({ where: { bookingId: id }, data: { superTextOverride: null, superTextStyleOverride: null } });
+    }
     await tx.campaignBooking.update({
       where: { id },
       data: {
+        ...(toSongOnly ? { format: prev.audioIntegration ? "reel" : null, superText: null, superTextStyle: null } : {}),
         name: info.name,
         brand: info.brand,
         objective: info.objective ?? null,
@@ -421,12 +437,18 @@ export async function updateCreative(clientId: string, id: string, c: CampaignCr
     await lockBooking(tx, id);
     // Read what is saved now, under the lock: a render's inputs are the file, the format and
     // the printed text + style. Anything else (caption, tags, audio) never needs a re-render.
-    const prev = await tx.campaignBooking.findUnique({ where: { id }, select: { format: true, superText: true, superTextStyle: true } });
+    const prev = await tx.campaignBooking.findUnique({ where: { id }, select: { campaignType: true, format: true, superText: true, superTextStyle: true } });
+    // Song only = our footage, so it carries no client file (and never the lower price with one).
+    const songOnly = prev?.campaignType === "audio";
+    if (songOnly && (wantedIds.length > 0 || c.format !== "reel" || !c.audioIntegration)) {
+      throw new AppError(400, "SONG_ONLY", "A song-only campaign uses our footage: give us the song, without a file. To use your own video, change the campaign type.");
+    }
+    if (!songOnly && c.mediaIds.length === 0) throw new AppError(400, "NO_CREATIVE", "Upload your video or image first.");
     const cur = await tx.campaignMedia.findMany({
       where: { id: { in: wantedIds } },
       select: { id: true, bookingId: true, renderStatus: true, role: true },
     });
-    const nextText = c.superText?.trim() ? c.superText.trim() : null;
+    const nextText = !songOnly && c.superText?.trim() ? c.superText.trim() : null;
     // superTextStyle is stored null when there is no text, so compare like for like.
     const nextStyle = nextText ? c.superTextStyle ?? "bottom" : null;
     const overlayChanged =
@@ -439,12 +461,7 @@ export async function updateCreative(clientId: string, id: string, c: CampaignCr
       return overlayChanged || !m || m.bookingId !== id || m.role !== role || !["done", "queued", "rendering"].includes(m.renderStatus);
     };
     const requeue = { renderStatus: "queued", renderKey: null, renderError: null, renderLockedUntil: null } as const;
-    // Detach files that are no longer part of the creative (they stay with the client and
-    // are purged by retention if never reused).
-    await tx.campaignMedia.updateMany({
-      where: { bookingId: id, id: { notIn: wantedIds } },
-      data: { bookingId: null, role: "creative", renderStatus: "none", renderKey: null },
-    });
+    await detachMedia(tx, id, wantedIds);
     for (const [position, mediaId] of c.mediaIds.entries()) {
       await tx.campaignMedia.update({
         where: { id: mediaId },
@@ -467,8 +484,8 @@ export async function updateCreative(clientId: string, id: string, c: CampaignCr
         hashtags: c.hashtags ?? [],
         userTags: c.userTags ?? [],
         collaborators: c.collaborators ?? [],
-        superText: c.superText?.trim() ? c.superText.trim() : null,
-        superTextStyle: c.superText?.trim() ? c.superTextStyle ?? "bottom" : null,
+        superText: nextText,
+        superTextStyle: nextStyle,
         audioIntegration: c.format === "reel" && !!c.audioIntegration,
         audioTrack: c.format === "reel" && c.audioIntegration && c.audioTrack?.trim() ? c.audioTrack.trim() : null,
       },
@@ -495,6 +512,8 @@ export async function updateItemOverrides(clientId: string, id: string, itemId: 
   if (!item) throw new AppError(404, "NOT_FOUND", "Account not found on this campaign");
   await prisma.$transaction(async (tx) => {
     await lockBooking(tx, id);
+    const { campaignType } = await tx.campaignBooking.findUniqueOrThrow({ where: { id }, select: { campaignType: true } });
+    if (campaignType === "audio" && o.superText != null) throw new AppError(400, "SONG_ONLY", "A song-only campaign carries no printed text.");
     await tx.campaignBookingItem.update({
       where: { id: itemId },
       data: {
@@ -569,7 +588,7 @@ export async function updateItems(clientId: string, id: string, rateCardIds: str
     where: { id },
     select: { format: true, campaignType: true, audioIntegration: true },
   });
-  if (!booking?.format) throw new AppError(400, "NO_FORMAT", "Add your video or image before choosing accounts.");
+  if (!booking?.format) throw new AppError(400, "NO_FORMAT", booking?.campaignType === "audio" ? "Add your song before choosing accounts." : "Add your video or image before choosing accounts.");
 
   const cards = await prisma.campaignRateCard.findMany({ where: { id: { in: rateCardIds }, active: true } });
   if (cards.length !== new Set(rateCardIds).size) {
@@ -704,6 +723,8 @@ export async function assertCreativeReady(id: string) {
     where: { id },
     select: {
       format: true,
+      campaignType: true,
+      audioTrack: true,
       media: { where: { purgedAt: null }, select: { role: true, renderStatus: true, uploadStatus: true } },
       // Only renders of files still attached to this booking: a variant of a purged or detached
       // file is never rendered and must not hold checkout hostage.
@@ -711,6 +732,11 @@ export async function assertCreativeReady(id: string) {
       items: { select: { platform: true, format: true } },
     },
   });
+  if (b?.campaignType === "audio") {
+    // Our footage: the song is all we need from the client, and there is nothing to render.
+    if (b.format !== "reel" || !b.audioTrack) throw new AppError(400, "NO_SONG", "Tell us which song to use first.");
+    return;
+  }
   if (!b?.format || b.media.filter((m) => m.role !== "thumbnail").length === 0) throw new AppError(400, "NO_CREATIVE", "Add your video or image first.");
   // The video may have been replaced after the accounts were picked.
   await assertPlatformVideoLengths(id, b.items);

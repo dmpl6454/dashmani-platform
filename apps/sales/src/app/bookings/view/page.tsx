@@ -68,7 +68,7 @@ function BookingView() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
         <section className="card p-4 text-sm grid gap-2">
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Client</div><Link href={`/clients/view?id=${b.client.id}`} className="font-bold hover:text-indigo-light">{b.client.billingProfile?.legalName ?? b.client.companyName}</Link><div className="text-ink-3 text-xs">{b.client.contactName ? `${b.client.contactName} · ` : ""}{b.client.email || "no email yet"}{b.client.billingProfile?.gstin ? ` · GSTIN ${b.client.billingProfile.gstin}` : " · no GSTIN on file"}</div></div>
-          <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Campaign</div>{titleCase(b.campaignType)}{b.format ? ` · ${titleCase(b.format)}` : ""}{b.audioIntegration ? ` · song${b.audioTrack ? `: ${b.audioTrack}` : ""}` : ""}</div>
+          <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Campaign</div>{b.campaignType === "audio" ? "Song only (our footage)" : titleCase(b.campaignType)}{b.format ? ` · ${titleCase(b.format)}` : ""}{b.audioIntegration ? ` · song${b.audioTrack ? `: ${b.audioTrack}` : ""}` : ""}</div>
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Goes live</div>{postingWhen(b) ?? "—"}</div>
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Payment</div>{b.paidOnline ? "Paid online (Razorpay)" : "Collected offline — not paid online"}</div>
           <div><div className="text-[11px] uppercase tracking-[0.1em] text-ink-3">Submitted</div>{fmtDate(b.submittedAt ?? b.createdAt)}{b.approvedAt ? ` · approved ${fmtDate(b.approvedAt)}` : ""}</div>

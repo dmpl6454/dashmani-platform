@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/portal-shared";
 import { Icon } from "@/components/portal-icons";
 import { CAMPAIGN_LIMITS, HASHTAG_RE, countHashtags, countMentions } from "@dashmani/shared/src/validators/campaign";
-import { API_ORIGIN, mutateJson, type Campaign, type CampaignItem, type ItemPreviewFile } from "@/lib/campaign";
+import { API_ORIGIN, isSongOnly, mutateJson, type Campaign, type CampaignItem, type ItemPreviewFile } from "@/lib/campaign";
 import { apiFetch } from "@/lib/api";
 import { ErrorBanner, Field, PlatformDot, inputCls, textareaCls } from "./_ui";
 
@@ -87,7 +87,7 @@ export function ItemTextEditor({ campaign: c, item, onSaved }: { campaign: Campa
         )}
       </fieldset>
 
-      <fieldset>
+      {!isSongOnly(c) && <fieldset>
         <legend className="block text-[11px] uppercase tracking-wider font-bold text-ink-3 mb-1.5">Printed text on this account</legend>
         <div className="flex flex-wrap gap-2">
           {(["same", "custom", "none"] as const).map((m) => (
@@ -120,7 +120,7 @@ export function ItemTextEditor({ campaign: c, item, onSaved }: { campaign: Campa
             We prepare this account&apos;s own files with the text in place. That adds a few minutes before you can {aboutToPay ? "pay" : "send the campaign for review"}; check its preview below.
           </p>
         )}
-      </fieldset>
+      </fieldset>}
 
       {error && <ErrorBanner>{error}</ErrorBanner>}
       <div className="flex justify-end">

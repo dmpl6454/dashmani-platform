@@ -1,6 +1,6 @@
 import useSWR from "swr";
 import { apiFetch } from "@/lib/api";
-import { basePriceForType } from "@dashmani/shared/src/validators/campaign";
+import { campaignPrice, type CampaignType } from "@dashmani/shared/src/validators/campaign";
 
 // Campaign booking — types, SWR hooks and the resumable chunked uploader for the client portal.
 
@@ -66,7 +66,7 @@ export interface Campaign {
   postTiming: "now" | "schedule" | "window";
   postAt: string | null;
   format: string | null;
-  campaignType: "brand" | "entertainment" | "event";
+  campaignType: CampaignType;
   audioIntegration: boolean;
   audioTrack: string | null;
   caption: string | null;
@@ -115,6 +115,7 @@ export interface CampaignListRow {
   brand: string;
   status: string;
   format: string | null;
+  campaignType: CampaignType;
   totalPaise: number | null;
   launchFrom: string | null;
   launchTo: string | null;
@@ -207,11 +208,11 @@ export function renderPendingCounts(c: Campaign): { files: number; accounts: num
 }
 
 /** "Where you left off" for a draft row on the campaign list and the home page. null once submitted. */
-export function nextStepHint(r: Pick<CampaignListRow, "status" | "format" | "itemCount">): string | null {
+export function nextStepHint(r: Pick<CampaignListRow, "status" | "format" | "itemCount" | "campaignType">): string | null {
   if (r.status !== "draft") return null;
   // Mode-neutral on purpose: list rows carry no paymentMode, and step 4 is "Review & submit"
   // offline but "Review & pay" with Razorpay.
-  return !r.format ? "Next: add your video or image" : r.itemCount === 0 ? "Next: choose accounts" : "Next: review your campaign";
+  return !r.format ? (isSongOnly(r) ? "Next: add your song" : "Next: add your video or image") : r.itemCount === 0 ? "Next: choose accounts" : "Next: review your campaign";
 }
 
 /**
@@ -323,23 +324,21 @@ export async function uploadChunked(
   return mutateJson<CampaignMedia>(`/client/campaign-uploads/${init.id}/complete`, "POST");
 }
 
-/**
- * Mirror of the server's priceFor(): what one account costs for this booking. The server
- * re-prices at checkout; this only drives the list and the running total.
- */
+/** What one account costs for this booking. The server re-prices at checkout; this only drives
+ *  the list and the running total. */
 export function offerPrice(
+  account: Pick<CatalogueEntry, "source">,
   offer: CatalogueEntry["offers"][number],
   b: { campaignType: string; audioIntegration: boolean; format: string | null },
-): { base: number; addon: number; total: number } | null {
-  const base = basePriceForType(offer, b.campaignType);
-  if (base == null) return null;
-  let addon = 0;
-  if (b.audioIntegration && b.format === "reel") {
-    if (offer.audioAddonPaise == null) return null;
-    addon = offer.audioAddonPaise;
-  }
-  return { base, addon, total: base + addon };
+) {
+  return campaignPrice(offer, b, account.source === "creator");
 }
+
+/** Song only: the client gives a song and we use our own footage, so there is no file to wait for. */
+export const isSongOnly = (c: Pick<Campaign, "campaignType">) => c.campaignType === "audio";
+
+/** The Content step is done: a song for a song-only campaign, else a saved file. */
+export const contentReady = (c: Campaign) => Boolean(c.format && (isSongOnly(c) ? c.audioTrack : c.media.length));
 
 // ── Formatting ──────────────────────────────────────────────────────────────────
 

@@ -107,7 +107,7 @@ export default function CampaignBookingDetail() {
         ))}
         {postable && toPostItems.length > 0 && (
           <div className="px-3.5 py-2.5 rounded-[8px] bg-[rgba(233,189,98,.08)] border border-[rgba(233,189,98,.35)] text-ds-gold text-[12.5px]">
-            {toPostItems.length === 1 ? "1 account needs" : `${toPostItems.length} accounts need`} a person to post {toPostItems.length === 1 ? "it" : "them"}: download that account&apos;s file, post it on the page, then paste the post&apos;s link and press <strong>Mark posted</strong>. Each account says why it can&apos;t post automatically. The client is emailed when you mark it posted.
+            {toPostItems.length === 1 ? "1 account needs" : `${toPostItems.length} accounts need`} a person to post {toPostItems.length === 1 ? "it" : "them"}: {b.campaignType === "audio" ? "make the reel from our own footage with the client's song" : "download that account's file"}, post it on the page, then paste the post&apos;s link and press <strong>Mark posted</strong>. Each account says why it can&apos;t post automatically. The client is emailed when you mark it posted.
           </div>
         )}
       </div>
@@ -116,6 +116,7 @@ export default function CampaignBookingDetail() {
         <div className="grid gap-4 content-start">
           <section className={`${CARD} p-5`}>
             <h2 className="text-[15px] font-semibold text-ds-text mb-3">Creative</h2>
+            {b.campaignType === "audio" && <p className="text-[13px] text-ds-gold">No client file: use our own footage with the song below. Post it by hand as a reel, then paste the link.</p>}
             <div className="flex gap-3 overflow-x-auto pb-1">
               {b.media.map((m) => {
                 const u = urls?.media.find((x) => x.id === m.id);

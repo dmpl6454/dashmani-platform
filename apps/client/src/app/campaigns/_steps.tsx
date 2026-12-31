@@ -360,7 +360,7 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
 
   const selected = offers.filter((a) => picked.has(a.offer.rateCardId));
   const total = selected.reduce((s, a) => s + a.price.total, 0);
-  const withAudio = campaign.audioIntegration && format === "reel" && !isSongOnly(campaign);
+  const withAudio = campaign.audioIntegration && format === "reel";
   const reach = selected.reduce((s, a) => s + (a.followers ?? 0), 0);
   const counts = { all: offers.length, instagram: 0, facebook: 0, youtube: 0, snapchat: 0 } as Record<string, number>;
   for (const a of offers) counts[a.platform]++;

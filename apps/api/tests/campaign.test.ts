@@ -786,7 +786,7 @@ describe("campaign booking flow", () => {
     expect((await prisma.campaignBookingItem.findFirstOrThrow({ where: { bookingId: id } })).pricePaise).toBe(300_000);
   });
 
-  it("song only: our footage, the client gives just the song and pays just the audio price", async () => {
+  it("song only: our footage, the client gives just the song and pays the post price plus the audio price", async () => {
     const auth = (r: request.Test) => r.set("Authorization", `Bearer ${tokA}`);
     await request(app).put("/v1/admin/campaign-rate-cards").set("Authorization", `Bearer ${admin}`).send({
       cards: [
@@ -810,17 +810,17 @@ describe("campaign booking flow", () => {
     // Switching to song only drops the file and the printed text, keeps the song and the account.
     const switched = await auth(request(app).put(`/v1/client/campaigns/${id}/info`)).send({ ...info(), campaignType: "audio" });
     expect(switched.body.data).toMatchObject({ campaignType: "audio", format: "reel", audioTrack: "Kesariya", superText: null, media: [] });
-    expect(switched.body.data.items[0]).toMatchObject({ pricePaise: 50_000, audioAddonPaise: 0 });
+    expect(switched.body.data.items[0]).toMatchObject({ pricePaise: 350_000, audioAddonPaise: 50_000 });
 
-    // The lower price never comes with the client's own file, and a song is required.
+    // It never carries the client's own file, and a song is required.
     expect((await creative({ ...song, mediaIds: [up.id] })).body.error.code).toBe("SONG_ONLY");
     expect((await creative({})).status).toBe(400);
     expect((await creative(song)).status).toBe(200);
 
-    // Nothing to render: submit at once. ₹500 + 18% GST.
+    // Nothing to render: submit at once. (₹3,000 + ₹500) + 18% GST.
     const co = await auth(request(app).post(`/v1/client/campaigns/${id}/checkout`));
     expect(co.status).toBe(200);
-    expect(co.body.data.amount).toBe(59_000);
+    expect(co.body.data.amount).toBe(413_000);
 
     // Back to a normal campaign: the normal price again, and it can't be submitted without a file.
     const back = await auth(request(app).put(`/v1/client/campaigns/${id}/info`)).send(info());
@@ -834,7 +834,8 @@ describe("campaign booking flow", () => {
     expect(campaignPrice(card, b, true)?.total).toBe(350_000);
     expect(campaignPrice(card, b, false)?.total).toBe(300_000);
     expect(campaignPrice({ ...card, audioAddonPaise: null }, b, false)).toBeNull();
-    expect(campaignPrice(card, { ...b, campaignType: "audio" }, false)?.total).toBe(50_000);
+    expect(campaignPrice(card, { ...b, campaignType: "audio" }, false)).toEqual({ base: 300_000, addon: 50_000, total: 350_000 });
+    expect(campaignPrice({ ...card, audioAddonPaise: null }, { ...b, campaignType: "audio" }, false)).toBeNull();
     expect(campaignPrice(card, { ...b, campaignType: "audio" }, true)).toBeNull();
   });
 

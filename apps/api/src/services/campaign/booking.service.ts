@@ -438,7 +438,7 @@ export async function updateCreative(clientId: string, id: string, c: CampaignCr
     // Read what is saved now, under the lock: a render's inputs are the file, the format and
     // the printed text + style. Anything else (caption, tags, audio) never needs a re-render.
     const prev = await tx.campaignBooking.findUnique({ where: { id }, select: { campaignType: true, format: true, superText: true, superTextStyle: true } });
-    // Song only = our footage, so it carries no client file (and never the lower price with one).
+    // Song only = our footage, so it carries no client file.
     const songOnly = prev?.campaignType === "audio";
     if (songOnly && (wantedIds.length > 0 || c.format !== "reel" || !c.audioIntegration)) {
       throw new AppError(400, "SONG_ONLY", "A song-only campaign uses our footage: give us the song, without a file. To use your own video, change the campaign type.");

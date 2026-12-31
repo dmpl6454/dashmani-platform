@@ -32,7 +32,7 @@ const FIELDS: Array<{ key: Field; short: string; label: string }> = [
   { key: "pricePaise", short: "Brand", label: "brand price" },
   { key: "entertainmentPricePaise", short: "Ent.", label: "entertainment price" },
   { key: "eventPricePaise", short: "Event", label: "event price" },
-  { key: "audioAddonPaise", short: "Audio", label: "song-only price" },
+  { key: "audioAddonPaise", short: "Audio", label: "song charge" },
 ];
 const fieldsFor = (f: string) => FIELDS.filter((x) => x.key !== "audioAddonPaise" || f === "reel");
 const pk = (f: string, field: Field) => `${f}:${field}`;
@@ -137,7 +137,7 @@ export default function RateCardsPage() {
       <Link href="/campaigns" className="mt-6 inline-flex items-center gap-1 text-[12.5px] text-ds-t3 hover:text-ds-text"><ChevronLeft className="h-4 w-4" />Campaign bookings</Link>
       <PageHead
         title="Rate card"
-        sub="Rupees per account and format. Brand = brand campaigns (empty = format not offered). Ent. = film / OTT / music campaigns (empty = not offered for those). Event = launches, screenings, appearances (empty = not offered). Audio = the full price of a song-only reel, where the client gives the song and we use our own footage (empty = no songs on this page). A client's own video with a song costs the normal price. On YouTube the Reel column is a Short and Post a video; on Snapchat Reel is a Spotlight (videos up to 60 s, posted by hand). Clients see accounts with at least one price."
+        sub="Rupees per account and format. Brand = brand campaigns (empty = format not offered). Ent. = film / OTT / music campaigns (empty = not offered for those). Event = launches, screenings, appearances (empty = not offered). Audio = added to the Brand price for a song-only reel, where the client gives the song and we use our own footage (empty = no songs on this page). A client's own video with a song costs the normal price. On YouTube the Reel column is a Short and Post a video; on Snapchat Reel is a Spotlight (videos up to 60 s, posted by hand). Clients see accounts with at least one price."
       />
 
       <div className="flex flex-wrap gap-2 items-center mb-4">

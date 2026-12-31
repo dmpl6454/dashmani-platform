@@ -53,7 +53,7 @@ export const BOOKABLE_FORMATS: readonly CampaignFormat[] = ["reel", "post", "car
  * brand = a product / brand promotion (Brand price); entertainment = film, OTT, music or show
  * promotion; event = a launch, screening, appearance or other event (Event price, owner sheet
  * 2026-11-18); audio = the client gives only a song and we put it on OUR footage (owner,
- * 2026-12-31): no upload, reels only, our own pages only, charged the page's audio price alone.
+ * 2026-12-31): no upload, reels only, our own pages only, charged the page's Brand price plus its audio price.
  */
 export const CAMPAIGN_TYPES = ["brand", "entertainment", "event", "audio"] as const;
 export type CampaignType = (typeof CAMPAIGN_TYPES)[number];
@@ -73,29 +73,29 @@ export const CAMPAIGN_TYPE_SHORT: Record<CampaignType, string> = {
 
 /**
  * The base price of one rate card for a campaign type: Brand → pricePaise, Entertainment →
- * entertainmentPricePaise, Event → eventPricePaise, Song only → audioAddonPaise (stored on reel
- * cards only). null = the card does not offer that type.
+ * entertainmentPricePaise, Event → eventPricePaise, Song only → pricePaise (campaignPrice adds the
+ * audio price). null = the card does not offer that type.
  * The ONE rule, shared by the API (priceFor), the client portal and the sales portal.
  */
 export function basePriceForType(
-  card: { pricePaise: number; entertainmentPricePaise?: number | null; eventPricePaise?: number | null; audioAddonPaise?: number | null },
+  card: { pricePaise: number; entertainmentPricePaise?: number | null; eventPricePaise?: number | null },
   campaignType: string,
 ): number | null {
   if (campaignType === "entertainment") return card.entertainmentPricePaise ?? null;
   if (campaignType === "event") return card.eventPricePaise ?? null;
-  if (campaignType === "audio") return card.audioAddonPaise ?? null;
   return card.pricePaise;
 }
 
 /**
  * What one account costs for a booking, before GST. Shared by the API (priceFor, which decides)
  * and the client portal (which only shows it). null = the account doesn't offer this.
- * Song charge (owner, 2026-12-31): on OUR pages the audio price is charged only for a "song only"
- * campaign (our footage); a client's own video with a song costs the normal price. A creator's
- * page still adds its song charge, which is paid to the creator, and takes no "song only" booking.
+ * Song charge (owner, 2026-12-31): on OUR pages the audio price is added only for a "song only"
+ * campaign (our footage: Brand price + audio price); a client's own video with a song costs the
+ * normal price. A creator's page still adds its song charge, which is paid to the creator, and
+ * takes no "song only" booking.
  */
 export function campaignPrice(
-  card: Parameters<typeof basePriceForType>[0],
+  card: Parameters<typeof basePriceForType>[0] & { audioAddonPaise?: number | null },
   booking: { campaignType: string; audioIntegration: boolean; format: string | null },
   creatorPage: boolean,
 ): { base: number; addon: number; total: number } | null {
@@ -104,10 +104,10 @@ export function campaignPrice(
   const base = basePriceForType(card, booking.campaignType);
   if (base == null) return null;
   let addon = 0;
-  if (!songOnly && booking.audioIntegration && booking.format === "reel") {
+  if (songOnly || (booking.audioIntegration && booking.format === "reel")) {
     // No audio price = the page doesn't do songs at all.
     if (card.audioAddonPaise == null) return null;
-    if (creatorPage) addon = card.audioAddonPaise;
+    if (songOnly || creatorPage) addon = card.audioAddonPaise;
   }
   return { base, addon, total: base + addon };
 }

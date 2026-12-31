@@ -14,7 +14,7 @@ import {
   type CampaignFormat,
 } from "@dashmani/shared/src/validators/campaign";
 import { ApiError, apiFetch } from "@/lib/api";
-import { deleteCampaignUpload, mutateJson, previewUrl, uploadChunked, type Campaign, type CampaignMedia } from "@/lib/campaign";
+import { deleteCampaignUpload, isSongOnly, mutateJson, previewUrl, uploadChunked, type Campaign, type CampaignMedia } from "@/lib/campaign";
 import { Card, ErrorBanner, Field, inputCls, textareaCls } from "./_ui";
 
 // Step 2 of a campaign: format, upload, song, printed text, caption, and the optional extras
@@ -240,7 +240,9 @@ function RenderFailedActions({ busy, onRetry, onReplace }: { busy: boolean; onRe
 }
 
 export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Campaign; onSaved: (c: Campaign) => void; submitLabel: string }) {
-  const [format, setFormat] = useState<CampaignFormat>((campaign.format as CampaignFormat) ?? "reel");
+  // Song only: we use our own footage, so the step asks for the song and the caption, no file.
+  const songOnly = isSongOnly(campaign);
+  const [format, setFormat] = useState<CampaignFormat>(songOnly ? "reel" : (campaign.format as CampaignFormat) ?? "reel");
   const [media, setMedia] = useState<CampaignMedia[]>(campaign.media);
   const [uploads, setUploads] = useState<Uploading[]>([]);
   const [caption, setCaption] = useState(campaign.caption ?? "");
@@ -249,7 +251,7 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
   const [collabs, setCollabs] = useState(campaign.collaborators.map((h) => `@${h}`).join(" "));
   const [superText, setSuperText] = useState(campaign.superText ?? "");
   const [style, setStyle] = useState(campaign.superTextStyle ?? "bottom");
-  const [audio, setAudio] = useState(campaign.audioIntegration);
+  const [audio, setAudio] = useState(songOnly || campaign.audioIntegration);
   const [audioTrack, setAudioTrack] = useState(campaign.audioTrack ?? "");
   const [thumb, setThumb] = useState<CampaignMedia | null>(campaign.thumbnail);
   const [thumbUpload, setThumbUpload] = useState<Uploading | null>(null);
@@ -569,7 +571,7 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
     startThumbUpload({ ...row, file: withMime(f, mime) });
   };
   // A thumbnail is a cover for a video: it only applies to a single-video reel or post.
-  const thumbApplies = format !== "carousel" && media.some((m) => m.kind === "video");
+  const thumbApplies = !songOnly && format !== "carousel" && media.some((m) => m.kind === "video");
 
   const move = (i: number, d: -1 | 1) => {
     touch();
@@ -590,12 +592,14 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
 
   const save = async () => {
     setError(null);
-    if (media.length === 0) return setError("Upload your video or image first.");
-    if (format === "carousel" && media.length < CAMPAIGN_LIMITS.carouselMin) return setError("A carousel needs at least 2 files.");
-    if (format === "reel" && media.some((m) => m.kind !== "video")) return setError("A reel needs a video (MP4 or MOV).");
-    if (uploads.some((u) => !u.error) || (thumbApplies && thumbUpload && !thumbUpload.error)) return setError("Wait for the uploads to finish.");
-    const long = media.find((m) => tooLongNote(m, format));
-    if (long) return setError(tooLongNote(long, format));
+    if (!songOnly) {
+      if (media.length === 0) return setError("Upload your video or image first.");
+      if (format === "carousel" && media.length < CAMPAIGN_LIMITS.carouselMin) return setError("A carousel needs at least 2 files.");
+      if (format === "reel" && media.some((m) => m.kind !== "video")) return setError("A reel needs a video (MP4 or MOV).");
+      if (uploads.some((u) => !u.error) || (thumbApplies && thumbUpload && !thumbUpload.error)) return setError("Wait for the uploads to finish.");
+      const long = media.find((m) => tooLongNote(m, format));
+      if (long) return setError(tooLongNote(long, format));
+    }
     const withAudio = format === "reel" && audio;
 
     // Mirror the server's checks so a typo is caught here, next to its field.
@@ -611,7 +615,7 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
     const badCollab = co.find((h) => !HANDLE_RE.test(h));
     if (badCollab) fe.collabs = handleMsg(badCollab);
     else if (co.length > CAMPAIGN_LIMITS.collaboratorsMax) fe.collabs = `Add up to ${CAMPAIGN_LIMITS.collaboratorsMax} collaborators`;
-    if (withAudio && audioTrack.trim().length < 2) fe.audioTrack = "Tell us which song to use, or untick 'Use a song in this reel'.";
+    if (withAudio && audioTrack.trim().length < 2) fe.audioTrack = songOnly ? "Tell us which song to use." : "Tell us which song to use, or untick 'Use a song in this reel'.";
     setFieldErrors(fe);
     const firstBad = fe.audioTrack ? "c-audio" : fe.hashtags ? "c-tags" : fe.userTags ? "c-users" : fe.collabs ? "c-collab" : null;
     if (firstBad) {
@@ -626,13 +630,13 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
     try {
       const c = await mutateJson<Campaign>(`/client/campaigns/${campaign.id}/creative`, "PUT", {
         format,
-        mediaIds: media.map((m) => m.id),
+        mediaIds: songOnly ? [] : media.map((m) => m.id),
         caption,
         hashtags: tags,
         userTags: ut,
         collaborators: co,
-        superText: superText.trim() || null,
-        superTextStyle: superText.trim() ? style : null,
+        superText: songOnly ? null : superText.trim() || null,
+        superTextStyle: !songOnly && superText.trim() ? style : null,
         audioIntegration: withAudio,
         audioTrack: withAudio ? audioTrack.trim() : null,
         thumbnailMediaId: thumbApplies && thumb ? thumb.id : null,
@@ -680,7 +684,7 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
 
   return (
     <div className="grid grid-cols-1 gap-4">
-      <Card title="Format" sub={termsLocked ? "Fixed once the campaign was submitted." : "How the content appears on each account."}>
+      {!songOnly && <Card title="Format" sub={termsLocked ? "Fixed once the campaign was submitted." : "How the content appears on each account."}>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
           {BOOKABLE_FORMATS.map((f) => {
             const F = FORMAT_ICON[f];
@@ -723,9 +727,9 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
             );
           })}
         </div>
-      </Card>
+      </Card>}
 
-      <Card
+      {!songOnly && <Card
         title="Your video or image"
         sub={
           format === "carousel"
@@ -797,11 +801,16 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
             ))}
           </div>
         )}
-      </Card>
+      </Card>}
 
       {format === "reel" && (
-        <Card title="Add a song (optional)" sub="Reels only. We set the song you choose as the reel's audio. Each account charges extra for this.">
-          <label className="flex items-center gap-2.5 text-[13.5px] font-semibold text-ink cursor-pointer">
+        <Card
+          title={songOnly ? "Your song" : "Add a song (optional)"}
+          sub={songOnly
+            ? "We make the reel with our own footage and set your song as its audio. You don't need to upload anything."
+            : "Reels only. We set the song you choose as the reel's audio. No extra charge on our own pages; a creator's page may charge extra."}
+        >
+          {!songOnly && <label className="flex items-center gap-2.5 text-[13.5px] font-semibold text-ink cursor-pointer">
             <input
               type="checkbox"
               checked={audio}
@@ -815,8 +824,8 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
               className="h-4 w-4 accent-[#403cfa]"
             />
             Use a song in this reel
-          </label>
-          {termsLocked && <p className="text-[12px] text-ink-3 mt-1">Fixed after submission — the song choice was part of the price.</p>}
+          </label>}
+          {!songOnly && termsLocked && <p className="text-[12px] text-ink-3 mt-1">Fixed after submission — the song choice was part of the price.</p>}
           {audio && (
             <div className="mt-3">
               <Field label="Song" htmlFor="c-audio" hint="Song name and artist, or a link to it on Instagram, Spotify or YouTube" error={fieldErrors.audioTrack ?? null}>
@@ -833,13 +842,13 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
                   placeholder="Song name – artist, or a link"
                 />
               </Field>
-              <p className="text-[12px] text-ink-3 mt-2">Accounts that don&apos;t offer songs are left out of the list.</p>
+              <p className="text-[12px] text-ink-3 mt-2">Accounts that don&apos;t {songOnly ? "take song-only campaigns" : "offer songs"} are left out of the list.</p>
             </div>
           )}
         </Card>
       )}
 
-      <Card title="Printed text" sub="Text we print on top of your image or video, exactly as you type it. Leave empty for none. You can give any single account its own text (or none) at the review step.">
+      {!songOnly && <Card title="Printed text" sub="Text we print on top of your image or video, exactly as you type it. Leave empty for none. You can give any single account its own text (or none) at the review step.">
         <div className="grid grid-cols-1 gap-3">
           <Field label="Printed text" htmlFor="c-super" hint={`${superText.length}/${CAMPAIGN_LIMITS.superTextMax} · up to 3 lines`} error={superText.length > CAMPAIGN_LIMITS.superTextMax || superLines > 3 ? "Keep it to 120 characters and 3 lines" : null}>
             <textarea
@@ -881,7 +890,7 @@ export function CreativeStep({ campaign, onSaved, submitLabel }: { campaign: Cam
         <p className="text-[12px] text-ink-3 mt-2">
           After you save, we prepare a preview with the text in place — check it before you {aboutToPay ? "pay" : "send the campaign for review"}.
         </p>
-      </Card>
+      </Card>}
 
       <Card title="Caption" sub={format === "story" ? "Stories don't show captions or tags on Instagram — they are used on Facebook only." : undefined}>
         <Field

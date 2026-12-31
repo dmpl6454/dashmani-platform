@@ -1,5 +1,5 @@
 import { prisma, type Prisma } from "@dashmani/db";
-import { type CampaignRateCardUpsertInput, PLATFORM_FORMATS, basePriceForType, type CampaignPlatform, type CampaignFormat } from "@dashmani/shared";
+import { type CampaignRateCardUpsertInput, PLATFORM_FORMATS, campaignPrice, type CampaignPlatform, type CampaignFormat } from "@dashmani/shared";
 import { AppError } from "../../middleware/error-handler";
 import { resolveDuplicateAssetIds } from "../meta-oauth/meta-channels.service";
 import { createSingleFlightMemo } from "../../utils/single-flight-memo";
@@ -190,29 +190,16 @@ export async function resolveCatalogueTargets(keys: Array<{ targetType: string; 
 // ── Pricing (the ONE place a booking price is decided) ───────────────────────────
 
 export interface PricedCard {
+  targetType: string;
   pricePaise: number;
   entertainmentPricePaise: number | null;
   eventPricePaise?: number | null;
   audioAddonPaise: number | null;
 }
 
-/**
- * The price of one account for a booking: the campaign type picks the base (Brand,
- * Entertainment or Event column — basePriceForType), and a reel with song audio integration adds the account's audio
- * add-on. null = this account does not offer what the booking asks for.
- */
-export function priceFor(
-  card: PricedCard,
-  booking: { campaignType: string; audioIntegration: boolean; format: string | null },
-): { base: number; addon: number; total: number } | null {
-  const base = basePriceForType(card, booking.campaignType);
-  if (base == null) return null;
-  let addon = 0;
-  if (booking.audioIntegration && booking.format === "reel") {
-    if (card.audioAddonPaise == null) return null;
-    addon = card.audioAddonPaise;
-  }
-  return { base, addon, total: base + addon };
+/** The price of one account for a booking — campaignPrice() in the shared validator is the rule. */
+export function priceFor(card: PricedCard, booking: { campaignType: string; audioIntegration: boolean; format: string | null }) {
+  return campaignPrice(card, booking, card.targetType === "creator_asset");
 }
 
 // ── Admin: the rate-card grid ───────────────────────────────────────────────────

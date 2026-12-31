@@ -14,7 +14,7 @@ import os from "os";
 import path from "path";
 import jwt from "jsonwebtoken";
 import { prisma } from "@dashmani/db";
-import { CAMPAIGN_UPLOAD_CHUNK_BYTES, addDaysIST, campaignInfoSchema, isPlatformPostUrl, postingDates, postingWhen, todayIST } from "@dashmani/shared";
+import { CAMPAIGN_UPLOAD_CHUNK_BYTES, addDaysIST, campaignPrice, campaignInfoSchema, isPlatformPostUrl, postingDates, postingWhen, todayIST } from "@dashmani/shared";
 import { dueAtFor } from "../src/services/campaign/publish.service";
 import "./setup";
 
@@ -721,7 +721,7 @@ describe("campaign booking flow", () => {
     const mail = vi.mocked(sendEmail).mock.calls.find(([o]) => o.to === "a@brand.test" && o.subject.startsWith("Delivered"));
     expect(mail?.[0].html).toContain("refunded");
   });
-  it("campaign type picks the brand or entertainment price; reel song audio adds the account's add-on", async () => {
+  it("campaign type picks the brand or entertainment price; a song on the client's own video costs nothing extra on our pages", async () => {
     const rates = await request(app)
       .put("/v1/admin/campaign-rate-cards")
       .set("Authorization", `Bearer ${admin}`)
@@ -758,11 +758,11 @@ describe("campaign booking flow", () => {
     expect(reelOffer).toMatchObject({ pricePaise: 300_000, entertainmentPricePaise: 200_000, audioAddonPaise: 50_000 });
     const items = await request(app).put(`/v1/client/campaigns/${id}/items`).set("Authorization", `Bearer ${tokA}`).send({ rateCardIds: [reelOffer.rateCardId] });
     expect(items.status).toBe(200);
-    expect(items.body.data.items[0]).toMatchObject({ pricePaise: 250_000, audioAddonPaise: 50_000 });
+    expect(items.body.data.items[0]).toMatchObject({ pricePaise: 200_000, audioAddonPaise: 0 });
 
-    // Switching to a brand campaign re-prices the booked account; dropping audio removes the add-on.
+    // Switching to a brand campaign re-prices the booked account; dropping the song changes nothing.
     const asBrand = await request(app).put(`/v1/client/campaigns/${id}/info`).set("Authorization", `Bearer ${tokA}`).send({ ...info(), campaignType: "brand" });
-    expect(asBrand.body.data.items[0]).toMatchObject({ pricePaise: 350_000, audioAddonPaise: 50_000 });
+    expect(asBrand.body.data.items[0]).toMatchObject({ pricePaise: 300_000, audioAddonPaise: 0 });
     const noAudio = await creative({ audioIntegration: false });
     expect(noAudio.body.data.items[0]).toMatchObject({ pricePaise: 300_000, audioAddonPaise: 0 });
     await creative({ audioIntegration: true, audioTrack: "Kesariya – Arijit Singh" });
@@ -771,19 +771,71 @@ describe("campaign booking flow", () => {
     // Checkout charges the server's price and records how it was built.
     const co = await request(app).post(`/v1/client/campaigns/${id}/checkout`).set("Authorization", `Bearer ${tokA}`);
     expect(co.status).toBe(200);
-    expect(co.body.data.amount).toBe(413_000);
+    expect(co.body.data.amount).toBe(354_000);
     const b = await prisma.campaignBooking.findUniqueOrThrow({ where: { id } });
-    expect(b.pricingSnapshot).toMatchObject({ campaignType: "brand", audioIntegration: true, items: [{ basePaise: 300_000, audioAddonPaise: 50_000, pricePaise: 350_000 }] });
+    expect(b.pricingSnapshot).toMatchObject({ campaignType: "brand", audioIntegration: true, items: [{ basePaise: 300_000, audioAddonPaise: 0, pricePaise: 300_000 }] });
 
     // After payment the audio option is frozen — it is part of what was paid for.
-    await webhook("payment.captured", { id: "pay_audio", order_id: co.body.data.orderId, amount: 413_000, currency: "INR", status: "captured" });
+    await webhook("payment.captured", { id: "pay_audio", order_id: co.body.data.orderId, amount: 354_000, currency: "INR", status: "captured" });
     await request(app).post(`/v1/admin/campaigns/${id}/request-changes`).set("Authorization", `Bearer ${admin}`).send({ note: "New cut please" });
     const frozen = await creative({ audioIntegration: false });
     expect(frozen.status).toBe(409);
     expect(frozen.body.error.code).toBe("PAID_TERMS_FROZEN");
     const sameTerms = await creative({ audioIntegration: true, audioTrack: "Kesariya (remix)" });
     expect(sameTerms.status).toBe(200);
-    expect((await prisma.campaignBookingItem.findFirstOrThrow({ where: { bookingId: id } })).pricePaise).toBe(350_000);
+    expect((await prisma.campaignBookingItem.findFirstOrThrow({ where: { bookingId: id } })).pricePaise).toBe(300_000);
+  });
+
+  it("song only: our footage, the client gives just the song and pays just the audio price", async () => {
+    const auth = (r: request.Test) => r.set("Authorization", `Bearer ${tokA}`);
+    await request(app).put("/v1/admin/campaign-rate-cards").set("Authorization", `Bearer ${admin}`).send({
+      cards: [
+        { targetType: "meta_asset", targetId: assetId, format: "reel", pricePaise: 300_000, audioAddonPaise: 50_000 },
+        { targetType: "meta_asset", targetId: assetId, format: "post", pricePaise: 100_000 },
+      ],
+    });
+    const reel = await prisma.campaignRateCard.findFirstOrThrow({ where: { format: "reel" } });
+    const id = (await auth(request(app).post("/v1/client/campaigns")).send(info())).body.data.id;
+    const creative = (body: Record<string, unknown>) => auth(request(app).put(`/v1/client/campaigns/${id}/creative`)).send({ format: "reel", mediaIds: [], ...body });
+    const song = { audioIntegration: true, audioTrack: "Kesariya" };
+
+    // A normal campaign still needs a file, song or not.
+    expect((await creative({})).status).toBe(400);
+    expect((await creative(song)).body.error.code).toBe("NO_CREATIVE");
+    const up = await upload(tokA, Buffer.concat([MP4_HEAD, Buffer.alloc(2000, 1)]), "video/mp4");
+    expect((await creative({ ...song, mediaIds: [up.id], superText: "SALE" })).status).toBe(200);
+    const items = await auth(request(app).put(`/v1/client/campaigns/${id}/items`)).send({ rateCardIds: [reel.id] });
+    expect(items.body.data.items[0].pricePaise).toBe(300_000);
+
+    // Switching to song only drops the file and the printed text, keeps the song and the account.
+    const switched = await auth(request(app).put(`/v1/client/campaigns/${id}/info`)).send({ ...info(), campaignType: "audio" });
+    expect(switched.body.data).toMatchObject({ campaignType: "audio", format: "reel", audioTrack: "Kesariya", superText: null, media: [] });
+    expect(switched.body.data.items[0]).toMatchObject({ pricePaise: 50_000, audioAddonPaise: 0 });
+
+    // The lower price never comes with the client's own file, and a song is required.
+    expect((await creative({ ...song, mediaIds: [up.id] })).body.error.code).toBe("SONG_ONLY");
+    expect((await creative({})).status).toBe(400);
+    expect((await creative(song)).status).toBe(200);
+
+    // Nothing to render: submit at once. ₹500 + 18% GST.
+    const co = await auth(request(app).post(`/v1/client/campaigns/${id}/checkout`));
+    expect(co.status).toBe(200);
+    expect(co.body.data.amount).toBe(59_000);
+
+    // Back to a normal campaign: the normal price again, and it can't be submitted without a file.
+    const back = await auth(request(app).put(`/v1/client/campaigns/${id}/info`)).send(info());
+    expect(back.body.data.items[0].pricePaise).toBe(300_000);
+    expect((await auth(request(app).post(`/v1/client/campaigns/${id}/checkout`))).body.error.code).toBe("NO_CREATIVE");
+  });
+
+  it("campaignPrice: a creator's page keeps its song charge and takes no song-only booking", () => {
+    const card = { pricePaise: 300_000, audioAddonPaise: 50_000 };
+    const b = { campaignType: "brand", audioIntegration: true, format: "reel" };
+    expect(campaignPrice(card, b, true)?.total).toBe(350_000);
+    expect(campaignPrice(card, b, false)?.total).toBe(300_000);
+    expect(campaignPrice({ ...card, audioAddonPaise: null }, b, false)).toBeNull();
+    expect(campaignPrice(card, { ...b, campaignType: "audio" }, false)?.total).toBe(50_000);
+    expect(campaignPrice(card, { ...b, campaignType: "audio" }, true)).toBeNull();
   });
 
   it("thumbnail + per-account text: own renders, checkout waits for them, staff get each account's files", async () => {

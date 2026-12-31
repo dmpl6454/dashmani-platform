@@ -23,6 +23,7 @@ import { categoryKey, categoryTabs, inCategory } from "@dashmani/shared/src/camp
 import { ApiError } from "@/lib/api";
 import {
   compact,
+  isSongOnly,
   mutateJson,
   offerPrice,
   renderPending,
@@ -159,13 +160,13 @@ export function InfoForm({ initial, submitLabel, onSubmit, disabled }: {
           </div>
           <fieldset>
             <legend className="block text-[11px] uppercase tracking-wider font-bold text-ink-3 mb-1.5">Campaign type</legend>
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2">
               {CAMPAIGN_TYPES.map((t) => (
                 <label key={t} className={`flex items-start gap-2.5 rounded-xl border-2 px-3 py-2.5 cursor-pointer ${campaignType === t ? "border-ink" : "border-ink/15"}`}>
                   <input type="radio" name="ctype" value={t} checked={campaignType === t} onChange={() => setCampaignType(t)} disabled={disabled} className="mt-0.5 accent-[#403cfa]" />
                   <span>
                     <span className="block text-[13.5px] font-semibold text-ink">{CAMPAIGN_TYPE_LABELS[t]}</span>
-                    <span className="block text-[12px] text-ink-3">{t === "brand" ? "A product, app or brand." : t === "event" ? "A launch, screening or appearance." : "A film, OTT show or song."}</span>
+                    <span className="block text-[12px] text-ink-3">{t === "brand" ? "A product, app or brand." : t === "event" ? "A launch, screening or appearance." : t === "audio" ? "You give us a song, we put it on our own video." : "A film, OTT show or song."}</span>
                   </span>
                 </label>
               ))}
@@ -294,7 +295,7 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
     const rows = (data ?? []).flatMap((a) => {
       if (tooLong(a.platform)) return [];
       const o = a.offers.find((x) => x.format === format);
-      const price = o ? offerPrice(o, campaign) : null;
+      const price = o ? offerPrice(a, o, campaign) : null;
       return o && price ? [{ ...a, offer: o, price }] : [];
     });
     return rows;
@@ -314,8 +315,8 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
         byLength++;
         continue;
       }
-      if (offerPrice(o, campaign)) continue;
-      if (basePriceForType(o, campaign.campaignType) == null) byType++;
+      if (offerPrice(a, o, campaign)) continue;
+      if (isSongOnly(campaign) || basePriceForType(o, campaign.campaignType) == null) byType++;
       else bySong++;
     }
     return { byType, bySong, byLength };
@@ -359,7 +360,7 @@ export function AccountsStep({ campaign, onSaved, onEdit }: {
 
   const selected = offers.filter((a) => picked.has(a.offer.rateCardId));
   const total = selected.reduce((s, a) => s + a.price.total, 0);
-  const withAudio = campaign.audioIntegration && format === "reel";
+  const withAudio = campaign.audioIntegration && format === "reel" && !isSongOnly(campaign);
   const reach = selected.reduce((s, a) => s + (a.followers ?? 0), 0);
   const counts = { all: offers.length, instagram: 0, facebook: 0, youtube: 0, snapchat: 0 } as Record<string, number>;
   for (const a of offers) counts[a.platform]++;
